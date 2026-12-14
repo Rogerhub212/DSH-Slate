@@ -40,6 +40,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -56,6 +59,9 @@ jobs:
             fi
             echo "$repo @ $(git -C "../$repo" rev-parse --abbrev-ref HEAD) $(git -C "../$repo" rev-parse --short HEAD)"
           done
+      - name: Install DSH-Mem0 dependencies
+        working-directory: ../DSH-Mem0
+        run: pnpm install --ignore-scripts --frozen-lockfile
       - name: Contract test
         working-directory: plugin
         env:
