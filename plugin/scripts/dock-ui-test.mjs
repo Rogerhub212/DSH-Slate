@@ -2084,7 +2084,7 @@ async function packMem0StandIn() {
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, 'package.json'), JSON.stringify({
     name: 'dsh-mem0', version: '0.5.0', type: 'module', main: './index.js', keywords: ['dsh-plugin'],
-    files: ['index.js', 'cordis.patch.yml'], engines: { dsh: '>=0.2.1-rc.5 <0.3.0' }, dsh: { bundle: { patch: './cordis.patch.yml' } },
+    files: ['index.js', 'cordis.patch.yml'], engines: { dsh: '>=0.2.1-rc.5 <0.4.0-0' }, dsh: { bundle: { patch: './cordis.patch.yml' } },
   }, null, 2));
   await writeFile(join(dir, 'index.js'), "export const name = 'dsh-mem0';\nexport function apply() {}\n");
   await writeFile(join(dir, 'cordis.patch.yml'), '- insert:\n    - id: dsh-mem0\n      name: dsh-mem0\n');

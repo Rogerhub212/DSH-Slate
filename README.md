@@ -220,7 +220,7 @@ dsh plugin --profile web add ./lightcheng-dsh-slate-0.2.9.tgz
 
 A `link:` install cannot load the settings page's schema (the optional `@deepseek-ai/schemastery` peer is not resolved from a linked folder), so settings fall back to the defaults. Use the tarball or the npm package.
 
-If `dsh` is not on your `PATH`: macOS `"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"`, Windows `"%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"`. Installs on DSH `0.2.1-rc.5` up to, but not including, `0.3.0`; built and tested on `0.2.2-rc.5`. Restart DSH after installing. Behind a reverse proxy under a sub-path such as `/dsh/`, start `dsh web` with `--trusted-host <proxy-host:port>`.
+If `dsh` is not on your `PATH`: macOS `"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"`, Windows `"%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"`. Installs on DSH `>=0.2.1-rc.5 <0.4.0-0`; built and tested on `0.2.2-rc.5`. Restart DSH after installing. Behind a reverse proxy under a sub-path such as `/dsh/`, start `dsh web` with `--trusted-host <proxy-host:port>`.
 
 **Tab not showing?** Check that you installed into the profile you run (`desktop` for the app, `web` for `dsh web`), that the profile's `package.json` lists `@lightcheng/dsh-slate`, then restart DSH and open the right sidebar.
 
