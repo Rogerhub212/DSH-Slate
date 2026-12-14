@@ -220,7 +220,7 @@ dsh plugin --profile web add ./lightcheng-dsh-slate-0.2.9.tgz
 
 用 `link:` 方式安装时，设置页读不到配置 schema（可选依赖 `@deepseek-ai/schemastery` 无法从链接目录解析），设置会回退为默认值。请用 tarball 或 npm 包。
 
-`dsh` 不在 `PATH` 里时：macOS 用 `"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"`，Windows 用 `"%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"`。可装在 DSH `0.2.1-rc.5` 到 `0.3.0`（不含）之间，在 `0.2.2-rc.5` 上开发和测试。安装后重启 DSH。在反向代理的子路径（如 `/dsh/`）下使用时，用 `--trusted-host <代理主机:端口>` 启动 `dsh web`。
+`dsh` 不在 `PATH` 里时：macOS 用 `"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"`，Windows 用 `"%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"`。可装在 DSH `>=0.2.1-rc.5 <0.4.0-0`，在 `0.2.2-rc.5` 上开发和测试。安装后重启 DSH。在反向代理的子路径（如 `/dsh/`）下使用时，用 `--trusted-host <代理主机:端口>` 启动 `dsh web`。
 
 **看不到 Tab？** 确认装进了你实际运行的 profile（桌面版是 `desktop`，`dsh web` 是 `web`），该 profile 的 `package.json` 里有 `@lightcheng/dsh-slate`，然后重启 DSH 并打开右侧栏。
 

@@ -76,7 +76,7 @@
 
 试用本地构建时安装 tarball（在 `plugin/` 里 `npm pack`，再 `dsh plugin --profile <名称> add ./lightcheng-dsh-slate-<版本>.tgz`）。`link:` 方式安装时设置页加载不到 schema，设置会回退为默认值。
 
-如果 `dsh` 不在 `PATH` 中：macOS 为 `"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"`，Windows 为 `"%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"`。可装在 DSH `0.2.1-rc.5` 到 `0.3.0`（不含）之间，在 `0.2.2-rc.5` 上开发和测试。安装后重启 DSH。
+如果 `dsh` 不在 `PATH` 中：macOS 为 `"/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh"`，Windows 为 `"%LOCALAPPDATA%\Programs\DeepSeek Harness\resources\runtime\cli\bin\dsh.cmd"`。可装在 DSH `>=0.2.1-rc.5 <0.4.0-0`，在 `0.2.2-rc.5` 上开发和测试。安装后重启 DSH。
 
 ## 设置
 
