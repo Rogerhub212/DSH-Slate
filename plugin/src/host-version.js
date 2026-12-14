@@ -1,9 +1,9 @@
 /**
  * The DSH version the Host runs under (M11, SPEC §4.2.4).
  *
- * In-place approval / answer goes through the Client's `uiSession.sessionStatus` →
- * `pendingInteraction`, which is a public class of the host UI packages but not a
- * documented plugin contract. `src/inbox.js` only enables it on host versions whose shape
+ * In-place approval / answer goes through the Client's `uiSession.pendingInteractions` (0.3.0-rc.1)
+ * or `uiSession.sessionStatus` → `pendingInteraction` (0.2.2-rc.5), which are public classes of the
+ * host UI packages but not a documented plugin contract. `src/inbox.js` only enables it on host versions whose shape
  * was verified; this module tells it which version that is.
  *
  * DSH exposes no version to plugins, so the Host reads it from the nearest DSH package

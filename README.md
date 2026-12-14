@@ -132,7 +132,7 @@ Open a chip under **Needs you** to see the available actions. Click a failing, e
 | Last run did not finish | — | **Resume** · **Open session** |
 | For you (other reminders marked `↑`) | The latest reminder, what to do and how it clears by itself | **Got it** · **Handle in this session** · **Start a new session to take over** (when that option is chosen) |
 
-Approving and answering in place is enabled only on **DSH 0.2.2-rc.5**, the version it was tested on; a newer DSH version is added in a later release once it passes the same tests. For approvals and questions on any other DSH version or in another DSH process or `dsh headless`, the chip offers **Open session** instead. You always click; Slate never approves or answers by itself. If nothing changes within 3 seconds, the row says "That did not take effect. Open the session to handle it."
+Approving and answering in place is enabled only on **DSH 0.2.2-rc.5** and **0.3.0-rc.1**, the versions it was verified on; a newer DSH version is added in a later release once it passes the same checks. For approvals and questions on any other DSH version or in another DSH process or `dsh headless`, the chip offers **Open session** instead. You always click; Slate never approves or answers by itself. If nothing changes within 3 seconds, the row says "That did not take effect. Open the session to handle it."
 
 **Resume** sends the interrupted session a fixed request: check how far it got, finish the rest and run the relevant checks.
 

@@ -1,6 +1,8 @@
 /**
  * Inbox adapter (M11, SPEC §4.2.4, FR-29): read and answer a session's pending approval or
- * question from the Client, through `ctx.uiSession.sessionStatus` → `pendingInteraction`
+ * question from the Client, through `ctx.uiSession`:
+ * - `0.3.0-rc.1+`: `ctx.uiSession.pendingInteractions` (`ReadonlyMap<SessionId, PendingApproval | PendingQuestion>`)
+ * - `0.2.2-rc.5`: `ctx.uiSession.sessionStatus` (`ReadonlyMap<SessionId, { pendingInteraction }>`)
  * (probe Q4 / P29).
  *
  * Contract risk: these objects are public classes of the host UI packages
@@ -16,7 +18,7 @@
  *
  * There is no Host-side approval responder anywhere in Slate (gate X18).
  *
- * Shapes at 0.2.2-rc.5:
+ * Shapes at 0.2.2-rc.5 / 0.3.0-rc.1:
  * - approval: `{ kind: 'approval', key, sessionId, toolName, callId?, reason?, answerable (getter),
  *   answer('allowed-once' | 'rejected') }`;
  * - question / plan-review: `{ kind, key, sessionId, questions: [{ id, question, header?, detail?,
@@ -31,7 +33,7 @@
  */
 
 /** Host versions whose `pendingInteraction` shape was verified (unit fixtures + AC-33 live run). */
-export const INBOX_VERIFIED_HOSTS = Object.freeze(['0.2.2-rc.5']);
+export const INBOX_VERIFIED_HOSTS = Object.freeze(['0.2.2-rc.5', '0.3.0-rc.1']);
 export const INBOX_DECISIONS = Object.freeze(['allowed-once', 'rejected']);
 /** More questions than this, or any free-text question, go to the session instead (§4.2.4). */
 export const INBOX_MAX_QUESTIONS = 3;
@@ -50,12 +52,23 @@ function str(v, max = 2000) {
   return typeof v === 'string' ? Array.from(v).slice(0, max).join('') : '';
 }
 
-/** The status snapshot map, or null when `uiSession` is missing or not shaped as expected. */
+function inboxPendingSource(uiSession) {
+  if (!uiSession || typeof uiSession !== 'object') return null;
+  if (uiSession.pendingInteractions && isFn(uiSession.pendingInteractions.getSnapshot) && isFn(uiSession.pendingInteractions.subscribe)) {
+    return { source: uiSession.pendingInteractions, direct: true };
+  }
+  if (uiSession.sessionStatus && isFn(uiSession.sessionStatus.getSnapshot) && isFn(uiSession.sessionStatus.subscribe)) {
+    return { source: uiSession.sessionStatus, direct: false };
+  }
+  return null;
+}
+
+/** The status / pending-interactions snapshot map, or null when `uiSession` is missing or not shaped as expected. */
 export function inboxStatusMap(uiSession) {
   try {
-    const source = uiSession && uiSession.sessionStatus;
-    if (!source || !isFn(source.getSnapshot) || !isFn(source.subscribe)) return null;
-    const snap = source.getSnapshot();
+    const resolved = inboxPendingSource(uiSession);
+    if (!resolved) return null;
+    const snap = resolved.source.getSnapshot();
     return snap && isFn(snap.get) ? snap : null;
   } catch {
     return null;
@@ -89,11 +102,14 @@ function readQuestions(list) {
  */
 export function inboxRead(uiSession, sessionId, hostVersion) {
   if (!inboxHostVerified(hostVersion) || typeof sessionId !== 'string' || !sessionId) return null;
-  const map = inboxStatusMap(uiSession);
-  if (!map) return null;
+  const resolved = inboxPendingSource(uiSession);
+  if (!resolved) return null;
   let p;
   try {
-    p = map.get(sessionId)?.pendingInteraction;
+    const map = resolved.source.getSnapshot();
+    if (!map || !isFn(map.get)) return null;
+    const entry = map.get(sessionId);
+    p = resolved.direct ? entry : entry?.pendingInteraction;
   } catch {
     return null;
   }
@@ -120,12 +136,12 @@ export function inboxRead(uiSession, sessionId, hostVersion) {
   return null;
 }
 
-/** Subscribe to status changes; returns an unsubscribe (a no-op when unavailable). */
+/** Subscribe to pending-interaction / status changes; returns an unsubscribe (a no-op when unavailable). */
 export function inboxSubscribe(uiSession, listener) {
   try {
-    const source = uiSession && uiSession.sessionStatus;
-    if (!source || !isFn(source.subscribe)) return () => {};
-    const off = source.subscribe(listener);
+    const resolved = inboxPendingSource(uiSession);
+    if (!resolved) return () => {};
+    const off = resolved.source.subscribe(listener);
     return isFn(off) ? off : () => {};
   } catch {
     return () => {};
