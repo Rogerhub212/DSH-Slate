@@ -44,25 +44,46 @@ The DSH model maintains all of them; the user gives direction. The main risk is 
 | DECISIONS | The user's own words, or a plan the user confirmed |
 | `SPEC.md` | A quote of the user's own words. An edit without one is blocked, and a correction note is injected into the model's context |
 
-The Slate window lists recent changes with their sources; each can be undone with one click (the files are in git, so undo is a revert of that change).
+#### One write path
 
-Three autonomy levels:
+The model does not edit these files directly. Every change goes through Slate's tools (for example `slate_propose` and `slate_record`). This single entry point does two jobs:
+
+- **Ordering.** Slate queues concurrent writes and applies them one after another, so several sessions writing `PROGRESS.md` at the same time do not overwrite each other.
+- **Source checks.** Every change is checked against the table above before it is written.
+
+#### Verifying quoted words
+
+A "quote of the user's own words" (for `SPEC.md` and DECISIONS) must match, word for word, a user message in the captured session record, and Slate stores that message's id with the change. A quote that matches no user message counts as no source, and the change is blocked. This is a deterministic check that reuses Slate's existing session capture; no model judges whether a quote is genuine.
+
+#### Undo
+
+The Slate window lists recent changes with their sources; each can be undone with one click. Undo does not rely on `git revert`, because both the initial files and later changes may not be committed yet. Instead, Slate stores a patch and a hash of the text it was applied to for every change, and undo reverses only that patch. If that part of the file has been edited by hand since, Slate reports the conflict and does not overwrite it.
+
+#### Autonomy levels
 
 - **Fully automatic** — changes are applied and listed.
-- **Default** — as above, but `SPEC.md` changes need a quote of the user.
+- **Default** — as above, but `SPEC.md` changes need a verified quote of the user.
 - **Confirm every change** — nothing is written until the user approves it.
 
 ### 4. Course-correction checks
 
-These checks produce notes **injected into the model's context, not pop-ups for the user**:
+These checks produce notes **injected into the model's context, not pop-ups for the user**. Only two are hard blocks; the rest are soft hints:
 
-| Check | Typical failure it targets |
-|---|---|
-| Terms used differently from `CONTEXT.md` | A new session cannot pick up where the last one left off |
-| Change outside the scope of `SPEC.md` | Drift during the work |
-| Contradicts a recorded decision | Drift during the work; repeating an approach already marked "do not do this" |
-| Claims completion without evidence, including a test count below the `CONTEXT.md` baseline | "Done" that is not actually done |
-| Parallel sessions in conflict (`PROGRESS.md` has one section per session) | Too many sessions to keep track of |
+| Check | Kind | Typical failure it targets |
+|---|---|---|
+| `SPEC.md` change without a verified source | **Hard block** | The baseline bent to fit the drift |
+| Claims completion while the test count is below the `CONTEXT.md` baseline | **Hard block** | "Done" that is not actually done |
+| Claims completion without other evidence | Soft hint | "Done" that is not actually done |
+| Terms used differently from `CONTEXT.md` | Soft hint | A new session cannot pick up where the last one left off |
+| Change outside the scope of `SPEC.md` | Soft hint | Drift during the work |
+| Contradicts a recorded decision | Soft hint | Drift during the work; repeating an approach already marked "do not do this" |
+| Parallel sessions in conflict (`PROGRESS.md` has one section per session) | Soft hint | Too many sessions to keep track of |
+
+Keeping the noise down:
+
+- The same soft hint is injected at most once per session.
+- Hints injected in one turn have a token cap.
+- The rule set stays small and deterministic. **There is no rule learning.** This is deliberate: the 0.2.x reminder engine grew many kinds, levels and learned rules, and that path is what this direction leaves behind.
 
 ### 5. Generated, not stored
 
@@ -77,6 +98,8 @@ Slate works on its own. When siblings are installed:
 
 - **DSH-Strata:** evidence links point to Strata L3 archives; Strata's folded summaries use the terms from `CONTEXT.md`.
 - **DSH-Mem0:** project facts live in `CONTEXT.md` and are not duplicated in Mem0; cross-project user preferences stay in Mem0.
+
+The Mem0 boundary needs a hard rule, not the model's good behaviour. Slate cannot control Mem0's automatic saving, so this is a request to DSH-Mem0: **before saving a project-scoped fact, Mem0 checks Slate's `CONTEXT.md`** and skips facts already recorded there. *Status: to be coordinated with DSH-Mem0; nothing is agreed or implemented yet.*
 
 ### 7. UI
 
@@ -103,13 +126,13 @@ Empty project: Slate writes skeleton files, then the model interviews the user t
 
 ### 9. Risks and what the host cannot easily replace
 
-- **Boundary with Mem0.** Slate owns lifecycle entries that carry evidence; Mem0 owns facts. The rule in §6 keeps them from overlapping.
+- **Boundary with Mem0.** Slate owns lifecycle entries that carry evidence; Mem0 owns facts. §6 asks for a hard check on the Mem0 side; until that is agreed, overlap is possible.
 - **The host may add project memory.** Slate's lasting value is the combination of an evidence chain, files the user owns in their own repository, and data from sibling plugins — not storage alone.
-- **Quality of model-written documents** depends on the source rules in §3; without them the baseline is worthless.
+- **Quality of model-written documents** depends on the source rules and the single write path in §3; without them the baseline is worthless.
 
 ### 10. Open questions
 
-- *Open question:* should initialization run in a dedicated, visible conversation (recommended) or in the background? To be decided by the user.
+- *Open question:* should initialization run in a dedicated, visible conversation or in the background? To be decided by the user. Recommendation: run the **first initialization in a visible conversation** (two independent reviews of this proposal both favoured this); later **Rescan** incremental proposals can run in the background.
 
 ### 11. Version
 
@@ -161,25 +184,46 @@ DSH 模型维护全部文件，用户只给方向。主要风险是模型悄悄�
 | DECISIONS | 用户原话，或用户确认过的方案 |
 | `SPEC.md` | 引用用户原话。没有来源的修改会被拦截，并向模型注入一条纠偏提示 |
 
-Slate 窗口列出最近的改动及来源，每条可一键撤销（文件在 git 里，撤销即回退该次改动）。
+#### 统一写入入口
 
-三档自主度：
+模型不直接改这些文件，所有改动都走 Slate 的工具（例如 `slate_propose`、`slate_record`）。这个统一入口负责两件事：
+
+- **排序：** Slate 把并发写入排成先后顺序依次执行，多个会话同时写 `PROGRESS.md` 也不会互相覆盖。
+- **来源校验：** 每次改动写入前都按上表校验来源。
+
+#### 原话验真
+
+`SPEC.md` 和 DECISIONS 引用的「用户原话」，必须在已采集的会话记录里逐字匹配到一条用户消息，Slate 把这条消息的 id 和改动一起记录。匹配不上的引用视为没有来源，改动被拦截。这是确定性检查，复用 Slate 已有的会话采集，不靠模型判断引用真假。
+
+#### 撤销
+
+Slate 窗口列出最近的改动及来源，每条可一键撤销。撤销不依赖 `git revert`，因为初始化写入的文件和后续改动都可能还没提交。Slate 每次改动都保存补丁和所基于文本的哈希，撤销时只回退那一段补丁；如果那一段之后被人手改过，就提示冲突，不硬覆盖。
+
+#### 自主度
 
 - **全自动**：直接写入，并列出改动。
-- **默认**：同上，但改 `SPEC.md` 需要引用用户原话。
+- **默认**：同上，但改 `SPEC.md` 需要经过验真的用户原话。
 - **每次都确认**：用户批准前不写入任何改动。
 
 ### 4. 纠偏检查
 
-这些检查的结果**注入给模型，不弹给用户**：
+这些检查的结果**注入给模型，不弹给用户**。只有两类硬拦截，其余都是软提示：
 
-| 检查 | 对应的常见错误 |
-|---|---|
-| 术语用法与 `CONTEXT.md` 不一致 | 新会话接不上上一个会话 |
-| 改动超出 `SPEC.md` 范围 | 过程中跑偏 |
-| 推翻已记录的决策 | 过程中跑偏；重复已标为「不要这样做」的方案 |
-| 声称完成但没有证据，包括测试数低于 `CONTEXT.md` 基线 | 说做完了，其实没做完 |
-| 并行会话冲突（`PROGRESS.md` 按会话分节） | 会话太多管不过来 |
+| 检查 | 类型 | 对应的常见错误 |
+|---|---|---|
+| 改 `SPEC.md` 但来源未通过验真 | **硬拦截** | 改基线迁就偏离 |
+| 声称完成，但测试数低于 `CONTEXT.md` 基线 | **硬拦截** | 说做完了，其实没做完 |
+| 声称完成但没有其他证据 | 软提示 | 说做完了，其实没做完 |
+| 术语用法与 `CONTEXT.md` 不一致 | 软提示 | 新会话接不上上一个会话 |
+| 改动超出 `SPEC.md` 范围 | 软提示 | 过程中跑偏 |
+| 推翻已记录的决策 | 软提示 | 过程中跑偏；重复已标为「不要这样做」的方案 |
+| 并行会话冲突（`PROGRESS.md` 按会话分节） | 软提示 | 会话太多管不过来 |
+
+降噪：
+
+- 同一条软提示，每个会话只注入一次。
+- 每轮注入的提示有 token 上限。
+- 检查规则保持少量、确定性，**不做规则学习**。这是有意为之：0.2.x 的提醒引擎越长越多（提醒种类、档位、学到的规则），本方向不再走那条路。
 
 ### 5. 生成而不存储
 
@@ -194,6 +238,8 @@ Slate 单独也能用。装了兄弟插件时：
 
 - **DSH-Strata：** 证据链接指向 Strata L3 归档；Strata 的折叠摘要使用 `CONTEXT.md` 里的术语。
 - **DSH-Mem0：** 项目事实放在 `CONTEXT.md`，不在 Mem0 里重复；跨项目的用户偏好留在 Mem0。
+
+Mem0 的边界要有硬规则，不能靠模型自觉。Slate 管不了 Mem0 的自动保存，因此这是对 DSH-Mem0 的跨插件请求：**Mem0 保存项目范围的事实前，先查 Slate 的 `CONTEXT.md`**，已记录的就不再保存。*状态：待与 DSH-Mem0 协调，尚未约定，也未实现。*
 
 ### 7. 界面
 
@@ -220,13 +266,13 @@ Slate 检测 `docs/.slate.json`。缺失时图标显示「未初始化」和「�
 
 ### 9. 风险与宿主不易替代之处
 
-- **与 Mem0 的边界：** Slate 管带证据的生命周期条目，Mem0 管事实；第 6 节的规则避免两者重叠。
+- **与 Mem0 的边界：** Slate 管带证据的生命周期条目，Mem0 管事实。第 6 节请求 Mem0 一侧做硬检查；约定之前仍可能重叠。
 - **宿主可能加入项目记忆：** Slate 的长期价值在于证据链、用户仓库里自有的文件、兄弟插件数据三者结合，而不只是存储。
-- **模型写文档的质量：** 依赖第 3 节的来源规则；没有来源规则，基线就失去意义。
+- **模型写文档的质量：** 依赖第 3 节的来源规则和统一写入入口；没有它们，基线就失去意义。
 
 ### 10. 未决
 
-- *未决：* 初始化在专门的可见对话里运行（推荐），还是在后台运行？待用户决定。
+- *未决：* 初始化在专门的可见对话里运行，还是在后台运行？待用户决定。推荐：**首次初始化在可见对话里运行**（对本提案的两份独立审阅都赞成这样做）；之后「重新扫描」产出的增量提议可以在后台运行。
 
 ### 11. 版本
 
