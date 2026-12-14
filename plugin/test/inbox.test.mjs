@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import * as I from '../src/inbox.js';
 
 const V = '0.2.2-rc.5';
+const V030 = '0.3.0-rc.1';
 const SID = 'session-1';
 
 class FakeApproval {
@@ -71,6 +72,22 @@ function uiSession(pending, sessionId = SID) {
   };
 }
 
+function uiSession030(pending, sessionId = SID) {
+  const listeners = new Set();
+  const map = new Map(pending === undefined ? [] : [[sessionId, pending]]);
+  return {
+    pendingInteractions: {
+      getSnapshot: () => map,
+      subscribe: (fn) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+    },
+    emit: () => listeners.forEach((fn) => fn()),
+    listeners,
+  };
+}
+
 const color = [{ id: 'color', question: 'Which color?', options: [{ label: 'Red' }, { label: 'Blue' }] }];
 
 test('approval: read at 0.2.2-rc.5, answered with allowed-once / rejected only', async () => {
@@ -92,9 +109,10 @@ test('approval: read at 0.2.2-rc.5, answered with allowed-once / rejected only',
 
 test('pinning: an unknown or other host version, or no version, falls back to the jump', () => {
   const p = new FakeApproval(SID);
-  assert.deepEqual(I.INBOX_VERIFIED_HOSTS, ['0.2.2-rc.5']);
-  for (const v of [undefined, null, '', '0.2.2', '0.2.3-rc.1', '0.2.1-rc.5', 1]) assert.equal(I.inboxRead(uiSession(p), SID, v), null, String(v));
+  assert.deepEqual(I.INBOX_VERIFIED_HOSTS, ['0.2.2-rc.5', '0.3.0-rc.1']);
+  for (const v of [undefined, null, '', '0.2.2', '0.2.3-rc.1', '0.2.1-rc.5', '0.3.0', '0.3.1', 1]) assert.equal(I.inboxRead(uiSession(p), SID, v), null, String(v));
   assert.ok(I.inboxRead(uiSession(p), SID, V));
+  assert.ok(I.inboxRead(uiSession030(p), SID, V030));
 });
 
 test('fallback: no uiSession, wrong status shape, other session, wrong pending shape → null', () => {
@@ -194,4 +212,47 @@ test('subscribe: forwards status changes, no-op without uiSession', () => {
   assert.equal(n, 1);
   assert.equal(typeof I.inboxSubscribe(null, () => {}), 'function');
   assert.equal(typeof I.inboxSubscribe({ sessionStatus: { subscribe: () => { throw new Error('x'); } } }, () => {}), 'function');
+  assert.equal(typeof I.inboxSubscribe({ pendingInteractions: { subscribe: () => { throw new Error('x'); } } }, () => {}), 'function');
+});
+
+test('0.3.0-rc.1 pendingInteractions: approval, question, plan-review, subscribe, and shape guards', async () => {
+  const appr = new FakeApproval(SID);
+  const readAppr = I.inboxRead(uiSession030(appr), SID, V030);
+  assert.equal(readAppr?.kind, 'approval');
+  assert.equal(readAppr.toolName, 'bash');
+  await I.inboxAnswerApproval(readAppr, 'allowed-once');
+  assert.deepEqual(appr.calls, ['allowed-once']);
+  assert.equal(I.inboxRead(uiSession030(appr), SID, V030), null);
+
+  const q = Object.assign(new FakeQuestion(SID, color, { callId: null }), { withdrawn: () => false, markAnswersMoved: () => true });
+  const readQ = I.inboxRead(uiSession030(q), SID, V030);
+  assert.equal(readQ?.kind, 'question');
+  assert.equal(readQ.inline, true);
+  assert.equal(readQ.canSkip, true);
+  await I.inboxAnswerQuestion(readQ, I.inboxBuildAnswers(readQ.questions, { color: ['Red'] }));
+  assert.deepEqual(q.answers, [{ answers: [{ id: 'color', selected: ['Red'] }] }]);
+  await I.inboxSkip(readQ);
+  assert.equal(q.dismissed, 1);
+
+  const plan = [{ id: 'plan', question: 'Approve this plan?', options: [{ label: 'Approve' }, { label: 'Revise' }], intent: { kind: 'plan-review', approve: 'Approve' } }];
+  const planQ = new FakeQuestion(SID, plan);
+  const readPlan = I.inboxRead(uiSession030(planQ), SID, V030);
+  assert.equal(readPlan?.kind, 'plan-review');
+  await I.inboxAnswerQuestion(readPlan, I.inboxBuildAnswers(readPlan.questions, { plan: ['Approve'] }));
+  assert.deepEqual(planQ.answers, [{ answers: [{ id: 'plan', selected: ['Approve'] }] }]);
+
+  const ui030 = uiSession030(new FakeApproval(SID));
+  assert.ok(I.inboxStatusMap(ui030)?.get(SID));
+  let ticks = 0;
+  const off = I.inboxSubscribe(ui030, () => (ticks += 1));
+  ui030.emit();
+  off();
+  ui030.emit();
+  assert.equal(ticks, 1);
+
+  // Wrapped 0.2.x wrapper placed directly inside 0.3.x pendingInteractions must be rejected as malformed.
+  assert.equal(I.inboxRead(uiSession030({ pendingInteraction: new FakeApproval(SID) }), SID, V030), null);
+  assert.equal(I.inboxRead({ pendingInteractions: { getSnapshot: () => new Map() } }, SID, V030), null);
+  assert.equal(I.inboxRead({ pendingInteractions: { getSnapshot: () => ({}), subscribe() {} } }, SID, V030), null);
+  assert.equal(I.inboxRead({ pendingInteractions: { getSnapshot: () => { throw new Error('x'); }, subscribe() {} } }, SID, V030), null);
 });
