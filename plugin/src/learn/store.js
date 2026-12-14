@@ -483,6 +483,10 @@ export function createLearnStore(options = {}) {
     }
   }
 
+  function isLockInTransition(error) {
+    return process.platform === 'win32' && ['EPERM', 'EACCES', 'EBUSY'].includes(error?.code);
+  }
+
   async function tryAcquireRunLock(staleMs) {
     await mkdir(dir, { recursive: true });
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -490,6 +494,9 @@ export function createLearnStore(options = {}) {
       try {
         handle = await open(paths.runLock, 'wx', 0o600);
       } catch (error) {
+        // On Windows a lock file that another host is removing or replacing at this moment
+        // cannot be opened (EPERM / EACCES / EBUSY). That host holds or is taking the lock.
+        if (isLockInTransition(error)) return null;
         if (error?.code !== 'EEXIST') throw error;
         const lock = await inspectRunLock();
         if (!lock.exists) continue;
