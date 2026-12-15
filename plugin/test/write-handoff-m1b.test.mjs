@@ -862,6 +862,9 @@ test('review regressions P0-2/P1-8/P1-9/P1-10/P1-11: cross-project isolation, gi
     failEngine.dispose();
 
     // P1-11: resolveFileConflict binds to current conflict sessions/time; a new session later resurfaces conflict.
+    sA.live = true;
+    sA.lastEventAt = nowMs - 500;
+    sA.changes = { top: ['src/shared.js'] };
     await ep.resolveFileConflict({ projectId: pidA, file: 'src/shared.js', action: 'ack' });
     assert.equal((await ep.getOverlayState({ projectId: pidA })).conflicts.length, 0);
     const sANewPeer = engine.index.ensure('sess-a-new-peer');
@@ -1334,5 +1337,270 @@ test('round-3 regressions P0-1/P1-1..P1-9/P2-2..P2-5: tx recovery, evidence trut
     assert.equal(ovStr.includes('MUST_NOT_LEAK'), false);
     assert.equal(ovStr.includes('__rawHiddenField'), false, 'P1-7: unwhitelisted handoff fields stripped');
     privEngine.dispose();
+  });
+});
+
+test('round-4 regressions P1-1..P1-7/P2-2..P2-4: preload recovery failure, unified test classification, zero-baseline complete reject, corrupt tombstone, same-turn retry with history, write RPC scrubbing, and conflictId', async () => {
+  await withTempDir(async (dir) => {
+    const docsRoot = join(dir, 'storages', 'dsh-slate', 'v3', 'docs');
+    const nowMs = 1700700000000;
+
+    // P1-1: Preload tx recovery failure (corrupt meta / failed write) MUST NOT publish half-baked cache and distinguishes load failure from unmanaged!
+    const pidPreFail = 'pf11112222333344';
+    const seedStore = createManagedDocStore({ dshHome: dir, now: () => nowMs });
+    await seedStore.mutateDoc(pidPreFail, (doc) => {
+      doc.context.push({ id: 'ctx-64', text: 'Baseline 64', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 });
+    }, { targetPath: 'context', expectedPassCount: 64 });
+    // Corrupt tx.pending.json's committed recovery by placing a directory at p.meta? Or place an unreadable/corrupt meta file while tx points to files!
+    const failProjDir = join(docsRoot, encodeURIComponent(pidPreFail));
+    writeFileSync(join(failProjDir, 'tx.pending.json'), JSON.stringify({
+      version: 1,
+      committed: true,
+      files: { doc: { version: 1, spec: [], context: { items: [], expectedPassCount: 99 }, decision: [], progress: [] }, meta: { projectId: pidPreFail, expectedPassCount: 99 } },
+    }));
+    // Force writeAtomicJson failure on meta.json by replacing meta.json or removing chmod? Better: point a file conflict or test corrupt `.migrated.json` AND chmod 0500 read-only dir on Unix? On macOS chmod 0o555 prevents rename inside dir! Wait — test read-only OR test a corrupt directory at p.meta? Remember Windows chmod works differently; placing an empty directory at `p.meta` temporarily would fail writeAtomicJson rename everywhere!
+    const metaDirConflict = join(failProjDir, 'meta.json');
+    rmSync(metaDirConflict, { force: true });
+    mkdirSync(metaDirConflict, { recursive: true });
+    const storeFailPreload = createManagedDocStore({ dshHome: dir, now: () => nowMs });
+    const loadedCount = await storeFailPreload.preloadAll();
+    assert.equal(loadedCount, 0, 'P1-1: failed preload recovery must not increment loaded count');
+    assert.equal(storeFailPreload.getSnapshot(pidPreFail), null, 'P1-1: half-recovered cache must not be published');
+    assert.equal(storeFailPreload.hasLoadFailure(pidPreFail), true, 'P1-1: distinguishes load failure from unmanaged');
+    assert.equal(existsSync(join(failProjDir, 'tx.pending.json')), true, 'P1-1: tx marker retained for retry');
+    // Verify handoff planner skips load-failed project WITHOUT marking settled so once recovered it can still hand off!
+    const failIdx = createSessionIndex();
+    failIdx.ensure('s-pf').projectId = pidPreFail;
+    const failPlanner = createHandoffPlanner({
+      managedStore: storeFailPreload,
+      index: failIdx,
+      getSettings: () => ({ ...DEFAULT_SETTINGS }),
+      now: () => nowMs,
+    });
+    assert.equal(failPlanner('s-pf', { deriveMessages: () => [{ role: 'user', content: 'Continue' }] }, []), null);
+    rmSync(metaDirConflict, { recursive: true, force: true });
+
+    // P1-4: Corrupt .migrated.json blocks writing back into retired old directory!
+    const pidOldMig = 'pold111122223333';
+    writeFileSync(join(docsRoot, `${encodeURIComponent(pidOldMig)}.migrated.json`), '{corrupt-json');
+    const migErrStore = createManagedDocStore({ dshHome: dir, now: () => nowMs });
+    await assert.rejects(
+      () => migErrStore.mutateDoc(pidOldMig, (d) => { d.context.push({ id: 'c1', text: 'Should block', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 }); }),
+      (err) => err?.code === 'slate/migration-tombstone-unreadable',
+      'P1-4: corrupt tombstone blocks writes instead of falling back to old dir',
+    );
+    assert.equal(existsSync(join(docsRoot, encodeURIComponent(pidOldMig))), false, 'old dir must not be recreated on unreadable tombstone');
+
+    // P1-2 + P1-5: Unified host test classification (`make test`, `deno test`, `node tests/unit.test.js`, `python tests/test_app.py`) & isolated sourceRef!
+    const repo = makeFakeRepo(join(dir, 'uni-repo'));
+    const identity = createIdentityResolver({ now: () => nowMs });
+    const { projectId: uniPid } = await identity.resolveCwd(repo);
+    const uniStore = createManagedDocStore({ dshHome: dir, now: () => nowMs });
+    await uniStore.mutateDoc(uniPid, (d) => {
+      d.context.push({ id: 'c-uni', text: 'Unified verify target', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 });
+    }, { targetPath: 'context' });
+    const uniIdx = createSessionIndex();
+    const uniRec = uniIdx.ensure('s-uni');
+    uniRec.projectId = uniPid;
+    uniRec.cwd = repo;
+    const uniMsgs = createUserMessageCache({ dshHome: dir, now: () => nowMs });
+    uniMsgs.record('s-uni', { id: 'um-uni', seq: 1, at: nowMs, text: 'Keep unit rules clean' });
+    const uniTools = {};
+    mountWriteTools({ tools: { register(t) { uniTools[t.name] = t; return () => {}; } } }, {
+      managedStore: uniStore,
+      userMessageCache: uniMsgs,
+      identity,
+      index: uniIdx,
+      getSettings: () => ({ ...DEFAULT_SETTINGS }),
+      now: () => nowMs,
+    });
+    const uniExec = { agent: { id: 's-uni', session: { id: 's-uni', cwd: repo } } };
+
+    for (const cmd of ['make test', 'deno test', 'node tests/unit.test.js', 'python tests/test_app.py']) {
+      uniRec.evidence = [
+        { id: 'ev-88', command: 'npm test', status: 'passed', exitCode: 0, counts: { passed: 88, total: 88 }, at: nowMs - 1000 },
+        { id: 'ev-nc', command: cmd, status: 'passed', exitCode: 0, at: nowMs - 200 },
+      ];
+      const res = JSON.parse(await uniTools.slate_record.execute({ text: `Done after ${cmd}`, completed: true }, uniExec));
+      assert.equal(res.blocked, true, `P1-2: ${cmd} without counts must stop borrowing old 88`);
+      assert.equal(res.reason, 'missing-passing-evidence');
+
+      // Also verify P1-5: failed test (`make test`, `deno test`, etc.) followed by passing lint keeps failed test in backfill!
+      const bfIdx = createSessionIndex();
+      bfIdx.ensure('s-cur').projectId = uniPid;
+      const bfPeer = bfIdx.ensure('s-p');
+      bfPeer.projectId = uniPid;
+      bfPeer.evidence = [
+        { id: 'ev-f', command: cmd, status: 'failed', exitCode: 1, summary: `${cmd} failed`, at: nowMs - 500 },
+        { id: 'ev-l', command: 'npm run lint', status: 'passed', exitCode: 0, summary: 'lint clean', at: nowMs - 100 },
+      ];
+      const bf = buildHandoffBrief({ sessionId: 's-cur', managedStore: uniStore, index: bfIdx, nowMs });
+      assert.equal(bf.text.includes(`${cmd} failed`), true, `P1-5: ${cmd} failure not masked by passing lint`);
+    }
+
+    // P1-2: Host sourceRef never polluted by model args.evidence ("999 passed") when real host run has 88 passed!
+    uniRec.evidence = [{ id: 'ev-real-88', command: 'npm test', status: 'passed', exitCode: 0, counts: { passed: 88, total: 88 } }];
+    await uniTools.slate_record.execute({ text: 'Verified module', evidence: '999 passed', completed: true }, uniExec);
+    const recEdit = (await uniStore.readProject(uniPid)).edits.at(-1);
+    assert.equal(recEdit.sourceRef.includes('999 passed'), false, 'P1-2: sourceRef comes strictly from host execution');
+    assert.equal(recEdit.sourceRef.includes('ev-real-88'), true);
+
+    // P1-3: Zero/null baseline ALSO rejects record:complete lacking hasPassingEvidence!
+    const zeroStore = createManagedDocStore({ dshHome: dir, now: () => nowMs });
+    const pidZero = 'pz00001111222233';
+    await zeroStore.setAutonomy(pidZero, 'confirm');
+    await zeroStore.mutateDoc(pidZero, () => {}, { targetPath: 'context', expectedPassCount: 0 });
+    const pendZero = await zeroStore.recordPendingEdit(pidZero, {
+      targetPath: 'progress',
+      op: 'record:complete',
+      hasPassingEvidence: false,
+      updater: (doc) => { doc.progress.push({ id: 'pr-z', text: 'Done', source: 'agent', status: 'active', createdAt: 1, updatedAt: 1 }); },
+    });
+    const apprZero = await zeroStore.approvePendingEdit(pidZero, pendZero.edit.id);
+    assert.equal(apprZero.ok, false, 'P1-3: zero baseline rejects record:complete without passing evidence');
+    assert.equal(apprZero.reason, 'missing-passing-evidence');
+
+    // P1-6 & P2-2: Explicit `hasSlateNotice: false` allows same-turn handoff retry WITH older historical Slate notice preserved in `messages`!
+    const retryHooks = new Map();
+    const retryPlanner = createHandoffPlanner({
+      managedStore: uniStore,
+      index: uniIdx,
+      getSettings: () => ({ ...DEFAULT_SETTINGS }),
+      now: () => nowMs,
+    });
+    const sRetry = uniIdx.ensure('s-retry-hist');
+    sRetry.projectId = uniPid;
+    sRetry.turn = 1;
+    mountReminderHooks(
+      { on: (n, fn) => { retryHooks.set(n, fn); return () => {}; } },
+      { planStep: () => ({ messages: null, reinject: [] }) },
+      null,
+      { handoffPlanner: retryPlanner },
+    );
+    const preRetry = retryHooks.get('agent/pre-step');
+    const stepOneBlocked = await preRetry(
+      { agent: { id: 's-retry-hist', session: { id: 's-retry-hist' } } },
+      async () => ({
+        kind: 'enter',
+        messages: [
+          { role: 'user', content: 'Continue' },
+          { role: 'user', content: 'normal slate reminder', source: { kind: 'dsh-slate', form: 'notice', purpose: 'remind' } },
+        ],
+      }),
+    );
+    assert.equal(stepOneBlocked.messages.some((m) => m.source?.purpose === 'handoff'), false);
+    const stepTwoRetried = await preRetry(
+      { agent: { id: 's-retry-hist', session: { id: 's-retry-hist' } } },
+      async () => ({
+        kind: 'enter',
+        messages: [
+          { role: 'user', content: 'Continue' },
+          { role: 'user', content: 'normal slate reminder', source: { kind: 'dsh-slate', form: 'notice', purpose: 'remind' } },
+          { role: 'assistant', content: 'ok checking next step' },
+        ],
+      }),
+    );
+    assert.equal(stepTwoRetried.messages.at(-1)?.source?.purpose, 'handoff', 'P1-6: retries handoff in same user turn even with historical Slate notice');
+
+    // P2-2: Same-instance delivery failure releases reservation/dedup key so next attempt succeeds; doc-level baseline change + undo!
+    let deliverCount = 0;
+    let shouldQueueWork = false;
+    const sameEng = createSlateEngine({
+      get: (n) => (n === 'agents'
+        ? { get: (sid) => ({ id: sid, session: { id: sid }, inject: () => { if (!shouldQueueWork) throw new Error('busy'); deliverCount += 1; } }) }
+        : undefined),
+    }, { dshHome: dir, now: () => nowMs, setTimer: () => null });
+    await sameEng.managedStore.preloadAll();
+    const sSame = sameEng.index.ensure('s-same');
+    sSame.projectId = uniPid;
+    await sameEng.managedStore.appendInjection(uniPid, { id: 'inj-retry-1', sessionId: 's-same', summary: 'retry test', body: 'Retry me cleanly', reason: 'test', at: 1 });
+    const failOnce = await sameEng.endpoints.reinjectReminder({ projectId: uniPid, sessionId: 's-same', injectionId: 'inj-retry-1' });
+    assert.equal(failOnce.ok, false);
+    shouldQueueWork = true;
+    const retryOk = await sameEng.endpoints.reinjectReminder({ projectId: uniPid, sessionId: 's-same', injectionId: 'inj-retry-1' });
+    assert.equal(retryOk.ok, true, 'P2-2: same instance retry succeeds without force after failure');
+    assert.equal(deliverCount, 1);
+
+    // P2-2: Doc-level mutation changing expectedPassCount reverses baseline on immediate undo!
+    let tClock = nowMs + 1000;
+    const baseStore = createManagedDocStore({ dshHome: dir, now: () => (tClock += 500) });
+    const pidBase = 'pb99990000111122';
+    await baseStore.mutateDoc(pidBase, (d) => {
+      d.context.push({ id: 'c0', text: 'b10', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 });
+    }, { targetPath: 'doc', expectedPassCount: 10 });
+    await baseStore.mutateDoc(pidBase, (d) => {
+      d.context.push({ id: 'c1', text: 'b50', source: 'user', status: 'active', createdAt: 2, updatedAt: 2 });
+    }, { targetPath: 'doc', expectedPassCount: 50 });
+    const undoDocBase = await baseStore.undoLastEdit(pidBase);
+    assert.equal(undoDocBase.ok, true);
+    assert.equal(baseStore.getExpectedPassCount(pidBase), 10);
+
+    // P2-3: Un-ID'd supersede refuses when existing active item has duplicate legacy ID.
+    await uniStore.mutateDoc(uniPid, (d) => {
+      d.decision.push(
+        { id: 'dup-id', text: 'dup 1', source: 'agent', status: 'active', createdAt: 1, updatedAt: 1 },
+        { id: 'dup-id', text: 'dup 2', source: 'agent', status: 'active', createdAt: 2, updatedAt: 2 },
+      );
+    }, { targetPath: 'decision', recordEdit: false });
+    const dupSupOut = await uniTools.slate_propose.execute({
+      section: 'decision',
+      action: 'supersede',
+      text: 'try supersede',
+      quote: 'Keep unit rules clean',
+    }, uniExec);
+    assert.match(dupSupOut, /ambiguous|duplicate/i, 'P2-3: un-IDd supersede checks target uniqueness');
+
+    // P1-7 & P2-4: Write RPCs scrub TopSecretAlpha AND resolveFileConflict uses opaque conflictId & rejects missing active conflict!
+    let rpcClock = nowMs + 5000;
+    const wRpcEng = createSlateEngine({ get: () => undefined }, { dshHome: dir, now: () => (rpcClock += 500), setTimer: () => null });
+    await wRpcEng.managedStore.preloadAll();
+    const pidW = 'pabcdef0123456789';
+    wRpcEng.projects.set(pidW, { name: 'TopSecretAlpha', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    await wRpcEng.managedStore.setAutonomy(pidW, 'confirm');
+    const pEdit = await wRpcEng.managedStore.recordPendingEdit(pidW, {
+      targetPath: 'spec',
+      summary: 'Spec in TopSecretAlpha',
+      updater: (doc) => { doc.spec.push({ id: 'sp-w', text: 'Use TopSecretAlpha core', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 }); },
+    });
+    const pEdit2 = await wRpcEng.managedStore.recordPendingEdit(pidW, {
+      targetPath: 'spec',
+      summary: 'Reject in TopSecretAlpha',
+      updater: (doc) => { doc.spec.push({ id: 'sp-w2', text: 'Reject TopSecretAlpha core', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 }); },
+    });
+    const apprRpc = await wRpcEng.endpoints.approvePendingEdit({ projectId: pidW, editId: pEdit.edit.id });
+    assert.equal(JSON.stringify(apprRpc).includes('TopSecretAlpha'), false, 'P1-7: approvePendingEdit scrubs project name');
+    const rejRpc = await wRpcEng.endpoints.rejectPendingEdit({ projectId: pidW, editId: pEdit2.edit.id });
+    assert.equal(JSON.stringify(rejRpc).includes('TopSecretAlpha'), false, 'P1-7: rejectPendingEdit scrubs project name');
+    const undoRpc = await wRpcEng.endpoints.undoDocEdit({ projectId: pidW, editId: pEdit.edit.id });
+    assert.equal(JSON.stringify(undoRpc).includes('TopSecretAlpha'), false, 'P1-7: undoDocEdit scrubs project name');
+    const ruleRpc = await wRpcEng.endpoints.addManualRule({ projectId: pidW, text: 'Rule for TopSecretAlpha' });
+    assert.equal(JSON.stringify(ruleRpc).includes('TopSecretAlpha'), false, 'P1-7: addManualRule scrubs project name');
+    const togRpc = await wRpcEng.endpoints.toggleRule({ projectId: pidW, ruleId: ruleRpc.rules[0].id, active: false });
+    assert.equal(JSON.stringify(togRpc).includes('TopSecretAlpha'), false, 'P1-7: toggleRule scrubs project name');
+    await wRpcEng.managedStore.appendInjection(pidW, { id: 'inj-w', summary: 'TopSecretAlpha inj', body: 'Remember TopSecretAlpha rule', reason: 'TopSecretAlpha' });
+    const muteRpc = await wRpcEng.endpoints.muteInjection({ projectId: pidW, injectionId: 'inj-w', muted: true });
+    assert.equal(JSON.stringify(muteRpc).includes('TopSecretAlpha'), false, 'P1-7: muteInjection scrubs project name');
+    const promRpc = await wRpcEng.endpoints.promoteInjectionToRule({ projectId: pidW, injectionId: 'inj-w', text: 'Promoted TopSecretAlpha rule' });
+    assert.equal(JSON.stringify(promRpc).includes('TopSecretAlpha'), false, 'P1-7: promoteInjectionToRule scrubs project name');
+    await wRpcEng.managedStore.appendHandoff(pidW, { id: 'ho-w', sessionId: 'sw', sessionTitle: 'TopSecretAlpha task', backfilled: true, synced: false, items: [{ section: 'stage', text: 'TopSecretAlpha step' }] });
+    const syncRpc = await wRpcEng.endpoints.syncBackfill({ projectId: pidW, handoffId: 'ho-w' });
+    assert.equal(JSON.stringify(syncRpc).includes('TopSecretAlpha'), false, 'P1-7: syncBackfill scrubs project name');
+
+    // P2-4: Conflict containing private project name gets opaque conflictId; resolving with conflictId clears it cleanly; bogus conflict fails!
+    const sW1 = wRpcEng.index.ensure('sw-1');
+    sW1.projectId = pidW; sW1.live = true; sW1.changes = { top: ['src/TopSecretAlpha/core.js'] };
+    const sW2 = wRpcEng.index.ensure('sw-2');
+    sW2.projectId = pidW; sW2.live = true; sW2.changes = { top: ['src/TopSecretAlpha/core.js'] };
+    const ovW1 = await wRpcEng.endpoints.getOverlayState({ projectId: pidW });
+    assert.equal(ovW1.conflicts.length, 1);
+    assert.ok(ovW1.conflicts[0].conflictId);
+    assert.equal(ovW1.conflicts[0].file.includes('TopSecretAlpha'), false);
+    const resConf = await wRpcEng.endpoints.resolveFileConflict({ projectId: pidW, conflictId: ovW1.conflicts[0].conflictId, action: 'ack' });
+    assert.equal(resConf.ok, true);
+    assert.equal(JSON.stringify(resConf).includes('TopSecretAlpha'), false);
+    assert.equal((await wRpcEng.endpoints.getOverlayState({ projectId: pidW })).conflicts.length, 0, 'P2-4: opaque conflictId resolution hides conflict even when display path is scrubbed');
+    await assert.rejects(() => wRpcEng.endpoints.resolveFileConflict({ projectId: pidW, conflictId: 'cf_nonexistent', action: 'ack' }), (e) => e.code === 'slate/invalid-params');
+    sameEng.dispose();
+    wRpcEng.dispose();
   });
 });

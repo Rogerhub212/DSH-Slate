@@ -10,12 +10,12 @@
 import { createHash } from 'node:crypto';
 import { sanitizeExportText } from '../slate-context.js';
 import { UNASSIGNED_ID } from '../identity.js';
+import { classifyCheckKind } from '../observer.js';
 import { NOTICE_FORM, NOTICE_SOURCE_KIND } from '../remind/text.js';
 
 export const HANDOFF_MAX_CHARS = 800;
 export const BACKFILL_STALE_MS = 24 * 3600 * 1000;
 const ATTEMPTED_SESSION_CAP = 500;
-const TEST_CMD_RE = /\b(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+test)\b|\b(?:node\s+--test|vitest|jest|pytest|cargo\s+test|go\s+test|ctest|phpunit|rspec|mocha|ava|tap|unittest|tox|nox|mvn\s+test|gradle\s+test|dotnet\s+test|flutter\s+test|swift\s+test)\b/i;
 
 function scrubPrivateNames(text, privateNames = []) {
   let out = String(text ?? '');
@@ -90,14 +90,19 @@ export function detectParallelFileConflicts(projectId, index, nowMs = Date.now()
   for (const [file, sessions] of fileOwners.entries()) {
     if (sessions.length < 2) continue;
     sessions.sort((a, b) => b.at - a.at);
-    conflicts.push({ file, sessions });
+    const conflictId = `cf_${createHash('sha256').update(file).digest('hex').slice(0, 12)}`;
+    conflicts.push({ conflictId, file, sessions });
   }
   return conflicts;
 }
 
 export function isConflictDismissed(conflict, dismissals) {
   if (!conflict || !Array.isArray(dismissals) || dismissals.length === 0) return false;
-  const d = dismissals.find((item) => item && item.file === conflict.file);
+  const d = dismissals.find((item) => {
+    if (!item) return false;
+    if (item.conflictId && conflict.conflictId) return item.conflictId === conflict.conflictId;
+    return item.file === conflict.file;
+  });
   if (!d) return false;
   const conflictSessions = (conflict.sessions || []).map((s) => s.sessionId).filter(Boolean);
   const dismissedSessions = new Set(Array.isArray(d.sessionIds) ? d.sessionIds : []);
@@ -122,7 +127,7 @@ function formatEvidenceOutcome(ev) {
 function isTestEvidence(ev) {
   if (!ev || typeof ev !== 'object') return false;
   if (ev.counts && (Number.isInteger(ev.counts.passed) || Number.isInteger(ev.counts.failed))) return true;
-  if (TEST_CMD_RE.test(String(ev.command || ''))) return true;
+  if (classifyCheckKind(String(ev.command || '')) === 'test') return true;
   return false;
 }
 
@@ -496,8 +501,22 @@ export function createHandoffPlanner(deps) {
       return null;
     }
 
-    const hasExistingSlateNotice = stepOpts?.hasSlateNotice
-      || list.some((m) => m?.source?.kind === NOTICE_SOURCE_KIND && m?.source?.form === NOTICE_FORM);
+    let hasExistingSlateNotice;
+    if (typeof stepOpts?.hasSlateNotice === 'boolean') {
+      hasExistingSlateNotice = stepOpts.hasSlateNotice;
+    } else {
+      let lastStepBoundary = -1;
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const m = list[i];
+        const isNotice = m?.source && typeof m.source === 'object' && m.source.form === 'notice';
+        if (m && !isNotice && (m.role === 'assistant' || m.role === 'user')) {
+          lastStepBoundary = i;
+          break;
+        }
+      }
+      hasExistingSlateNotice = list.slice(lastStepBoundary + 1)
+        .some((m) => m?.source?.kind === NOTICE_SOURCE_KIND && m?.source?.form === NOTICE_FORM);
+    }
     if (stepOpts?.hasOtherNotice || hasExistingSlateNotice) {
       return null;
     }
@@ -506,6 +525,15 @@ export function createHandoffPlanner(deps) {
       ? Math.min(HANDOFF_MAX_CHARS, stepOpts.maxChars)
       : HANDOFF_MAX_CHARS;
     if (maxChars < 60) {
+      return null;
+    }
+
+    let resolvedPid = rec?.projectId || '';
+    if ((!resolvedPid || resolvedPid === UNASSIGNED_ID) && identity?.peekIdentity) {
+      const peeked = identity.peekIdentity({ session, sessionId: sid, cwd: rec?.cwd || session?.cwd || '' });
+      if (peeked?.projectId && peeked.projectId !== UNASSIGNED_ID) resolvedPid = peeked.projectId;
+    }
+    if (resolvedPid && managedStore?.hasLoadFailure?.(resolvedPid)) {
       return null;
     }
 

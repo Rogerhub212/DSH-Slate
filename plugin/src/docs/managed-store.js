@@ -17,9 +17,9 @@
 
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readdir, stat } from 'node:fs/promises';
+import { readdir, readFile, rmdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
-import { acquireFileLock, ensureStorageDir, readJsonOrNull, removeStoragePath, resolveStorageRoot, writeAtomicJson } from '../store.js';
+import { acquireFileLock, createStoreError, ensureStorageDir, readJsonOrNull, removeStoragePath, resolveStorageRoot, writeAtomicJson } from '../store.js';
 import { applyApproveEdit, applyUndoEdit, createEditEntry, DOC_SECTIONS, readDocSegment, refreshApprovedEdit } from './undo.js';
 
 export const DOCS_SCHEMA_VERSION = 1;
@@ -312,7 +312,30 @@ export function createManagedDocStore(options = {}) {
   const rootPresence = new Map();
   /** @type {Map<string, Promise<unknown>>} */
   const projectQueues = new Map();
+  /** Projects whose preload recovery failed (kept distinct from genuinely unmanaged projects). */
+  const failedLoadProjects = new Set();
+  let globalLoadFailed = false;
   let preloaded = false;
+
+  async function readMigratedTombstone(migratedPath) {
+    let text;
+    try {
+      text = await readFile(migratedPath, 'utf8');
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(text);
+    } catch (error) {
+      throw createStoreError('slate/migration-tombstone-unreadable', `Corrupt migration tombstone: ${migratedPath}`, { cause: error });
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || typeof parsed.migratedTo !== 'string' || !parsed.migratedTo.trim()) {
+      throw createStoreError('slate/migration-tombstone-unreadable', `Invalid migration tombstone: ${migratedPath}`);
+    }
+    return parsed;
+  }
 
   function migratedTombstonePath(dirName) {
     return join(docsRoot, `${dirName}.migrated.json`);
@@ -372,6 +395,7 @@ export function createManagedDocStore(options = {}) {
     const tracked = run.finally(() => {
       if (projectQueues.get(key) === tracked) projectQueues.delete(key);
     });
+    tracked.catch(() => {});
     projectQueues.set(key, tracked);
     return run;
   }
@@ -380,8 +404,8 @@ export function createManagedDocStore(options = {}) {
     let cur = resolveId(projectId) || projectId;
     for (let hop = 0; hop < 5; hop += 1) {
       const p = pathsFor(cur);
-      const tomb = await readJsonOrNull(p.migrated).catch(() => null);
-      if (tomb && typeof tomb.migratedTo === 'string' && tomb.migratedTo.trim() && tomb.migratedTo.trim() !== cur) {
+      const tomb = await readMigratedTombstone(p.migrated);
+      if (tomb && tomb.migratedTo.trim() !== cur) {
         cur = tomb.migratedTo.trim();
         continue;
       }
@@ -399,8 +423,8 @@ export function createManagedDocStore(options = {}) {
         const release = await acquireFileLock(p.lock);
         let forwardTo = null;
         try {
-          const tomb = await readJsonOrNull(p.migrated).catch(() => null);
-          if (tomb && typeof tomb.migratedTo === 'string' && tomb.migratedTo.trim() && tomb.migratedTo.trim() !== targetId) {
+          const tomb = await readMigratedTombstone(p.migrated);
+          if (tomb && tomb.migratedTo.trim() !== targetId) {
             forwardTo = tomb.migratedTo.trim();
           } else {
             return await fn(targetId, p);
@@ -458,15 +482,20 @@ export function createManagedDocStore(options = {}) {
     const handoffs = normalizeListDoc(await readJsonOrNull(p.handoffs), null, DOCS_HANDOFFS_LIMIT);
     const rules = dedupeRulesById(normalizeListDoc(await readJsonOrNull(p.rules), normalizeRule, DOCS_RULES_LIMIT));
     const injections = normalizeListDoc(await readJsonOrNull(p.injections), null, DOCS_INJECTIONS_LIMIT);
+    failedLoadProjects.delete(projectId);
     return { rawMetaExists: Boolean(rawMeta), meta, doc, edits, handoffs, rules, injections };
   }
 
   /** Preload all persisted `v3/docs/` projects into memory with locked tx recovery so `slateContext` reads stay sync. */
   async function preloadAll() {
+    globalLoadFailed = false;
     let entries;
     try {
       entries = await readdir(docsRoot, { withFileTypes: true });
-    } catch {
+    } catch (err) {
+      if (err?.code !== 'ENOENT') {
+        globalLoadFailed = true;
+      }
       preloaded = true;
       return 0;
     }
@@ -476,7 +505,6 @@ export function createManagedDocStore(options = {}) {
         if (!ent.isDirectory()) continue;
         const dirName = ent.name;
         const p = pathsForDirName(dirName);
-        if (existsSync(p.migrated)) continue;
         let fallbackId = dirName;
         try {
           fallbackId = decodeURIComponent(dirName);
@@ -485,19 +513,28 @@ export function createManagedDocStore(options = {}) {
         }
         const release = await acquireFileLock(p.lock);
         try {
-          if (existsSync(p.migrated)) continue;
-          await recoverPendingTx(p).catch(() => {});
-          const rawMeta = await readJsonOrNull(p.meta).catch(() => null);
-          const rawDoc = await readJsonOrNull(p.doc).catch(() => null);
-          if (!rawMeta && !rawDoc) continue;
+          const tomb = await readMigratedTombstone(p.migrated);
+          if (tomb) continue;
+          await recoverPendingTx(p);
+          const rawMeta = await readJsonOrNull(p.meta);
+          const rawDoc = await readJsonOrNull(p.doc);
+          if (!rawMeta && !rawDoc) {
+            failedLoadProjects.delete(fallbackId);
+            continue;
+          }
           const pid = typeof rawMeta?.projectId === 'string' && rawMeta.projectId.trim()
             ? rawMeta.projectId.trim()
             : fallbackId;
           const meta = normalizeMeta(rawMeta, pid, now());
           const doc = normalizeManagedDoc(rawDoc);
-          const rules = dedupeRulesById(normalizeListDoc(await readJsonOrNull(p.rules).catch(() => null), normalizeRule, DOCS_RULES_LIMIT));
+          const rules = dedupeRulesById(normalizeListDoc(await readJsonOrNull(p.rules), normalizeRule, DOCS_RULES_LIMIT));
+          failedLoadProjects.delete(fallbackId);
+          failedLoadProjects.delete(pid);
           indexEntry(pid, dirName, meta, doc, rules);
           loaded += 1;
+        } catch {
+          // Do not publish half-recovered cache; preserve tx marker & mark project load-failed.
+          failedLoadProjects.add(fallbackId);
         } finally {
           await release();
         }
@@ -903,15 +940,15 @@ export function createManagedDocStore(options = {}) {
       if (idx < 0) return { ok: false, reason: 'edit-not-found' };
       const targetEdit = state.edits[idx];
       const currentExpected = readExpectedPassCount(state.doc, state.meta);
-      if (targetEdit.op === 'record:complete' && currentExpected !== null && currentExpected > 0) {
+      if (targetEdit.op === 'record:complete') {
         if (targetEdit.hasPassingEvidence !== true || !Number.isInteger(targetEdit.observedPassed)) {
           return {
             ok: false,
             reason: 'missing-passing-evidence',
-            expectedPassCount: currentExpected,
+            ...(currentExpected !== null ? { expectedPassCount: currentExpected } : {}),
           };
         }
-        if (targetEdit.observedPassed < currentExpected) {
+        if (currentExpected !== null && currentExpected > 0 && targetEdit.observedPassed < currentExpected) {
           return {
             ok: false,
             reason: 'test-count-regressed',
@@ -937,19 +974,22 @@ export function createManagedDocStore(options = {}) {
       }
       const t = now();
       const rawNextDoc = normalizeManagedDoc(applied.doc);
-      // P2-1: Synchronize decision supersededAt / replacement timestamps and event timestamp to approval time `t`.
+      // P2-1 & P2-3: Synchronize unique target supersededAt / replacement timestamps to approval time `t`.
       if (targetEdit.op === 'supersede:decision' && targetEdit.supersededEvent?.decisionId) {
         const targetId = targetEdit.supersededEvent.decisionId;
-        for (const item of rawNextDoc.decision) {
-          if (item.id === targetId && item.status === 'superseded') {
-            item.supersededAt = t;
-            item.updatedAt = t;
-            if (item.supersededBy) {
-              const rep = rawNextDoc.decision.find((r) => r.id === item.supersededBy);
-              if (rep) {
-                rep.createdAt = t;
-                rep.updatedAt = t;
-              }
+        const matchingItems = rawNextDoc.decision.filter((item) => item && item.id === targetId);
+        if (matchingItems.length > 1) {
+          return { ok: false, reason: 'duplicate-target-id' };
+        }
+        const item = matchingItems[0];
+        if (item && item.status === 'superseded') {
+          item.supersededAt = t;
+          item.updatedAt = t;
+          if (item.supersededBy) {
+            const rep = rawNextDoc.decision.find((r) => r.id === item.supersededBy);
+            if (rep) {
+              rep.createdAt = t;
+              rep.updatedAt = t;
             }
           }
         }
@@ -1295,8 +1335,13 @@ export function createManagedDocStore(options = {}) {
       const latestConflictAt = typeof details.latestConflictAt === 'number' && Number.isFinite(details.latestConflictAt)
         ? details.latestConflictAt
         : t;
-      const filtered = (state.meta.conflictDismissals || []).filter((d) => d && d.file !== file);
+      const filtered = (state.meta.conflictDismissals || []).filter((d) => {
+        if (!d) return false;
+        if (details.conflictId && d.conflictId) return d.conflictId !== details.conflictId;
+        return d.file !== file;
+      });
       filtered.push({
+        ...(details.conflictId ? { conflictId: String(details.conflictId) } : {}),
         file: String(file || ''),
         action: String(action || 'ack'),
         at: t,
@@ -1447,7 +1492,8 @@ export function createManagedDocStore(options = {}) {
           await releaseOld();
         }
         if (verified) {
-          await removeStoragePath(root, oldPaths.dir, { recursive: true }).catch(() => {});
+          // Non-recursive rmdir removes the empty retired dir without risking recursive deletion if re-created.
+          await rmdir(oldPaths.dir).catch(() => {});
         }
       });
     }
@@ -1458,6 +1504,7 @@ export function createManagedDocStore(options = {}) {
     root: docsRoot,
     preloadAll,
     isPreloaded: () => preloaded,
+    hasLoadFailure: (projectId) => globalLoadFailed || (Boolean(projectId) && failedLoadProjects.has(resolveId(projectId) || projectId)),
     findProjectId,
     isManaged,
     getSnapshot,

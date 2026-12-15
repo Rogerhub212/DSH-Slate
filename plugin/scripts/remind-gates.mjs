@@ -166,8 +166,17 @@ export function checkRemindGates(files) {
         return null;
       };
       const checkArrayVarStatic = (varName) => {
-        if (new RegExp(`\\b${varName}\\s*\\.\\s*(?:push|unshift|concat|splice)\\s*\\(`).test(code)) {
+        if (new RegExp(`\\b${varName}\\s*\\.\\s*(?:push|unshift|concat|splice|pop|shift|reverse|sort)\\s*\\(`).test(code)) {
           out.push(`X2 ${rel}: dynamic tool array mutation on ${varName}`);
+          return;
+        }
+        if (new RegExp(`\\b${varName}\\s*\\[[^\\]]*\\]\\s*=`).test(code)) {
+          out.push(`X2 ${rel}: dynamic tool array mutation on ${varName}`);
+          return;
+        }
+        const assignCount = (code.match(new RegExp(`(?:^|[^.\\w$])${varName}\\s*=[^=]`, 'gm')) || []).length;
+        if (assignCount > 1) {
+          out.push(`X2 ${rel}: multiple assignments to tool array ${varName}`);
           return;
         }
         const decl = new RegExp(`\\b(?:const|let|var)\\s+${varName}\\s*=\\s*\\[`, 'g').exec(code);
@@ -187,10 +196,21 @@ export function checkRemindGates(files) {
         }
       };
 
+      for (const rm of code.matchAll(/\btools\.register(?!\s*\()/g)) {
+        const before = code.slice(Math.max(0, rm.index - 40), rm.index);
+        if (/\btypeof\s+[A-Za-z_$][A-Za-z0-9_$.]*\.$/.test(before)) continue;
+        out.push(`X2 ${rel}: indirect tools.register reference`);
+        break;
+      }
+
       const checkedVars = new Set();
-      for (const m of code.matchAll(/\.\s*(?:map|forEach)\s*\(/g)) {
+      for (const m of code.matchAll(/\.\s*(?:map|forEach|flatMap|reduce|some|every)\s*\(/g)) {
         const paren = sliceBalanced(m.index + m[0].length - 1, '(', ')');
-        if (!paren || !/\btools\.register\s*\(/.test(paren.body)) continue;
+        if (!paren) continue;
+        const innerIdent = paren.body.match(/^\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)$/);
+        const indirectCallsRegister = innerIdent
+          && new RegExp(`function\\s+${innerIdent[1]}[\\s\\S]*?\\btools\\.register\\b|\\b(?:const|let|var)\\s+${innerIdent[1]}\\s*=[^;]*\\btools\\.register\\b`).test(code);
+        if (!/\btools\.register\s*\(/.test(paren.body) && !indirectCallsRegister) continue;
         looped = true;
         const prefixSlice = code.slice(0, m.index).trimEnd();
         if (prefixSlice.endsWith(']')) {
@@ -217,6 +237,26 @@ export function checkRemindGates(files) {
         if (!checkedVars.has(varMatch[1])) {
           checkedVars.add(varMatch[1]);
           checkArrayVarStatic(varMatch[1]);
+        }
+      }
+      for (const wm of code.matchAll(/\bwhile\s*\(/g)) {
+        const header = sliceBalanced(wm.index + wm[0].length - 1, '(', ')');
+        if (!header) continue;
+        let idx = header.end;
+        while (idx < code.length && /\s/.test(code[idx])) idx += 1;
+        const body = code[idx] === '{'
+          ? (sliceBalanced(idx, '{', '}')?.body || '')
+          : code.slice(idx, code.indexOf(';', idx) + 1 || idx);
+        if (/\btools\.register\b/.test(body)) {
+          out.push(`X2 ${rel}: dynamic while tool registration loop`);
+          break;
+        }
+      }
+      for (const dm of code.matchAll(/\bdo\s*\{/g)) {
+        const body = sliceBalanced(dm.index + dm[0].length - 1, '{', '}')?.body || '';
+        if (/\btools\.register\b/.test(body)) {
+          out.push(`X2 ${rel}: dynamic do-while tool registration loop`);
+          break;
         }
       }
       for (const m of code.matchAll(/\bfor\s*\(/g)) {

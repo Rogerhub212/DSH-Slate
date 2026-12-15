@@ -319,6 +319,43 @@ const VERSION_OR_HELP_FLAGS = new Set([
   'help',
 ]);
 
+const DIRECT_TEST_EXES = new Set([
+  'vitest',
+  'jest',
+  'pytest',
+  'py.test',
+  'mocha',
+  'ava',
+  'tap',
+  'uvu',
+  'jasmine',
+  'karma',
+  'qunit',
+  'playwright',
+  'cypress',
+  'phpunit',
+  'rspec',
+  'ctest',
+  'nosetests',
+  'nose2',
+  'tox',
+  'nox',
+  'bats',
+  'k6',
+  'gotestsum',
+]);
+
+const PYTHON_TEST_MODULES = new Set([
+  'pytest',
+  'unittest',
+  'doctest',
+  'nose',
+  'nose2',
+]);
+
+const TEST_SCRIPT_RE =
+  /(?:^|[:_./-])(?:test|tests|spec|specs|e2e|integration-test|smoke|vitest|jest|pytest)(?:$|[:_./-])/i;
+
 const DIRECT_INTERESTING_EXES = new Set([
   'vitest',
   'jest',
@@ -868,6 +905,178 @@ export function shellCheckTier(command, _depth = 0) {
     for (const file of filesWrittenBy(segment)) written.add(file);
   }
   return tier;
+}
+
+function segmentCheckKind(segment, depth) {
+  const tokens = unwrapCommandTokens(tokenizeSegment(segment));
+  if (tokens.length === 0) return '';
+  const rawExe = tokens[0];
+  const exe = normalizeExeName(rawExe);
+  const args = tokens.slice(1);
+  if (!exe || INSPECTION_COMMANDS.has(exe)) return '';
+  if (DIRECT_TEST_EXES.has(exe)) return 'test';
+  if (DIRECT_INTERESTING_EXES.has(exe)) return 'check';
+
+  if (exe === 'npm' || exe === 'pnpm' || exe === 'yarn' || exe === 'bun') {
+    const pos = collectPositionalArgs(
+      args,
+      new Set(['-C', '--cwd', '--prefix', '--filter', '-F', '--workspace', '-w', '--dir', '--loglevel'])
+    );
+    const sub = (pos[0] || '').toLowerCase();
+    const next = (pos[1] || '').toLowerCase();
+    if (!sub) return '';
+    if (sub === 'run' || sub === 'run-script') {
+      if (!next) return '';
+      if (TEST_SCRIPT_RE.test(next) || DIRECT_TEST_EXES.has(next)) return 'test';
+      return (INTERESTING_SCRIPT_RE.test(next) || DIRECT_INTERESTING_EXES.has(next)) ? 'check' : '';
+    }
+    if (sub === 'test' || sub === 't' || sub === 'tst' || sub === 'e2e' || DIRECT_TEST_EXES.has(sub)) return 'test';
+    if (JS_PM_SUBCOMMANDS.has(sub) || DIRECT_INTERESTING_EXES.has(sub)) return 'check';
+    if (exe !== 'npm') {
+      if (TEST_SCRIPT_RE.test(sub)) return 'test';
+      if (INTERESTING_SCRIPT_RE.test(sub)) return 'check';
+    }
+    return '';
+  }
+
+  if (exe === 'node') {
+    if (args.some((a) => a === '--test')) return 'test';
+    if (args.some((a) => a === '--check' || a === '-c')) return 'check';
+    if (args.some((a) => a === '-e' || a === '--eval' || a === '-p' || a === '--print' || a === '-v' || a === '--version')) {
+      return '';
+    }
+    const pos = collectPositionalArgs(
+      args,
+      new Set(['-r', '--require', '--import', '--loader', '--env-file', '-C', '--conditions'])
+    );
+    if (pos.length === 0) return '';
+    if (TEST_PATH_RE.test(pos[0])) return 'test';
+    return pathTier(pos[0]) ? 'check' : '';
+  }
+
+  if (exe === 'python' || exe === 'python3' || exe === 'py') {
+    const mIndex = args.indexOf('-m');
+    if (mIndex >= 0 && args[mIndex + 1]) {
+      const mod = args[mIndex + 1].toLowerCase().split('.')[0];
+      if (PYTHON_TEST_MODULES.has(mod)) return 'test';
+      if (PYTHON_INTERESTING_MODULES.has(mod)) return 'check';
+      if ((mod === 'black' || mod === 'isort') && args.includes('--check')) return 'check';
+      return '';
+    }
+    if (args.some((a) => a === '-c' || a === '-V' || a === '--version')) return '';
+    const pos = collectPositionalArgs(args, new Set(['-W', '-X']));
+    if (pos.length === 0) return '';
+    if (TEST_PATH_RE.test(pos[0])) return 'test';
+    return pathTier(pos[0]) ? 'check' : '';
+  }
+
+  if (exe === 'cargo') {
+    const filtered = args.filter((a) => !a.startsWith('+'));
+    const pos = collectPositionalArgs(filtered, new Set(['--manifest-path', '--color', '--config', '-Z']));
+    const sub = (pos[0] || '').toLowerCase();
+    if (sub === 'test' || sub === 'nextest' || sub === 'bench' || sub === 'tarpaulin' || sub === 'llvm-cov') return 'test';
+    if (['build', 'check', 'clippy', 'doc', 'verify', 'audit', 'deny'].includes(sub)) return 'check';
+    if (sub === 'fmt' && args.includes('--check')) return 'check';
+    return '';
+  }
+
+  if (exe === 'go') {
+    const pos = collectPositionalArgs(args, new Set(['-C']));
+    const sub = (pos[0] || '').toLowerCase();
+    if (sub === 'test') return 'test';
+    return ['build', 'vet', 'check', 'generate'].includes(sub) ? 'check' : '';
+  }
+
+  if (exe === 'make' || exe === 'gmake' || exe === 'nmake' || exe === 'just' || exe === 'task') {
+    const pos = collectPositionalArgs(args, new Set(['-C', '-f', '-j', '-I', '-o', '-W', '--directory', '--file']))
+      .filter((t) => !ENV_ASSIGN_RE.test(t));
+    if (pos.some((target) => TEST_SCRIPT_RE.test(target))) return 'test';
+    return pos.some((target) => target.toLowerCase() === 'all' || INTERESTING_SCRIPT_RE.test(target)) ? 'check' : '';
+  }
+
+  if (exe === 'deno') {
+    const pos = collectPositionalArgs(args, new Set());
+    const sub = (pos[0] || '').toLowerCase();
+    if (sub === 'test') return 'test';
+    if (sub === 'check' || sub === 'lint' || sub === 'compile') return 'check';
+    if (sub === 'task' && pos[1]) {
+      if (TEST_SCRIPT_RE.test(pos[1])) return 'test';
+      if (INTERESTING_SCRIPT_RE.test(pos[1])) return 'check';
+    }
+    return '';
+  }
+
+  if (exe === 'dotnet' || exe === 'swift' || exe === 'zig' || exe === 'stack' || exe === 'cabal' || exe === 'bazel'
+    || exe === 'dart' || exe === 'flutter' || exe === 'mix' || exe === 'composer' || exe === 'terraform' || exe === 'helm') {
+    const pos = collectPositionalArgs(args, new Set(['-d', '--working-dir', '-n', '--namespace', '--kubeconfig', '--kube-context']));
+    const sub = (pos[0] || '').toLowerCase();
+    if (sub === 'test') return 'test';
+    if (segmentTier(segment, depth)) return 'check';
+    return '';
+  }
+
+  if (exe === 'mvn' || exe === 'mvnw') {
+    const pos = collectPositionalArgs(args, new Set(['-f', '-pl', '-P', '-s', '-T']));
+    if (pos.some((g) => /(?:^|:)(?:test|integration-test)$/i.test(g))) return 'test';
+    return segmentTier(segment, depth) ? 'check' : '';
+  }
+
+  if (exe === 'gradle' || exe === 'gradlew') {
+    const pos = collectPositionalArgs(args, new Set(['-p', '-b', '-c', '-I', '--project-dir']));
+    if (pos.some((t) => TEST_SCRIPT_RE.test(t.includes(':') ? t.slice(t.lastIndexOf(':') + 1) : t))) return 'test';
+    return segmentTier(segment, depth) ? 'check' : '';
+  }
+
+  if (exe === 'xcodebuild') {
+    if (args.some((a) => /^(?:test|test-without-building)$/i.test(a))) return 'test';
+    return segmentTier(segment, depth) ? 'check' : '';
+  }
+
+  if (exe === 'rake') {
+    const pos = collectPositionalArgs(args, new Set(['-f', '-C', '-I']));
+    if (pos.some((t) => TEST_SCRIPT_RE.test(t))) return 'test';
+    return pos.some((t) => INTERESTING_SCRIPT_RE.test(t)) ? 'check' : '';
+  }
+
+  if (['bash', 'sh', 'zsh', 'dash', 'ash', 'ksh', 'pwsh', 'powershell', 'cmd'].includes(exe)) {
+    for (let i = 0; i < args.length; i += 1) {
+      const flag = args[i].toLowerCase();
+      if ((flag === '-c' || flag === '-lc' || flag === '-command' || flag === '/c') && args[i + 1]) {
+        return depth < 3 ? classifyCheckKind(args[i + 1], depth + 1) : '';
+      }
+    }
+    const pos = collectPositionalArgs(args, new Set(['-o', '+o']));
+    if (pos.length > 0) {
+      if (TEST_PATH_RE.test(pos[0])) return 'test';
+      return pathTier(pos[0]) ? 'check' : '';
+    }
+    return '';
+  }
+
+  if (rawExe.includes('/') || rawExe.includes('\\')) {
+    if (TEST_PATH_RE.test(rawExe)) return 'test';
+    return pathTier(rawExe) ? 'check' : '';
+  }
+
+  return segmentTier(segment, depth) ? 'check' : '';
+}
+
+/**
+ * Classify whether a shell command is a test run (`'test'`), a non-test check (`'check'` such as
+ * lint/typecheck/build), or neither (`''`). Shares command parsing with `shellCheckTier`.
+ * @param {string} command
+ * @param {number} [_depth]
+ * @returns {'test'|'check'|''}
+ */
+export function classifyCheckKind(command, _depth = 0) {
+  if (typeof command !== 'string' || !command.trim()) return '';
+  let kind = '';
+  for (const segment of splitShellSegments(command)) {
+    const k = segmentCheckKind(segment, _depth);
+    if (k === 'test') return 'test';
+    if (k === 'check') kind = 'check';
+  }
+  return kind;
 }
 
 const SCRIPT_RUNNERS = new Set([

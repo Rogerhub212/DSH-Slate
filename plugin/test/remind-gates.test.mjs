@@ -40,6 +40,18 @@ test('X2: steer( and send(…next-turn) are caught anywhere; tools.register only
     /X2.*dynamic for-loop/,
   );
   assert.match(
+    probe("const tools = [a, b];\ntools[2] = c;\ntools.map(t => {\n  ctx.tools.register(t);\n});", WRITE_TOOLS_FILE).join(),
+    /X2.*dynamic tool array mutation/,
+  );
+  assert.match(
+    probe("const tools = [a, b, c];\nconst reg = (t) => ctx.tools.register(t);\ntools.map(reg);", WRITE_TOOLS_FILE).join(),
+    /X2.*excess tool registrations/,
+  );
+  assert.match(
+    probe("const tools = [a, b];\ntools.forEach(ctx.tools.register);", WRITE_TOOLS_FILE).join(),
+    /X2.*indirect tools\.register/,
+  );
+  assert.match(
     probe("on('agent/pre-step', f, true); on('agent/pre-step', g, true);", DELIVER_FILE).join(),
     /X2.*duplicate agent\/pre-step/,
   );

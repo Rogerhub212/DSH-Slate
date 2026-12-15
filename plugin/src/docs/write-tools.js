@@ -12,13 +12,13 @@
 import { createHash } from 'node:crypto';
 import { emitDecisionSuperseded, sanitizeExportText } from '../slate-context.js';
 import { UNASSIGNED_ID } from '../identity.js';
+import { classifyCheckKind } from '../observer.js';
 import { readDocSegment } from './undo.js';
 
 export const SLATE_TOOL_NAMES = Object.freeze(['slate_propose', 'slate_record']);
 const PROPOSE_SECTIONS = new Set(['spec', 'context', 'decision']);
 const PROPOSE_ACTIONS = new Set(['add', 'update', 'supersede']);
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
-const TEST_CMD_RE = /\b(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+test)\b|\b(?:node\s+--test|vitest|jest|pytest|cargo\s+test|go\s+test|ctest|phpunit|rspec|mocha|ava|tap|unittest|tox|nox|mvn\s+test|gradle\s+test|dotnet\s+test|flutter\s+test|swift\s+test)\b/i;
 
 let idSeq = 0;
 
@@ -66,15 +66,31 @@ function hostTestEvidence(rec) {
       const total = hasCounts && Number.isInteger(ev.counts.total) ? ev.counts.total : passed;
       const exitCode = hasExplicitExit ? ev.exitCode : 1;
       const failed = Math.max(1, explicitFail);
-      return { passed, total, failed, exitCode, status: 'failed', source: 'session-evidence' };
+      return {
+        passed,
+        total,
+        failed,
+        exitCode,
+        status: 'failed',
+        source: 'session-evidence',
+        evidenceId: typeof ev.id === 'string' ? ev.id : '',
+      };
     }
     if (hasCounts) {
       const passed = ev.counts.passed;
       const total = Number.isInteger(ev.counts.total) ? ev.counts.total : passed;
       const exitCode = hasExplicitExit ? ev.exitCode : 0;
-      return { passed, total, failed: 0, exitCode, status: 'passed', source: 'session-evidence' };
+      return {
+        passed,
+        total,
+        failed: 0,
+        exitCode,
+        status: 'passed',
+        source: 'session-evidence',
+        evidenceId: typeof ev.id === 'string' ? ev.id : '',
+      };
     }
-    const isTestWithoutCounts = !ev.command || TEST_CMD_RE.test(String(ev.command));
+    const isTestWithoutCounts = !ev.command || classifyCheckKind(String(ev.command)) === 'test';
     if (isTestWithoutCounts && (ev.status === 'passed' || (hasExplicitExit && ev.exitCode === 0))) {
       return {
         passed: null,
@@ -83,6 +99,7 @@ function hostTestEvidence(rec) {
         exitCode: hasExplicitExit ? ev.exitCode : 0,
         status: 'passed-no-counts',
         source: 'session-evidence',
+        evidenceId: typeof ev.id === 'string' ? ev.id : '',
       };
     }
   }
@@ -249,6 +266,12 @@ export function createWriteTools(deps) {
         }
         const targetItem = list[idx];
         const actualTargetId = targetItem.id;
+        if (!actualTargetId || list.filter((it) => it && it.id === actualTargetId).length !== 1) {
+          return {
+            ok: false,
+            errorText: `slate_propose failed: ambiguous or missing target id for ${section} supersede.`,
+          };
+        }
         itemId = actualTargetId;
         supersededOldSummary = targetItem.text;
         const willCreateReplacement = Boolean(replacementSummary && replacementSummary !== targetItem.text);
@@ -483,13 +506,21 @@ export function createWriteTools(deps) {
       const nextExpected = isCleanPassCounts(counts)
         ? Math.max(expectedPassCount || 0, counts.passed)
         : expectedPassCount;
-      const entryText = cleanEvidence ? `${cleanText} (${cleanEvidence})` : cleanText;
-      const recordSource = counts && counts.source === 'session-evidence'
+      const hasHostEvidence = Boolean(counts && counts.source === 'session-evidence');
+      const hostEvidenceRef = hasHostEvidence
+        ? (counts.evidenceId
+          ? `host-ev:${counts.evidenceId}:${counts.status}:${counts.passed ?? 'n/a'}`
+          : `host-tests:${counts.status}:${counts.passed ?? 'n/a'}`)
+        : '';
+      const entryText = hasHostEvidence
+        ? (Number.isInteger(counts.passed)
+          ? `${cleanText} (${counts.passed}/${counts.total ?? counts.passed} passed)`
+          : `${cleanText} (${counts.status})`)
+        : (cleanEvidence ? `${cleanText} (${cleanEvidence})` : cleanText);
+      const recordSource = hasHostEvidence
         ? 'evidence'
         : (cleanEvidence ? 'agent-note' : 'agent');
-      const sourceRef = counts && counts.source === 'session-evidence'
-        ? (cleanEvidence || `host-tests:${counts.status}:${counts.passed ?? 'n/a'}`)
-        : (cleanEvidence || sessionId || '');
+      const sourceRef = hasHostEvidence ? hostEvidenceRef : (sessionId || '');
       doc.progress.push({
         id: itemId,
         text: entryText,
@@ -510,7 +541,7 @@ export function createWriteTools(deps) {
         sourceKind: recordSource,
         sourceRef,
         summary: sanitizeExportText(cleanText, 100),
-        note: cleanText,
+        note: cleanEvidence ? `${cleanText} | agent note: ${cleanEvidence}` : cleanText,
         delLines: [],
         addLines: [sanitizeExportText(entryText, 200)],
         aliases,

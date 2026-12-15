@@ -661,9 +661,18 @@ export function createEngineEndpoints(engine) {
     };
   }
 
+  function privateNamesForProject(projectId, meta = null) {
+    const storeMeta = meta || engine.managedStore?.getSnapshot?.(projectId)?.meta || null;
+    return [
+      engine.projects?.get?.(projectId)?.name,
+      storeMeta?.name,
+    ].filter(Boolean);
+  }
+
   function sanitizeConflictForOverlay(c, privateNames = []) {
     if (!c || typeof c !== 'object') return c;
     return {
+      ...(c.conflictId ? { conflictId: safeOverlayId(c.conflictId, 40, privateNames) } : {}),
       file: cleanOverlayText(c.file ?? '', 160, privateNames),
       sessions: Array.isArray(c.sessions)
         ? c.sessions.map((s) => ({
@@ -793,10 +802,7 @@ export function createEngineEndpoints(engine) {
     }
     const state = await engine.managedStore.readProject(projectId);
     const snap = engine.managedStore.getSnapshot(projectId);
-    const privateNames = [
-      engine.projects?.get?.(projectId)?.name,
-      state.meta?.name,
-    ].filter(Boolean);
+    const privateNames = privateNamesForProject(projectId, state.meta);
     const dismissals = state.meta?.conflictDismissals || [];
     const conflicts = detectParallelFileConflicts(projectId, engine.index, now())
       .filter((c) => !isConflictDismissed(c, dismissals))
@@ -1555,6 +1561,7 @@ export function createEngineEndpoints(engine) {
       const projectId = requireM1Project(body.projectId);
       const editId = optionalNonEmptyString(body.editId, 'editId');
       const res = await engine.managedStore.undoLastEdit(projectId, editId ? { editId } : {});
+      const privateNames = privateNamesForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -1564,8 +1571,8 @@ export function createEngineEndpoints(engine) {
         ...(res.baseHash ? { baseHash: res.baseHash } : {}),
         ...(res.expectedHash ? { expectedHash: res.expectedHash } : {}),
         ...(res.currentHash ? { currentHash: res.currentHash } : {}),
-        ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc) } : {}),
-        ...(res.undoneEdit ? { undoneEdit: sanitizeEditForOverlay(res.undoneEdit) } : {}),
+        ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc, privateNames) } : {}),
+        ...(res.undoneEdit ? { undoneEdit: sanitizeEditForOverlay(res.undoneEdit, privateNames) } : {}),
       };
     },
 
@@ -1575,6 +1582,7 @@ export function createEngineEndpoints(engine) {
       const projectId = requireM1Project(body.projectId);
       const editId = requireNonEmptyString(body.editId, 'editId');
       const res = await engine.managedStore.approvePendingEdit(projectId, editId);
+      const privateNames = privateNamesForProject(projectId);
       if (res.ok && res.edit?.op === 'supersede:decision') {
         const eventAt = res.edit.supersededEvent?.at || res.edit.approvedAt || now();
         const evPayload = res.edit.supersededEvent?.decisionId && res.edit.supersededEvent?.oldSummary
@@ -1594,8 +1602,8 @@ export function createEngineEndpoints(engine) {
         ...(res.currentHash ? { currentHash: res.currentHash } : {}),
         ...(res.expectedPassCount !== undefined ? { expectedPassCount: res.expectedPassCount } : {}),
         ...(res.observedPassed !== undefined ? { observedPassed: res.observedPassed } : {}),
-        ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc) } : {}),
-        ...(res.edit ? { edit: sanitizeEditForOverlay(res.edit) } : {}),
+        ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc, privateNames) } : {}),
+        ...(res.edit ? { edit: sanitizeEditForOverlay(res.edit, privateNames) } : {}),
       };
     },
 
@@ -1605,12 +1613,13 @@ export function createEngineEndpoints(engine) {
       const projectId = requireM1Project(body.projectId);
       const editId = requireNonEmptyString(body.editId, 'editId');
       const res = await engine.managedStore.rejectPendingEdit(projectId, editId);
+      const privateNames = privateNamesForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
         ok: Boolean(res.ok),
         ...(res.reason ? { reason: res.reason } : {}),
-        ...(res.edit ? { edit: sanitizeEditForOverlay(res.edit) } : {}),
+        ...(res.edit ? { edit: sanitizeEditForOverlay(res.edit, privateNames) } : {}),
       };
     },
 
@@ -1620,13 +1629,14 @@ export function createEngineEndpoints(engine) {
       const projectId = requireM1Project(body.projectId);
       const handoffId = optionalNonEmptyString(body.handoffId, 'handoffId');
       const res = await engine.managedStore.syncBackfillHandoff(projectId, handoffId || undefined);
+      const privateNames = privateNamesForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
         ok: Boolean(res.ok),
         ...(res.reason ? { reason: res.reason } : {}),
-        ...(res.handoff ? { handoff: sanitizeHandoffForOverlay(res.handoff) } : {}),
-        ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc) } : {}),
+        ...(res.handoff ? { handoff: sanitizeHandoffForOverlay(res.handoff, privateNames) } : {}),
+        ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc, privateNames) } : {}),
       };
     },
 
@@ -1638,9 +1648,10 @@ export function createEngineEndpoints(engine) {
       const text = sanitizeExportText(rawText, 240);
       if (!text) throw rpcError('slate/invalid-params', 'text is required');
       const rules = await engine.managedStore.addRule(projectId, { text, source: 'manual', active: true });
+      const privateNames = privateNamesForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
-      return { ok: true, rules: rules.map(sanitizeRuleForOverlay) };
+      return { ok: true, rules: rules.map((r) => sanitizeRuleForOverlay(r, privateNames)) };
     },
 
     async toggleRule(payload) {
@@ -1652,13 +1663,14 @@ export function createEngineEndpoints(engine) {
         throw rpcError('slate/invalid-params', 'ruleId and boolean active are required');
       }
       const res = await engine.managedStore.toggleRule(projectId, ruleId, body.active);
+      const privateNames = privateNamesForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
         ok: Boolean(res.ok),
         ...(res.reason ? { reason: res.reason } : {}),
-        ...(res.rule ? { rule: sanitizeRuleForOverlay(res.rule) } : {}),
-        ...(Array.isArray(res.rules) ? { rules: res.rules.map(sanitizeRuleForOverlay) } : {}),
+        ...(res.rule ? { rule: sanitizeRuleForOverlay(res.rule, privateNames) } : {}),
+        ...(Array.isArray(res.rules) ? { rules: res.rules.map((r) => sanitizeRuleForOverlay(r, privateNames)) } : {}),
       };
     },
 
@@ -1672,12 +1684,13 @@ export function createEngineEndpoints(engine) {
       }
       const muted = body.muted === undefined ? true : body.muted;
       const res = await engine.managedStore.muteInjection(projectId, injectionId, muted);
+      const privateNames = privateNamesForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
         ok: Boolean(res.ok),
         ...(res.reason ? { reason: res.reason } : {}),
-        ...(res.injection ? { injection: sanitizeInjectionForOverlay(res.injection) } : {}),
+        ...(res.injection ? { injection: sanitizeInjectionForOverlay(res.injection, privateNames) } : {}),
       };
     },
 
@@ -1691,13 +1704,14 @@ export function createEngineEndpoints(engine) {
       }
       const text = typeof body.text === 'string' ? sanitizeExportText(body.text, 240) : '';
       const res = await engine.managedStore.promoteInjectionToRule(projectId, injectionId, text);
+      const privateNames = privateNamesForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
         ok: Boolean(res.ok),
         ...(res.reason ? { reason: res.reason } : {}),
-        ...(res.rule ? { rule: sanitizeRuleForOverlay(res.rule) } : {}),
-        ...(res.injection ? { injection: sanitizeInjectionForOverlay(res.injection) } : {}),
+        ...(res.rule ? { rule: sanitizeRuleForOverlay(res.rule, privateNames) } : {}),
+        ...(res.injection ? { injection: sanitizeInjectionForOverlay(res.injection, privateNames) } : {}),
       };
     },
 
@@ -1751,9 +1765,10 @@ export function createEngineEndpoints(engine) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
       const body = requirePayloadObject(payload);
       const projectId = requireM1Project(body.projectId);
-      const rawFile = requireNonEmptyString(body.file, 'file');
-      const file = sanitizeExportText(rawFile, 160);
-      if (!file) throw rpcError('slate/invalid-params', 'file is required');
+      const conflictId = optionalNonEmptyString(body.conflictId, 'conflictId');
+      const rawFile = conflictId ? optionalNonEmptyString(body.file, 'file') : requireNonEmptyString(body.file, 'file');
+      const file = rawFile ? sanitizeExportText(rawFile, 160) : '';
+      if (!conflictId && !file) throw rpcError('slate/invalid-params', 'conflictId or file is required');
       const allowedActions = new Set(['ack', 'ignore', 'pause-suggestion']);
       let action = 'ack';
       if (body.action !== undefined) {
@@ -1762,14 +1777,18 @@ export function createEngineEndpoints(engine) {
         }
         action = body.action;
       }
-      const active = detectParallelFileConflicts(projectId, engine.index, now()).find((c) => c.file === file);
-      const sessionIds = active
-        ? active.sessions.map((s) => s.sessionId)
-        : (Array.isArray(body.sessionIds) ? body.sessionIds : []);
-      const latestConflictAt = active
-        ? active.sessions.reduce((m, s) => Math.max(m, s.at || 0), 0)
-        : (typeof body.conflictAt === 'number' && Number.isFinite(body.conflictAt) ? body.conflictAt : now());
-      const meta = await engine.managedStore.recordConflictDismissal(projectId, file, action, {
+      const privateNames = privateNamesForProject(projectId);
+      const activeList = detectParallelFileConflicts(projectId, engine.index, now());
+      const active = conflictId
+        ? activeList.find((c) => c.conflictId === conflictId)
+        : activeList.find((c) => c.file === file || cleanOverlayText(c.file, 160, privateNames) === file);
+      if (!active) {
+        throw rpcError('slate/invalid-params', 'Active file conflict not found');
+      }
+      const sessionIds = active.sessions.map((s) => s.sessionId);
+      const latestConflictAt = active.sessions.reduce((m, s) => Math.max(m, s.at || 0), 0);
+      const meta = await engine.managedStore.recordConflictDismissal(projectId, active.file, action, {
+        conflictId: active.conflictId,
         sessionIds,
         latestConflictAt,
       });
@@ -1777,7 +1796,14 @@ export function createEngineEndpoints(engine) {
       engine.hub?.flushNow?.();
       return {
         ok: true,
-        dismissals: (meta.conflictDismissals || []).map((d) => ({ ...d, file: sanitizeExportText(d.file ?? '', 160) })),
+        dismissals: (meta.conflictDismissals || []).map((d) => ({
+          ...(d.conflictId ? { conflictId: safeOverlayId(d.conflictId, 40, privateNames) } : {}),
+          file: cleanOverlayText(d.file ?? '', 160, privateNames),
+          action: cleanOverlayText(d.action ?? 'ack', 32, privateNames),
+          ...(Number.isFinite(d.at) ? { at: d.at } : {}),
+          ...(Number.isFinite(d.latestConflictAt) ? { latestConflictAt: d.latestConflictAt } : {}),
+          sessionIds: Array.isArray(d.sessionIds) ? d.sessionIds.map((s) => safeOverlayId(s, 80, privateNames)) : [],
+        })),
       };
     },
 
