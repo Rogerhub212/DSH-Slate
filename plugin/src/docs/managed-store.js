@@ -299,9 +299,15 @@ export function createManagedDocStore(options = {}) {
       const rawMeta = await readJsonOrNull(p.meta).catch(() => null);
       const rawDoc = await readJsonOrNull(p.doc).catch(() => null);
       if (!rawMeta && !rawDoc) continue;
+      let fallbackId = dirName;
+      try {
+        fallbackId = decodeURIComponent(dirName);
+      } catch {
+        fallbackId = dirName;
+      }
       const pid = typeof rawMeta?.projectId === 'string' && rawMeta.projectId.trim()
         ? rawMeta.projectId.trim()
-        : decodeURIComponent(dirName);
+        : fallbackId;
       const meta = normalizeMeta(rawMeta, pid, now());
       const doc = normalizeManagedDoc(rawDoc);
       const rules = normalizeListDoc(await readJsonOrNull(p.rules).catch(() => null), normalizeRule, DOCS_RULES_LIMIT);

@@ -77,11 +77,13 @@ export function createSlateEngine(ctx, options) {
   const userMessageCache = options.userMessageCache || createUserMessageCache({ root: storageRoot, coldlog, now });
   const managedStore = options.managedStore || createManagedDocStore({ root: storageRoot, now });
   let disposed = false;
+  let preloaded = Boolean(options.managedStore);
+  let preloadPromise = Promise.resolve();
   const slateContext = createSlateContext({
     managedStore,
     identity,
     index,
-    isAvailable: () => !disposed,
+    isAvailable: () => !disposed && preloaded,
     now,
   });
   let eventAt = 0;
@@ -618,11 +620,14 @@ export function createSlateEngine(ctx, options) {
       hub.markDirty();
     },
     start() {
-      managedStore.preloadAll().catch(() => {});
+      preloadPromise = managedStore.preloadAll().catch(() => {}).finally(() => {
+        preloaded = true;
+      });
       scheduler.start();
       reminders.load().catch(() => {});
       learnRunner.refreshCache().catch(() => {});
     },
+    whenReady: () => preloadPromise,
     dispose() {
       disposed = true;
       for (const timer of checklistTimers.values()) clearTimeout(timer);

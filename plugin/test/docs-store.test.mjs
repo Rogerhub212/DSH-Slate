@@ -286,3 +286,46 @@ test('managed-store & undo: serialized writes, conflict-safe undo, strict isMana
     assert.ok((await slateStore.listProjectIds()).includes(mem0Pid));
   });
 });
+
+test('user-messages coldlog verify finds messages older than the 30-message cache window', async () => {
+  const coldEvents = [];
+  for (let i = 1; i <= 40; i += 1) {
+    coldEvents.push({
+      type: 'user/message',
+      seq: i,
+      id: `cold-old-${i}`,
+      time: 1000 + i,
+      data: {
+        source: { kind: 'user' },
+        content: [{ type: 'text', text: i === 2 ? 'Early user decision: freeze SQL schema v1' : `Later turn #${i}` }],
+      },
+    });
+  }
+  const cache = createUserMessageCache({
+    coldlog: {
+      available: true,
+      readTail: async () => ({ events: coldEvents, tooLarge: false }),
+    },
+  });
+  // Message #2 is outside the 30-message rolling cache window, yet verify() finds it via coldlog.
+  const match = await cache.verify('long-cold-sess', {
+    quote: 'freeze SQL schema v1',
+    userMessageId: 'cold-old-2',
+    logPath: '/fake/long.zstd',
+  });
+  assert.equal(match.ok, true);
+  assert.equal(match.matchedMessageId, 'cold-old-2');
+  assert.equal(cache.getMessages('long-cold-sess').length, USER_MESSAGE_CACHE_LIMIT);
+});
+
+test('managed-store preloadAll tolerates malformed percent-encoded dir names', async () => {
+  await withTempDir(async (root) => {
+    const docsDir = join(root, 'v3', 'docs');
+    mkdirSync(join(docsDir, '%bad%dir'), { recursive: true });
+    writeFileSync(join(docsDir, '%bad%dir', 'doc.json'), '{"version":1,"spec":[{"id":"s1","text":"Keep"}]}');
+    const store = createManagedDocStore({ root });
+    const count = await store.preloadAll();
+    assert.equal(count, 1);
+    assert.equal(store.isManaged('%bad%dir'), true);
+  });
+});

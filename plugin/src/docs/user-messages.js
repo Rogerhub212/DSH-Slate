@@ -136,7 +136,7 @@ export function extractUserMessagesFromEvents(events, limit = USER_MESSAGE_CACHE
     const at = typeof event.time === 'number' && Number.isFinite(event.time) ? event.time : 0;
     out.push({ id, seq, at, text });
   }
-  return out.length > limit ? out.slice(-limit) : out;
+  return Number.isFinite(limit) && limit > 0 && out.length > limit ? out.slice(-limit) : out;
 }
 
 function safeCacheFileName(sessionId) {
@@ -306,11 +306,11 @@ export function createUserMessageCache(options = {}) {
     return valid.length > maxPerSession ? valid.slice(-maxPerSession) : valid;
   }
 
-  async function readColdLog(sessionId, logPath) {
+  async function readColdLog(sessionId, logPath, limit = maxPerSession) {
     if (!logPath || !coldlog?.available || typeof coldlog.readTail !== 'function') return [];
     const tail = await coldlog.readTail(logPath, { untilTurnStart: false, maxDecodedBytes: coldMaxBytes }).catch(() => null);
     if (!tail || tail.tooLarge || !Array.isArray(tail.events)) return [];
-    return extractUserMessagesFromEvents(tail.events, maxPerSession);
+    return extractUserMessagesFromEvents(tail.events, limit);
   }
 
   async function listMessages(sessionId, { logPath, preferCold = false } = {}) {
@@ -327,7 +327,7 @@ export function createUserMessageCache(options = {}) {
         return [...fromDisk];
       }
     }
-    const fromCold = await readColdLog(sessionId, logPath);
+    const fromCold = await readColdLog(sessionId, logPath, maxPerSession);
     if (fromCold.length > 0) {
       const merged = mergeEntries(sessions.get(sessionId) || [], fromCold);
       touch(sessionId, merged);
@@ -341,9 +341,15 @@ export function createUserMessageCache(options = {}) {
     const cached = await listMessages(sessionId, { logPath });
     const firstTry = verifyUserQuote(cached, { quote, userMessageId });
     if (firstTry.ok || !logPath) return firstTry;
-    // If RAM/disk cache didn't contain an older message ID or quote, query coldlog explicitly.
-    const cold = await listMessages(sessionId, { logPath, preferCold: true });
-    return verifyUserQuote(cold, { quote, userMessageId });
+    // Query coldlog without the 30-message cap (bounded by coldMaxBytes = 4 MiB) so
+    // earlier turns can still match, while keeping RAM/disk cache capped at maxPerSession.
+    const coldAll = await readColdLog(sessionId, logPath, Infinity);
+    if (coldAll.length > 0) {
+      const merged = mergeEntries(sessions.get(sessionId) || [], coldAll.slice(-maxPerSession));
+      touch(sessionId, merged);
+      void enqueueWrite(sessionId);
+    }
+    return verifyUserQuote(coldAll, { quote, userMessageId });
   }
 
   async function flush() {

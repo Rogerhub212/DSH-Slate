@@ -23,8 +23,9 @@ export const PROMPT_TERMS_MAX_CHARS_CAP = 2400;
 const PATH_STOP = `\\s"'\`<>()\\[\\]{},;。，；、）（`;
 const LOCAL_PATH_PATTERNS = [
   new RegExp(`(?<![\\w.:/-])file://[^${PATH_STOP}]+`, 'gi'),
-  new RegExp(`(?<![\\w.:/~-])~?/[^${PATH_STOP}/]+/[^${PATH_STOP}]*`, 'g'),
-  new RegExp(`(?<![\\w])[A-Za-z]:\\\\[^${PATH_STOP}]*`, 'g'),
+  new RegExp(`(?<![\\w.:/-])~/[^${PATH_STOP}]+`, 'g'),
+  new RegExp(`(?<![\\w.:/~-])/[^${PATH_STOP}/]+/[^${PATH_STOP}]*`, 'g'),
+  new RegExp(`(?<![\\w])[A-Za-z]:[\\\\/][^${PATH_STOP}]*`, 'g'),
   new RegExp(`(?<![\\w\\\\])\\\\\\\\[^${PATH_STOP}]+`, 'g'),
 ];
 
@@ -199,14 +200,26 @@ export function createSlateContext(deps) {
       if (!snap) return null;
 
       const includeSuperseded = opts?.includeSuperseded === true || target?.includeSuperseded === true;
+      const rawKinds = opts?.kinds ?? target?.kinds;
+      let selectedKinds = DOC_SECTIONS;
+      if (Array.isArray(rawKinds)) {
+        const filtered = [];
+        for (const k of rawKinds) {
+          if (typeof k === 'string' && DOC_SECTIONS.includes(k) && !filtered.includes(k)) {
+            filtered.push(k);
+          }
+        }
+        selectedKinds = filtered;
+      }
       const maxItemsRaw = Number(opts?.maxItems ?? target?.maxItems);
       const maxItems = Number.isFinite(maxItemsRaw) && maxItemsRaw > 0 ? Math.floor(maxItemsRaw) : Infinity;
       const maxCharsRaw = Number(opts?.maxChars ?? target?.maxChars);
       const maxChars = Number.isFinite(maxCharsRaw) && maxCharsRaw > 0 ? Math.floor(maxCharsRaw) : Infinity;
 
       const mode = snap.docsDetected || snap.meta?.mode === 'docs' ? 'docs' : 'managed';
-      const rawFacts = [];
-      for (const kind of DOC_SECTIONS) {
+      const activeFacts = [];
+      const supersededFacts = [];
+      for (const kind of selectedKinds) {
         const list = Array.isArray(snap.doc?.[kind]) ? snap.doc[kind] : [];
         // Deterministic ordering: createdAt asc, updatedAt asc, id asc.
         const sorted = [...list].sort((a, b) => (
@@ -228,10 +241,15 @@ export function createSlateContext(deps) {
           };
           if (status === 'superseded') {
             entry.supersededAt = toIsoTimestamp(item.supersededAt ?? item.updatedAt ?? item.createdAt, now());
+            supersededFacts.push(entry);
+          } else {
+            activeFacts.push(entry);
           }
-          rawFacts.push(entry);
         }
       }
+      // When includeSuperseded is requested, surface superseded items before active items so
+      // long preceding spec/context sections never starve superseded decisions out of maxItems/maxChars.
+      const rawFacts = includeSuperseded ? [...supersededFacts, ...activeFacts] : activeFacts;
 
       const facts = [];
       let usedChars = 0;
@@ -280,9 +298,9 @@ export function createSlateContext(deps) {
         .map((r) => sanitizeExportText(r.text, 160))
         .filter(Boolean);
 
-      // Core uniform terms/specs (deterministic: spec items then context items, never whole docs).
+      // Core uniform terms/specs (deterministic: context items first, then spec items, never whole docs).
       const termCandidates = [];
-      for (const kind of ['spec', 'context']) {
+      for (const kind of ['context', 'spec']) {
         const list = [...(Array.isArray(snap.doc?.[kind]) ? snap.doc[kind] : [])]
           .filter((item) => item && item.status !== 'superseded')
           .sort((a, b) => ((a.createdAt || 0) - (b.createdAt || 0)) || String(a.id).localeCompare(String(b.id)));

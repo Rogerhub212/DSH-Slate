@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import DshSlate from '../index.js';
+import DshSlate, { createSlateEngine } from '../index.js';
 import { createManagedDocStore } from '../src/docs/managed-store.js';
 import { createIdentityResolver } from '../src/identity.js';
 import { mem0ProjectOf } from '../src/interop.js';
-import { createSlateContext, formatDecisionSupersededEvent } from '../src/slate-context.js';
+import { createSlateContext, formatDecisionSupersededEvent, sanitizeExportText } from '../src/slate-context.js';
 import { createSessionIndex } from '../src/tracker.js';
 
 async function withTempDir(fn) {
@@ -194,7 +194,7 @@ test('identity & interop: prefers mem0Context.projectOf when available and falls
   });
 });
 
-test('DshSlate plugin registration provides slateContext v1 service safely', () => {
+test('DshSlate plugin registration provides slateContext v1 service safely', async () => {
   const provided = new Map();
   let injectCb = null;
   const fakeRootCtx = {
@@ -202,7 +202,7 @@ test('DshSlate plugin registration provides slateContext v1 service safely', () 
       if (deps.includes('connection')) injectCb = cb;
     },
   };
-  new DshSlate(fakeRootCtx, {});
+  const plugin = new DshSlate(fakeRootCtx, {});
   assert.equal(typeof injectCb, 'function');
 
   const connCtx = {
@@ -225,4 +225,53 @@ test('DshSlate plugin registration provides slateContext v1 service safely', () 
   assert.equal(typeof svc.isManagedProject, 'function');
   assert.equal(typeof svc.projectFacts, 'function');
   assert.equal(typeof svc.promptTerms, 'function');
+  plugin.engine?.dispose?.();
+});
+
+test('slateContext P1/P2 fixes: path sanitization, kinds/superseded priority, context-first promptTerms, and preload readiness', async () => {
+  // 1. Path sanitization covers forward-slash Windows paths and single-segment ~/ paths.
+  const home = homedir();
+  const sample = `win=C:/Users/alice/private/db.sqlite back=D:\\work\\key.txt tilde=~/secret.json direct=${join(home, 'env.local')}`;
+  const cleaned = sanitizeExportText(sample);
+  assert.ok(!cleaned.includes('C:/Users/alice'), `forward-slash Windows path leaked: ${cleaned}`);
+  assert.ok(!cleaned.includes('D:\\work'), `backslash Windows path leaked: ${cleaned}`);
+  assert.ok(!cleaned.includes('~/secret.json'), `single-segment ~/ path leaked: ${cleaned}`);
+  assert.ok(!cleaned.includes('env.local'), `direct home file leaked: ${cleaned}`);
+
+  await withTempDir(async (root) => {
+    const store = createManagedDocStore({ dshHome: root, now: () => 1700000000000 });
+    const pid = 'p1111222233334444';
+    await store.mutateDoc(pid, (doc) => {
+      // >30 spec items BEFORE a superseded decision + context items.
+      for (let i = 1; i <= 35; i += 1) {
+        doc.spec.push({ id: `sp-${i}`, text: `Spec requirement number ${i}`, source: 'user', status: 'active', createdAt: i, updatedAt: i });
+      }
+      doc.context.push({ id: 'ctx-term', text: 'Core term: AC-08 evidence ledger', source: 'user', status: 'active', createdAt: 100, updatedAt: 100 });
+      doc.decision.push({ id: 'dec-sup', text: 'Deprecated legacy cache', source: 'user', status: 'superseded', createdAt: 50, updatedAt: 200, supersededAt: 200 });
+      doc.decision.push({ id: 'dec-act', text: 'Active SQLite storage', source: 'user', status: 'active', createdAt: 250, updatedAt: 250 });
+    });
+
+    const ctxSvc = createSlateContext({ managedStore: store });
+    // Even without kinds, >30 preceding spec items do NOT push superseded decision out of maxItems: 30.
+    const withSup = ctxSvc.projectFacts({ projectId: pid, includeSuperseded: true, maxItems: 30 });
+    assert.ok(withSup.facts.some((f) => f.id === 'dec-sup' && f.status === 'superseded'));
+
+    // Explicit kinds filter returns only requested sections.
+    const decisionsOnly = ctxSvc.projectFacts({ projectId: pid, includeSuperseded: true, kinds: ['decision'] });
+    assert.deepEqual(decisionsOnly.facts.map((f) => f.id), ['dec-sup', 'dec-act']);
+
+    // promptTerms prioritizes context terms before spec items when truncated by maxChars.
+    const tightTerms = ctxSvc.promptTerms({ projectId: pid, maxChars: 65 });
+    assert.ok(tightTerms.terms.includes('Core term: AC-08 evidence ledger'), `expected context term first, got ${JSON.stringify(tightTerms)}`);
+
+    // Engine preload readiness gate: starts false until start() preloadAll finishes.
+    const engine = createSlateEngine({ get: () => undefined }, { getSettings: () => ({}), dshHome: root });
+    assert.equal(engine.slateContext.available(), false);
+    engine.start();
+    await engine.whenReady();
+    assert.equal(engine.slateContext.available(), true);
+    assert.equal(engine.slateContext.isManagedProject({ projectId: pid }), true);
+    engine.dispose();
+    assert.equal(engine.slateContext.available(), false);
+  });
 });
