@@ -67,6 +67,16 @@ test('overlay-model: tabs, normalization, project resolution, and display names'
   assert.equal(ovResolveProjectId({ currentSessionId: 's1', snapshot, overlayState }), 'p1');
   assert.equal(ovResolveProjectId({ currentSessionId: 's2', snapshot, overlayState }), 'p2');
   assert.equal(ovResolveProjectId({ requestedProjectId: 'p2', currentSessionId: 's1', snapshot, overlayState }), 'p2');
+  // Round-2 Item 6: explicit requestedProjectId (e.g. project B toast) must NOT be rejected by stale overlayState.projects containing only A
+  assert.equal(
+    ovResolveProjectId({
+      requestedProjectId: 'pB',
+      currentSessionId: 's1',
+      snapshot,
+      overlayState: { projectId: 'p1', projects: [{ projectId: 'p1', name: 'Project A' }] },
+    }),
+    'pB'
+  );
   // P1-1: prefer sanitized overlayState.projects / latestHandoff.projectLabel / anonymous label, never raw snapshot.projects[i].name
   assert.equal(ovProjectDisplayName({ projectId: 'p1', snapshot, overlayState }), 'Project abcdef');
   assert.equal(ovProjectDisplayName({ projectId: 'p1', snapshot, overlayState: null }), 'Project');
@@ -229,6 +239,8 @@ test('PR-M1-C bundle & UI hygiene: retired right sidebar, 12 M1 RPCs, zero banne
   assert.equal(builtClient.includes('今天做完了'), false, 'old activity board string retired from bundle');
   assert.equal(dockSrc.includes('slate-dock-card'), false, 'retired hover card removed from dock.js');
   assert.ok(overlaySrc.includes('projectEpochRef'), 'overlay.js guards cross-project async races');
+  assert.ok(overlaySrc.includes('lastAppliedInitialRef'), 'overlay.js applies initialProjectId once per open/change without overwriting manual switches');
+  assert.ok(overlaySrc.includes('data-slate-retry'), 'overlay.js exposes retry UI when post-conflict refresh fails');
   assert.ok(overlaySrc.includes('ovSafeErrorKey'), 'overlay.js avoids leaking raw err.message');
   assert.ok(overlaySrc.includes('initialProjectId'), 'overlay.js switches to toast projectId');
   assert.equal(zh['overlay.editStatus.conflict']?.length > 0, true);

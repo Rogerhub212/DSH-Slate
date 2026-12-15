@@ -661,6 +661,8 @@ async function main() {
         });
 
         let fx = buildOverlayFixture(locale, 'ses_live_1');
+        let failNextOverlayGet = false;
+        let secondProjectStaleList = false;
         const rpcCalls = [];
         const t = (zh, en) => (locale === 'zh' ? zh : en);
 
@@ -671,8 +673,32 @@ async function main() {
           const st = fx.overlay;
           if (endpoint === 'getSnapshot') value = fx.snapshot;
           else if (endpoint === 'presence') value = {};
-          else if (endpoint === 'getOverlayState') value = structuredClone(st);
-          else if (endpoint === 'approvePendingEdit') {
+          else if (endpoint === 'getOverlayState') {
+            if (failNextOverlayGet) {
+              failNextOverlayGet = false;
+              return route.fulfill({ json: { ok: false, error: { code: 'slate/unavailable', message: '/Users/secret/path EACCES' } } });
+            }
+            const base = structuredClone(st);
+            if (!readmeDir) {
+              const projB = 'p_sample_other';
+              base.projects = secondProjectStaleList
+                ? [{ projectId: projB, name: 'Project other', managed: true, autonomy: 'default' }]
+                : [
+                    { projectId: st.projectId, name: 'Project ledger', managed: true, autonomy: 'default' },
+                    { projectId: projB, name: 'Project other', managed: true, autonomy: 'auto' },
+                  ];
+              if (payload?.projectId === projB) {
+                base.projectId = projB;
+                base.autonomy = 'auto';
+                base.edits = [];
+                base.conflicts = [];
+                base.handoffs = [];
+                base.rules = [];
+                base.injections = [];
+              }
+            }
+            value = base;
+          } else if (endpoint === 'approvePendingEdit') {
             const ed = st.edits.find((e) => e.id === payload?.editId);
             if (ed) ed.status = 'applied';
             value = { ok: true, doc: st.doc, edit: ed };
@@ -719,8 +745,6 @@ async function main() {
             value = { ok: true, rule: r, injection: inj };
           } else if (endpoint === 'reinjectReminder') {
             value = { ok: true };
-          } else if (endpoint === 'approvePendingEdit' || endpoint === 'undoDocEdit') {
-            // Fall through below when handled? Kept inside branch above; unreachable here.
           }
           return route.fulfill({ json: { ok: true, value } });
         });
@@ -880,6 +904,57 @@ async function main() {
         ]) {
           assert.equal(calledEndpoints.has(ep), true, `${combo}: missing RPC call ${ep}`);
         }
+        assert.equal(calledEndpoints.has('getOverlayState'), true);
+
+        // Round-2 Item 6 & Item 8 browser regressions:
+        // (a) Switch from toast project A -> project B manually, bump snapshot.revision, ensure selection stays on B
+        const projSelect = ov.locator('.sl-ov-proj-select');
+        await projSelect.waitFor({ state: 'visible', timeout: 3000 });
+        await projSelect.selectOption('p_sample_other');
+        await page.waitForTimeout(200);
+        assert.equal(await projSelect.inputValue(), 'p_sample_other', `${combo}: switched to Project other`);
+        const revSnap = structuredClone(fx.snapshot);
+        revSnap.revision += 1;
+        await pushSnap(revSnap);
+        await page.waitForTimeout(150);
+        assert.equal(await projSelect.inputValue(), 'p_sample_other', `${combo}: snapshot revision must not snap back to toast initialProjectId`);
+
+        // (b) When stale overlayState.projects lacks project A, clicking toast for A still switches to A
+        secondProjectStaleList = true;
+        await projSelect.selectOption('p_sample_other');
+        await page.waitForTimeout(150);
+        await page.keyboard.press('Escape');
+        await ov.waitFor({ state: 'detached', timeout: 3000 });
+        const toastSnap3 = structuredClone(revSnap);
+        toastSnap3.revision += 1;
+        toastSnap3.latestHandoff = {
+          id: 'ho_toast_3',
+          projectId: fx.overlay.projectId,
+          projectLabel: 'Project ledger',
+          sessionId: 'ses_live_1',
+          at: new Date().toISOString(),
+          backfilled: false,
+        };
+        secondProjectStaleList = false;
+        await pushSnap(toastSnap3);
+        await toast.waitFor({ state: 'visible', timeout: 3000 });
+        await toast.click();
+        await ov.waitFor({ state: 'visible', timeout: 3000 });
+        await page.waitForTimeout(200);
+        assert.equal(await ov.locator('.sl-ov-proj-select').inputValue(), fx.overlay.projectId, `${combo}: toast opens requested project even past stale project cache`);
+
+        // (c) When refresh after an action fails, hide stale cards & show Retry button, and never leak raw err.message
+        failNextOverlayGet = true;
+        await setTab('docs');
+        await ov.locator('[data-slate-autonomy="auto"]').click();
+        const retryBtn = ov.locator('[data-slate-retry]');
+        await retryBtn.waitFor({ state: 'visible', timeout: 3000 });
+        const errBoxText = await ov.locator('[data-slate-load-error]').innerText();
+        assert.equal(errBoxText.includes('/Users/secret/path'), false, `${combo}: load error must not leak path`);
+        assert.equal(await ov.locator('[data-slate-pending-edit], [data-slate-undo-edit]').count(), 0, `${combo}: stale doc cards hidden during loadError`);
+        await retryBtn.click();
+        await retryBtn.waitFor({ state: 'detached', timeout: 3000 });
+
         pass(`${combo}: full M1 overlay interactions & full-doc modal`);
 
         await page.keyboard.press('Escape');

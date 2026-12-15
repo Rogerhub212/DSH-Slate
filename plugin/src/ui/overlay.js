@@ -219,6 +219,8 @@ function SlateStatusOverlay({
   const modalOpenRef = React.useRef(false);
   const reqSeqRef = React.useRef(0);
   const projectEpochRef = React.useRef(0);
+  const wasOpenRef = React.useRef(false);
+  const lastAppliedInitialRef = React.useRef(null);
   const snapshot = feedState?.snapshot || null;
 
   modalOpenRef.current = modalOpen;
@@ -236,17 +238,6 @@ function SlateStatusOverlay({
     setSelectedProjectId(nextPid || null);
   }, []);
 
-  React.useEffect(() => {
-    if (open) {
-      setTab(ovNormalizeTab(initialTab));
-      if (initialProjectId && initialProjectId !== selectedProjectId) {
-        resetProjectEphemeralState(initialProjectId);
-      }
-    } else {
-      setModalOpen(false);
-    }
-  }, [open, initialTab, initialProjectId]);
-
   const fetchState = React.useCallback(async (explicitPid) => {
     if (!api?.getOverlayState) return;
     const seq = ++reqSeqRef.current;
@@ -262,6 +253,7 @@ function SlateStatusOverlay({
       if (res?.projectId && !selectedProjectId) setSelectedProjectId(res.projectId);
     } catch (err) {
       if (seq !== reqSeqRef.current || epoch !== projectEpochRef.current) return;
+      setOverlayState(null);
       setLoadError(t(ovSafeErrorKey(err, 'overlay.loadFailed')));
     } finally {
       if (seq === reqSeqRef.current && epoch === projectEpochRef.current) setLoading(false);
@@ -269,15 +261,32 @@ function SlateStatusOverlay({
   }, [api, selectedProjectId, t]);
 
   React.useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      wasOpenRef.current = false;
+      lastAppliedInitialRef.current = null;
+      setModalOpen(false);
+      return;
+    }
+    const opening = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    if (opening) {
+      setTab(ovNormalizeTab(initialTab));
+    }
+    if (initialProjectId && (opening || initialProjectId !== lastAppliedInitialRef.current)) {
+      lastAppliedInitialRef.current = initialProjectId;
+      if (initialProjectId !== selectedProjectId) {
+        resetProjectEphemeralState(initialProjectId);
+        return;
+      }
+    }
     const defaultPid = ovResolveProjectId({
-      requestedProjectId: initialProjectId || selectedProjectId,
+      requestedProjectId: selectedProjectId,
       currentSessionId: sessionId,
       snapshot,
       overlayState,
     });
     void fetchState(defaultPid);
-  }, [open, initialProjectId, selectedProjectId, snapshot?.revision]);
+  }, [open, initialTab, initialProjectId, selectedProjectId, snapshot?.revision]);
 
   const updatePosition = React.useCallback(() => {
     if (!open || typeof window === 'undefined') {
@@ -347,7 +356,7 @@ function SlateStatusOverlay({
 
   const activePid = selectedProjectId || overlayState?.projectId || null;
   const loadedPid = overlayState?.projectId || null;
-  const projectReady = Boolean(activePid && loadedPid && loadedPid === activePid);
+  const projectReady = Boolean(activePid && loadedPid && loadedPid === activePid && !loadError);
   const actionDisabled = Boolean(busyKey) || !projectReady;
   const scopedOverlay = projectReady ? overlayState : null;
   const projectName = ovProjectDisplayName({
@@ -1141,12 +1150,12 @@ function SlateStatusOverlay({
         { className: 'sl-ov-body' },
         loading && !scopedOverlay
           ? h('div', { className: 'sl-ov-empty' }, t('shell.loading'))
-          : loadError && !scopedOverlay
+          : loadError
             ? h(
                 'div',
-                { className: 'sl-ov-empty' },
+                { className: 'sl-ov-empty', 'data-slate-load-error': 'true' },
                 h('div', null, loadError),
-                h('button', { type: 'button', className: 'sl-ov-btn', style: { marginTop: '8px' }, onClick: () => fetchState(activePid) }, t('overlay.action.retry'))
+                h('button', { type: 'button', className: 'sl-ov-btn', 'data-slate-retry': 'true', style: { marginTop: '8px' }, onClick: () => fetchState(activePid) }, t('overlay.action.retry'))
               )
             : tab === 'overview'
               ? renderOverviewTab()

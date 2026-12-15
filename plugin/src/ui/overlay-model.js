@@ -26,11 +26,12 @@ export function ovFormatTime(at) {
 }
 
 export function ovResolveProjectId({ requestedProjectId = null, currentSessionId = null, snapshot = null, overlayState = null } = {}) {
+  const reqPid = typeof requestedProjectId === 'string' ? requestedProjectId.trim() : '';
+  if (reqPid) {
+    return reqPid;
+  }
   const projects = Array.isArray(overlayState?.projects) ? overlayState.projects : [];
   const knownIds = new Set(projects.map((p) => p?.projectId).filter(Boolean));
-  if (requestedProjectId && (knownIds.size === 0 || knownIds.has(requestedProjectId))) {
-    return requestedProjectId;
-  }
   if (currentSessionId && Array.isArray(snapshot?.sessions)) {
     const cur = snapshot.sessions.find((s) => s && s.id === currentSessionId);
     const sidPid = cur?.projectId;
