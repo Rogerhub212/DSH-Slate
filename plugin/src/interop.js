@@ -192,6 +192,36 @@ export function mem0ContextAvailable(ctx) {
   return mem0ContextCheck(ctx).ok;
 }
 
+/**
+ * Resolve project identity via optional DSH-Mem0 `mem0Context.projectOf(target)`.
+ * Synchronous, zero I/O, never throws.
+ * @param {object} ctx
+ * @param {{ session?: object, sessionId?: string, cwd?: string }} target
+ * @returns {{ projectId: string, name: string, kind: string | null, aliases: string[] } | null}
+ */
+export function mem0ProjectOf(ctx, target) {
+  if (!target || typeof target !== 'object') return null;
+  const r = mem0ContextCheck(ctx);
+  if (!r.ok || typeof r.svc?.projectOf !== 'function') return null;
+  try {
+    const raw = r.svc.projectOf(target);
+    if (!raw || typeof raw !== 'object') return null;
+    const projectId = typeof raw.projectId === 'string' ? raw.projectId.trim() : '';
+    if (!projectId) return null;
+    const aliases = Array.isArray(raw.aliases)
+      ? raw.aliases.filter((id) => typeof id === 'string' && id.trim() && id.trim() !== projectId).map((id) => id.trim())
+      : [];
+    return {
+      projectId,
+      name: typeof raw.name === 'string' ? raw.name.trim() : '',
+      kind: typeof raw.kind === 'string' && raw.kind.trim() ? raw.kind.trim() : null,
+      aliases: [...new Set(aliases)],
+    };
+  } catch {
+    return null;
+  }
+}
+
 const SLATE_PURPOSE_PREFIX = 'dsh-slate/';
 const SLATE_ORIGINS = new Set(['slate', 'slate-learning']);
 

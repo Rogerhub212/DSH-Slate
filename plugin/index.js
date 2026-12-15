@@ -1,9 +1,9 @@
 import { registerRpc, createEngineEndpoints, MOUNTED_PROJECT_TTL_MS, MOUNTED_PROJECTS_MAX } from './src/rpc.js';
 import { effectiveRemind, resolveSettings } from './src/settings.js';
-import { createSlateStore } from './src/store.js';
+import { createSlateStore, resolveStorageRoot } from './src/store.js';
 import { createColdLog } from './src/coldlog.js';
 import { createIdentityResolver, UNASSIGNED_ID } from './src/identity.js';
-import { interopCapabilities, mem0RecallCapabilities, readRelay, strataLines } from './src/interop.js';
+import { interopCapabilities, mem0ProjectOf, mem0RecallCapabilities, readRelay, strataLines } from './src/interop.js';
 import { hostVersion } from './src/host-version.js';
 import { createPresence, createReconciler, createScheduler } from './src/reconcile.js';
 import { redactBlock, redactSecrets, stripHostTempPaths } from './src/redact.js';
@@ -25,6 +25,9 @@ import { archivedSessionIds } from './src/discovery.js';
 import * as dispatch from './src/dispatch.js';
 import { checklistSnapshot, checklistTextHash, createChecklistService, itemOrdinal } from './src/checklist.js';
 import { createChecklistEndpoints } from './src/checklist-rpc.js';
+import { createUserMessageCache } from './src/docs/user-messages.js';
+import { createManagedDocStore } from './src/docs/managed-store.js';
+import { createSlateContext, SLATE_CONTEXT_SERVICE } from './src/slate-context.js';
 
 // The settings page's Config. Loaded apart so a schemastery failure leaves the
 // plugin working with built-in defaults (same pattern as DSH-Strata gate.js).
@@ -68,6 +71,18 @@ export function createSlateEngine(ctx, options) {
     now,
     git: options.git,
     defaultWorkspaces: () => dshDefaultWorkspaces(get('workspaceRegistry')),
+    mem0ProjectOf: (target) => mem0ProjectOf(ctx, target),
+  });
+  const storageRoot = resolveStorageRoot(options.dshHome);
+  const userMessageCache = options.userMessageCache || createUserMessageCache({ root: storageRoot, coldlog, now });
+  const managedStore = options.managedStore || createManagedDocStore({ root: storageRoot, now });
+  let disposed = false;
+  const slateContext = createSlateContext({
+    managedStore,
+    identity,
+    index,
+    isAvailable: () => !disposed,
+    now,
   });
   let eventAt = 0;
   // §2.13 rule 3: when the user last acted in a live session (0 = not since this Host started).
@@ -306,6 +321,7 @@ export function createSlateEngine(ctx, options) {
     now,
     onEvent: (rec, event) => reminders.onEvent(rec, event),
     onTurnDiff: (rec, paths) => reminders.onTurnDiff(rec, paths),
+    onUserMessage: (sessionId, entry) => userMessageCache.record(sessionId, entry),
     onUserAction: (at, rec) => {
       // Active-level waking: the user wrote to this session, so its wake count starts over.
       if (rec?.id) reminders.onUserAction(rec.id);
@@ -321,12 +337,18 @@ export function createSlateEngine(ctx, options) {
     },
     onSessionSeen: (rec) => {
       if (!rec.cwd) return;
-      identity.resolveCwd(rec.cwd).then((id) => {
+      const liveSession = get('sessions')?.get?.(rec.id);
+      identity.resolveCwd(rec.cwd, { session: liveSession, sessionId: rec.id }).then((id) => {
         rec.projectId = id ? id.projectId : UNASSIGNED_ID;
         if (id && id.projectId !== UNASSIGNED_ID && !projects.has(id.projectId)) {
           projects.set(id.projectId, { name: id.name, kind: id.kind, mode: 'auto', goal: null, revision: 0 });
         }
         if (id && id.projectId !== UNASSIGNED_ID) {
+          if (id.aliases?.length) {
+            managedStore.migrateByAliases(id.projectId, id.aliases).catch(() => {});
+          }
+          const roots = projectRootsOf(id.projectId);
+          if (roots.length) managedStore.refreshDocsPresence(id.projectId, roots).catch(() => {});
           refreshProjectModeAndRules(id.projectId).then(() => hub?.markDirty(), () => {});
         }
         hub.markDirty();
@@ -357,6 +379,7 @@ export function createSlateEngine(ctx, options) {
     now,
     branchOf: options.branchOf,
     listSessions: options.listSessions,
+    onUserMessages: (sessionId, entries) => userMessageCache.recordBatch(sessionId, entries, { persist: false }),
     onChange: () => {
       reminders.sweep();
       hub.markDirty();
@@ -370,6 +393,10 @@ export function createSlateEngine(ctx, options) {
       pids.delete(UNASSIGNED_ID);
       for (const pid of liveMountedProjects()) if (pid !== UNASSIGNED_ID) pids.add(pid);
       for (const pid of pids) {
+        const aliases = identity.aliasesOf(pid);
+        if (aliases.length > 0) await managedStore.migrateByAliases(pid, aliases).catch(() => {});
+        const roots = projectRootsOf(pid, grouped);
+        if (roots.length > 0) await managedStore.refreshDocsPresence(pid, roots).catch(() => {});
         await refreshChecklist(pid, grouped);
         await refreshProjectModeAndRules(pid, grouped);
       }
@@ -575,6 +602,9 @@ export function createSlateEngine(ctx, options) {
     ruleCompiler,
     learnStore,
     learnRunner,
+    userMessageCache,
+    managedStore,
+    slateContext,
     refreshProjectModeAndRules,
     effectiveModeOf,
     detectedModeOf,
@@ -588,16 +618,19 @@ export function createSlateEngine(ctx, options) {
       hub.markDirty();
     },
     start() {
+      managedStore.preloadAll().catch(() => {});
       scheduler.start();
       reminders.load().catch(() => {});
       learnRunner.refreshCache().catch(() => {});
     },
     dispose() {
+      disposed = true;
       for (const timer of checklistTimers.values()) clearTimeout(timer);
       checklistTimers.clear();
       tracker.dispose();
       scheduler.dispose();
       reminders.flush().catch(() => {});
+      userMessageCache.flush().catch(() => {});
       hub.dispose();
     },
   };
@@ -630,6 +663,11 @@ export default class DshSlate {
       };
       const engine = createSlateEngine(connCtx, { getSettings: () => host.settings, store: host.store });
       this.engine = engine;
+      try {
+        connCtx.provide?.(SLATE_CONTEXT_SERVICE, engine.slateContext);
+      } catch {
+        // Test or minimal host contexts without Cordis `provide` still work.
+      }
 
       const reloadSettings = () => {
         host.settings = resolveSettings(config);

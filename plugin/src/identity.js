@@ -38,6 +38,7 @@ export const UNASSIGNED_PROJECT = Object.freeze({ projectId: UNASSIGNED_ID, kind
  *   platform?: string,
  *   now?: () => number,
  *   defaultWorkspaces?: () => string[],
+ *   mem0ProjectOf?: (target: { session?: object, sessionId?: string, cwd?: string }) => { projectId: string, name?: string, kind?: string | null, aliases?: string[] } | null,
  *   logger?: { debug?: (msg: string) => void },
  * }} [options]
  */
@@ -48,6 +49,7 @@ export function createIdentityResolver(options = {}) {
   const now = options.now || Date.now;
   const defaultWorkspaces = typeof options.defaultWorkspaces === 'function' ? options.defaultWorkspaces : () => [];
   const store = options.store || null;
+  const mem0ProjectOf = typeof options.mem0ProjectOf === 'function' ? options.mem0ProjectOf : null;
 
   const cache = new Map();
   /** M9: cwd key → { main, worktree } absolute roots (Host memory only, never in a snapshot). */
@@ -112,10 +114,7 @@ export function createIdentityResolver(options = {}) {
     return out;
   }
 
-  async function lookup(cwd) {
-    stats.lookups += 1;
-    const dir = await realPath(cwd);
-    if ((await defaultPaths()).includes(key(dir))) return { identity: UNASSIGNED_PROJECT, transient: false };
+  async function lookupLocal(dir, cwd) {
     const ask = async (args) => {
       stats.gitCalls += 1;
       const answer = await git(dir, args, { timeoutMs: GIT_TIMEOUT_MS });
@@ -144,6 +143,34 @@ export function createIdentityResolver(options = {}) {
     return { identity: { ...found, name: chipName(found.name) }, transient };
   }
 
+  async function lookup(cwd, opts = {}) {
+    stats.lookups += 1;
+    const dir = await realPath(cwd);
+    if ((await defaultPaths()).includes(key(dir))) return { identity: UNASSIGNED_PROJECT, transient: false };
+    const mem0 = mem0ProjectOf ? mem0ProjectOf({ session: opts.session, sessionId: opts.sessionId, cwd: dir }) : null;
+    if (mem0 && mem0.projectId) {
+      if (mem0.projectId === UNASSIGNED_ID) {
+        return { identity: UNASSIGNED_PROJECT, transient: false };
+      }
+      const local = await lookupLocal(dir, cwd);
+      const localId = local.identity?.projectId && local.identity.projectId !== UNASSIGNED_ID
+        ? local.identity.projectId
+        : null;
+      const mergedAliases = [...new Set([
+        ...(Array.isArray(mem0.aliases) ? mem0.aliases : []),
+        ...(localId && localId !== mem0.projectId ? [localId] : []),
+      ])].filter((id) => id !== mem0.projectId);
+      const adopted = {
+        projectId: mem0.projectId,
+        kind: mem0.kind || local.identity?.kind || 'cwd',
+        name: chipName(mem0.name || local.identity?.name || path.basename(dir) || ''),
+        aliases: mergedAliases,
+      };
+      return { identity: adopted, transient: local.transient };
+    }
+    return lookupLocal(dir, cwd);
+  }
+
   function hit(k) {
     const entry = cache.get(k);
     if (!entry) return undefined;
@@ -161,22 +188,28 @@ export function createIdentityResolver(options = {}) {
    * `unassigned` for home or the DSH default workspace), or null without a usable cwd.
    * @param {string} cwd
    */
-  async function resolveCwd(cwd) {
+  async function resolveCwd(cwd, opts = {}) {
     if (typeof cwd !== 'string' || !cwd.trim()) return null;
     const k = key(cwd);
     const cached = hit(k);
-    if (cached !== undefined) return cached;
+    if (cached !== undefined && !opts?.refresh) {
+      if (!mem0ProjectOf) return cached;
+      const liveMem0 = mem0ProjectOf({ session: opts.session, sessionId: opts.sessionId, cwd });
+      if (!liveMem0?.projectId || liveMem0.projectId === cached?.projectId) return cached;
+    }
     let task = pending.get(k);
     if (!task) {
       task = (async () => {
         await loadKnown();
         let result;
         try {
-          result = await lookup(cwd);
+          result = await lookup(cwd, opts);
         } catch {
           result = { identity: null, transient: true };
         }
-        const identity = canonical(result.identity);
+        const identity = result.identity && mem0ProjectOf && mem0ProjectOf({ session: opts.session, sessionId: opts.sessionId, cwd })?.projectId === result.identity.projectId
+          ? result.identity
+          : canonical(result.identity);
         cache.set(k, { identity, expires: now() + (result.transient ? TRANSIENT_CACHE_MS : IDENTITY_TTL_MS) });
         while (cache.size > IDENTITY_CACHE_MAX) cache.delete(cache.keys().next().value);
         record(identity);
@@ -191,6 +224,38 @@ export function createIdentityResolver(options = {}) {
   function peekCwd(cwd) {
     if (typeof cwd !== 'string' || !cwd.trim()) return null;
     return hit(key(cwd));
+  }
+
+  /**
+   * Synchronous project lookup using `mem0Context.projectOf`, cached `peekCwd`, or `known` aliases.
+   * Never throws and runs no git or disk stat I/O.
+   */
+  function peekIdentity(target = {}) {
+    const cwd = typeof target?.cwd === 'string' && target.cwd.trim() ? target.cwd.trim() : '';
+    const cached = cwd ? hit(key(cwd)) : undefined;
+    if (mem0ProjectOf) {
+      const mem0 = mem0ProjectOf({ session: target?.session, sessionId: target?.sessionId, cwd: cwd || undefined });
+      if (mem0 && mem0.projectId) {
+        if (mem0.projectId === UNASSIGNED_ID) return UNASSIGNED_PROJECT;
+        const aliases = [...new Set([
+          ...(Array.isArray(mem0.aliases) ? mem0.aliases : []),
+          ...(cached?.projectId && cached.projectId !== mem0.projectId && cached.projectId !== UNASSIGNED_ID ? [cached.projectId] : []),
+        ])].filter((id) => id !== mem0.projectId);
+        return {
+          projectId: mem0.projectId,
+          kind: mem0.kind || cached?.kind || 'cwd',
+          name: chipName(mem0.name || cached?.name || ''),
+          aliases,
+        };
+      }
+    }
+    if (cached !== undefined) return cached;
+    return null;
+  }
+
+  function aliasesOf(projectId) {
+    const info = known.get(projectId);
+    return info?.aliases ? [...info.aliases] : [];
   }
 
   /** Persist new or renamed projects to `known-projects.json` (batched). */
@@ -219,6 +284,8 @@ export function createIdentityResolver(options = {}) {
   return {
     resolveCwd,
     peekCwd,
+    peekIdentity,
+    aliasesOf,
     flushKnown,
     knownProjects: () => new Map(known),
     /** M9: `{ main, worktree }` roots of a looked-up cwd (null before `resolveCwd`). */

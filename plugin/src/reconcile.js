@@ -281,6 +281,10 @@ export function createReconciler(deps) {
   function mergeReplay(rec, fresh) {
     for (const f of STATE_FIELDS) rec[f] = fresh[f];
     if (fresh.firstUserText !== null) rec.firstUserText = fresh.firstUserText;
+    if (Array.isArray(fresh.recentUserMessages) && fresh.recentUserMessages.length > 0) {
+      rec.recentUserMessages = fresh.recentUserMessages;
+      if (typeof deps.onUserMessages === 'function') deps.onUserMessages(rec.id, fresh.recentUserMessages);
+    }
     rec.source = 'log';
   }
 
@@ -615,10 +619,12 @@ export function createReconciler(deps) {
 
     const recs = [...index.values()].filter((r) => !r.hidden);
     for (const rec of recs) {
-      const id = rec.cwd ? await identity.resolveCwd(rec.cwd) : null;
+      const liveSession = getLiveSession(ctx, rec.id);
+      const resolveOpts = { session: liveSession, sessionId: rec.id };
+      const id = rec.cwd ? await identity.resolveCwd(rec.cwd, resolveOpts) : null;
       rec.projectId = id ? id.projectId : (rec.workspacePath ? '' : '');
       if (!id && rec.workspacePath) {
-        const alt = await identity.resolveCwd(rec.workspacePath);
+        const alt = await identity.resolveCwd(rec.workspacePath, resolveOpts);
         rec.projectId = alt ? alt.projectId : UNASSIGNED_ID;
       } else if (!id) {
         rec.projectId = UNASSIGNED_ID;

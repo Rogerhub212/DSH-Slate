@@ -17,7 +17,7 @@
 
 import { appendFile, mkdir, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { acquireFileLock, isProjectId, resolveStorageRoot, writeAtomicJson } from '../store.js';
+import { acquireFileLock, isProjectId, projectStorageKey, resolveStorageRoot, writeAtomicJson } from '../store.js';
 
 export const PENDING_MAX_BYTES = 256 * 1024;
 export const LOG_MAX_ENTRIES = 200;
@@ -239,7 +239,8 @@ export function createRemindStore(options = {}) {
 
   function logPath(projectId) {
     if (!isProjectId(projectId) && projectId !== 'unassigned') throw new Error('invalid projectId');
-    return { file: join(paths.logDir, `${projectId}.jsonl`), lock: join(paths.logDir, `${projectId}.lock`) };
+    const key = projectId === 'unassigned' ? 'unassigned' : projectStorageKey(projectId);
+    return { file: join(paths.logDir, `${key}.jsonl`), lock: join(paths.logDir, `${key}.lock`) };
   }
 
   async function readLog(projectId) {
@@ -279,7 +280,16 @@ export function createRemindStore(options = {}) {
 
   async function listLogProjects() {
     try {
-      return (await readdir(paths.logDir)).filter((f) => f.endsWith('.jsonl')).map((f) => f.slice(0, -6)).filter((id) => isProjectId(id) || id === 'unassigned');
+      return (await readdir(paths.logDir))
+        .filter((f) => f.endsWith('.jsonl'))
+        .map((f) => {
+          try {
+            return decodeURIComponent(f.slice(0, -6));
+          } catch {
+            return '';
+          }
+        })
+        .filter((id) => isProjectId(id) || id === 'unassigned');
     } catch {
       return [];
     }
