@@ -18,7 +18,7 @@ Repository: <https://github.com/light-cheng/DSH-Slate> · npm: [`@lightcheng/dsh
 ## Quiet first-turn handoff & two doc tools
 
 - **Quiet first-turn handoff:** When a new session starts in a project, Slate appends one bounded brief (`<= 800` chars, starting with `[Slate auto-handoff, not from the user]`) so the model immediately knows recent specs, decisions, context, and progress without changing earlier prompt prefixes.
-- **4-second handoff light toast:** Right when a new session receives its handoff brief, a 4-second light toast appears above the status bar icon showing which project handoff was sent, with one-click actions to jump into the overlay or mute.
+- **4-second handoff light toast:** Right when a new session receives its handoff brief, a 4-second light toast appears above the status bar icon showing the project handoff status; click it to jump straight to that project in the overlay.
 - **>24h inactivity auto-backfill:** If a project has had no updates for over 24 hours, Slate automatically fills recent commit progress into the handoff and surfaces an unsynced backfill card so you can inspect or sync it back to managed docs in one click.
 - **Two lightweight doc tools:** Slate registers only `slate_propose` (propose updates to `Spec`, `Context`, or `Decision`—in `Default` mode, spec updates require a verified user quote from the conversation) and `slate_record` (record `Progress`, guarding against unexpected pass-count drops).
 
@@ -48,7 +48,7 @@ Starting in 0.3.x, Slate replaces the old right-sidebar panel with a compact 4-t
 
 - **Three edit modes:** Switch per project between `Auto` (apply updates automatically), `Default` (spec changes verify a user quote; context/decision updates apply directly), and `Ask every time` (hold all proposals for your one-click review).
 - **Expandable red/green diffs & user quote source:** Inspect exact added/removed lines and the verified user quote behind any spec change, then **Approve**, **Reject**, or **Undo**.
-- **Safe undo with conflict guard:** Undoing checks the document hash first—if the document was changed externally since that edit, Slate pauses and asks whether to restore the pre-edit snapshot or abort.
+- **Safe undo with conflict guard:** Undoing checks the document hash first—if the document changed externally after that edit, Slate pauses without overwriting so you can inspect the full project docs or dismiss the warning.
 - **Full project docs modal:** Open a clean read-only full-screen modal showing `Spec`, `Context`, `Decision`, and `Progress` side by side with copy and quick edit actions.
 
 ![Read-only full project docs modal in English light mode](plugin/assets/screenshots/10-doc-modal-en-light.png)
@@ -61,8 +61,8 @@ Starting in 0.3.x, Slate replaces the old right-sidebar panel with a compact 4-t
 
 ![Rules tab in English dark mode: recent handoff and reminder feed with Resend, Save as rule, Mute, and manual project rules](plugin/assets/screenshots/03-overlay-rules-en-dark.png)
 
-- **Recent handoffs & reminders:** Re-send a handoff to the current session, mute a reminder or topic, or promote a recurring hint into a deterministic project rule.
-- **Manual project rules:** Add, toggle, or delete explicit rules stored under `$DSH_HOME/storages/dsh-slate/v3/rules/` (with optional read-only `<project>/.dsh/slate-rules.json`), never using regular expressions.
+- **Recent handoffs & reminders:** Re-send a handoff or reminder to the active session in that project, mute that log entry, or promote an entry into a fixed project rule.
+- **Manual project rules:** Add or toggle rules on/off anytime. Rules are stored under `$DSH_HOME/storages/dsh-slate/v3/docs/<projectId>/rules.json` (with optional read-only `<project>/.dsh/slate-rules.json`), never using regular expressions.
 
 ### Links
 
@@ -78,7 +78,7 @@ Shows live compatibility and active coordination status for **DSH-Strata** and *
 
 ![Status bar icon states next to the composer in English dark mode: ready, running, new error, waiting for you, reminder for you, done in ice blue, and unavailable](plugin/assets/screenshots/07-dock-states-en-dark.png)
 
-Next to the composer, Slate shows one compact status (`1 error`, `1 to approve`, `1 to answer`, `1 failing`, `1 stopped`, `1 for you`, `2 running`, or `Ready`), clicks open the 4-tab overlay, and plays a 4-second handoff light toast whenever a new session starts with a brief.
+Next to the composer, Slate shows one compact status (`1 error`, `1 to approve`, `1 to answer`, `1 failing`, `1 stopped`, `1 for you`, `1 pending`, `2 running`, or `Ready`). Pending doc edits, file conflicts, or unsynced handoffs also light the status bar glyph red; clicking opens the 4-tab overlay, and a 4-second handoff light toast pops up when a new session receives its brief.
 
 - **Glyph & colours:** Three tracks and a node matching DSH-Mem0 and DSH-Strata—foreground colour when ready, running, or waiting; red on errors or failing checks that need you; ice blue for 8 seconds after a session completes. No yellow.
 - **Motion:** A subtle light sweeps while sessions run, lifts hollow when waiting on your action, and honors `prefers-reduced-motion`.
@@ -169,7 +169,7 @@ If `dsh` is not on your `PATH`: macOS `"/Applications/DeepSeek Harness.app/Conte
 
 ## How it works
 
-State and project documents live under `$DSH_HOME/storages/dsh-slate/v3/` (`docs/` for managed `Spec` / `Context` / `Decision` / `Progress`, `rules/` for deterministic project rules, `learn/` for optional rule-learning state, and session/handoff logs). Slate never modifies files inside your workspace directory. The status bar icon and 4-tab overlay communicate with DSH through signed-in `/api` routes.
+State and project documents live under `$DSH_HOME/storages/dsh-slate/v3/` (`docs/<projectId>/` for managed `Spec` / `Context` / `Decision` / `Progress` alongside `rules.json`, `edits.json`, `handoffs.json`, and `injections.json`; `learn/` for optional rule-learning state; plus session and reminder logs). Slate never modifies files inside your workspace directory. The status bar icon and 4-tab overlay communicate with DSH through signed-in `/api` routes.
 
 ## Development
 

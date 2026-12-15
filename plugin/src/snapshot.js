@@ -24,6 +24,11 @@ export const REMINDER_LOG_ON_TRIM = 20;
 
 const iso = (ms) => (typeof ms === 'number' && ms > 0 ? new Date(ms).toISOString() : null);
 
+function anonymousProjectLabel(projectId) {
+  const raw = String(projectId || '').trim();
+  return raw.length > 6 ? `Project ${raw.slice(-6)}` : 'Project';
+}
+
 function shortCommand(cmd) {
   return compactCommandTitle(stripLeadingDirectoryCommands(String(cmd || '')), 48);
 }
@@ -235,13 +240,25 @@ export function buildSnapshotBody(input) {
     sessions,
   };
   if (input.latestHandoff && typeof input.latestHandoff === 'object' && input.latestHandoff.id) {
+    const pid = String(input.latestHandoff.projectId || '');
+    const explicitLabel = typeof input.latestHandoff.projectLabel === 'string' ? input.latestHandoff.projectLabel.trim() : '';
     body.latestHandoff = {
       id: String(input.latestHandoff.id),
-      projectId: String(input.latestHandoff.projectId || ''),
+      projectId: pid,
+      projectLabel: explicitLabel || anonymousProjectLabel(pid),
       sessionId: String(input.latestHandoff.sessionId || ''),
       at: iso(input.latestHandoff.at),
       backfilled: Boolean(input.latestHandoff.backfilled),
     };
+  }
+  if (input.m1Attention && typeof input.m1Attention === 'object') {
+    const pendingEdits = Math.max(0, Number(input.m1Attention.pendingEdits) || 0);
+    const conflicts = Math.max(0, Number(input.m1Attention.conflicts) || 0);
+    const unsyncedBackfills = Math.max(0, Number(input.m1Attention.unsyncedBackfills) || 0);
+    const total = pendingEdits + conflicts + unsyncedBackfills;
+    if (total > 0) {
+      body.m1Attention = { pendingEdits, conflicts, unsyncedBackfills, total };
+    }
   }
   return trimSnapshot(body);
 }

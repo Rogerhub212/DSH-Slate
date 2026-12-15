@@ -24,6 +24,48 @@ function SlateHandoffToast({ toast, t, onClick }) {
 }
 
 function SlateFullDocModal({ open, doc, activeSection, onSelectSection, onClose, t, locale }) {
+  const modalRef = React.useRef(null);
+  const closeBtnRef = React.useRef(null);
+  const returnFocusRef = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!open || typeof document === 'undefined') return undefined;
+    returnFocusRef.current = document.activeElement;
+    const focusTimer = setTimeout(() => {
+      const target = closeBtnRef.current || modalRef.current;
+      target?.focus?.();
+    }, 0);
+    const onKeyDown = (e) => {
+      if (e.key !== 'Tab' || !modalRef.current) return;
+      const focusables = [...modalRef.current.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      clearTimeout(focusTimer);
+      document.removeEventListener('keydown', onKeyDown, true);
+      const prev = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (prev && typeof prev.focus === 'function' && document.contains(prev)) {
+        setTimeout(() => prev.focus(), 0);
+      }
+    };
+  }, [open]);
+
   if (!open) return null;
   const sec = OVERLAY_DOC_SECTIONS.includes(activeSection) ? activeSection : 'context';
   const items = Array.isArray(doc?.[sec]) ? doc[sec] : [];
@@ -41,12 +83,12 @@ function SlateFullDocModal({ open, doc, activeSection, onSelectSection, onClose,
     },
     h(
       'div',
-      { className: 'sl-ov-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('overlay.modal.title') },
+      { ref: modalRef, className: 'sl-ov-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('overlay.modal.title'), tabIndex: -1 },
       h(
         'div',
         { className: 'sl-ov-modal-head' },
         h('h3', { className: 'sl-ov-modal-title' }, t('overlay.modal.title')),
-        h('button', { type: 'button', className: 'sl-ov-btn', 'data-slate-doc-modal-close': 'true', onClick: onClose }, t('overlay.action.close'))
+        h('button', { ref: closeBtnRef, type: 'button', className: 'sl-ov-btn', 'data-slate-doc-modal-close': 'true', onClick: onClose }, t('overlay.action.close'))
       ),
       h(
         'div',
@@ -146,6 +188,7 @@ function SlateOverlayDiffBox({ item, t }) {
 function SlateStatusOverlay({
   open,
   initialTab = 'overview',
+  initialProjectId = null,
   highlightHandoffId = null,
   onClose,
   onOpenSettings,
@@ -175,44 +218,66 @@ function SlateStatusOverlay({
   const cardRef = React.useRef(null);
   const modalOpenRef = React.useRef(false);
   const reqSeqRef = React.useRef(0);
+  const projectEpochRef = React.useRef(0);
   const snapshot = feedState?.snapshot || null;
 
   modalOpenRef.current = modalOpen;
 
+  const resetProjectEphemeralState = React.useCallback((nextPid) => {
+    projectEpochRef.current += 1;
+    setRuleInput('');
+    setBannerMsg(null);
+    setExpandedDiffIds({});
+    setExpandedInjIds({});
+    setUndoConflicts({});
+    setApproveNotices({});
+    setLoadError('');
+    setBusyKey('');
+    setSelectedProjectId(nextPid || null);
+  }, []);
+
   React.useEffect(() => {
-    if (open) setTab(ovNormalizeTab(initialTab));
-    else setModalOpen(false);
-  }, [open, initialTab]);
+    if (open) {
+      setTab(ovNormalizeTab(initialTab));
+      if (initialProjectId && initialProjectId !== selectedProjectId) {
+        resetProjectEphemeralState(initialProjectId);
+      }
+    } else {
+      setModalOpen(false);
+    }
+  }, [open, initialTab, initialProjectId]);
 
   const fetchState = React.useCallback(async (explicitPid) => {
     if (!api?.getOverlayState) return;
     const seq = ++reqSeqRef.current;
+    const epoch = projectEpochRef.current;
     setLoading(true);
     setLoadError('');
     try {
       const targetPid = explicitPid !== undefined ? explicitPid : selectedProjectId;
       const res = await api.getOverlayState(targetPid ? { projectId: targetPid } : {});
-      if (seq !== reqSeqRef.current) return;
+      if (seq !== reqSeqRef.current || epoch !== projectEpochRef.current) return;
+      if (targetPid && res?.projectId && res.projectId !== targetPid) return;
       setOverlayState(res || null);
       if (res?.projectId && !selectedProjectId) setSelectedProjectId(res.projectId);
     } catch (err) {
-      if (seq !== reqSeqRef.current) return;
-      setLoadError(err?.message || t('overlay.loadFailed'));
+      if (seq !== reqSeqRef.current || epoch !== projectEpochRef.current) return;
+      setLoadError(t(ovSafeErrorKey(err, 'overlay.loadFailed')));
     } finally {
-      if (seq === reqSeqRef.current) setLoading(false);
+      if (seq === reqSeqRef.current && epoch === projectEpochRef.current) setLoading(false);
     }
   }, [api, selectedProjectId, t]);
 
   React.useEffect(() => {
     if (!open) return;
     const defaultPid = ovResolveProjectId({
-      requestedProjectId: selectedProjectId,
+      requestedProjectId: initialProjectId || selectedProjectId,
       currentSessionId: sessionId,
       snapshot,
       overlayState,
     });
     void fetchState(defaultPid);
-  }, [open, selectedProjectId, snapshot?.revision]);
+  }, [open, initialProjectId, selectedProjectId, snapshot?.revision]);
 
   const updatePosition = React.useCallback(() => {
     if (!open || typeof window === 'undefined') {
@@ -280,92 +345,112 @@ function SlateStatusOverlay({
 
   if (!open) return null;
 
-  const activePid = overlayState?.projectId || selectedProjectId || null;
+  const activePid = selectedProjectId || overlayState?.projectId || null;
+  const loadedPid = overlayState?.projectId || null;
+  const projectReady = Boolean(activePid && loadedPid && loadedPid === activePid);
+  const actionDisabled = Boolean(busyKey) || !projectReady;
+  const scopedOverlay = projectReady ? overlayState : null;
   const projectName = ovProjectDisplayName({
     projectId: activePid,
     snapshot,
     overlayState,
     fallbackName: t('overlay.defaultProject'),
   });
-  const autonomy = ovNormalizeAutonomy(overlayState?.autonomy);
-  const pendingEdits = ovPendingEdits(overlayState);
-  const sortedEdits = ovSortedEdits(overlayState);
-  const conflicts = Array.isArray(overlayState?.conflicts) ? overlayState.conflicts : [];
-  const handoffs = Array.isArray(overlayState?.handoffs) ? overlayState.handoffs : [];
-  const unsyncedBackfills = ovUnsyncedBackfills(overlayState);
-  const latestHandoff = ovLatestHandoff(overlayState);
-  const rules = Array.isArray(overlayState?.rules) ? overlayState.rules : [];
-  const injections = ovSortedInjections(overlayState);
-  const attentionCount = ovAttentionCount(overlayState);
-  const docCounts = ovDocCounts(overlayState);
-  const activeRulesCnt = ovActiveRulesCount(overlayState);
+  const autonomy = ovNormalizeAutonomy(scopedOverlay?.autonomy);
+  const pendingEdits = ovPendingEdits(scopedOverlay);
+  const sortedEdits = ovSortedEdits(scopedOverlay);
+  const conflicts = Array.isArray(scopedOverlay?.conflicts) ? scopedOverlay.conflicts : [];
+  const handoffs = Array.isArray(scopedOverlay?.handoffs) ? scopedOverlay.handoffs : [];
+  const unsyncedBackfills = ovUnsyncedBackfills(scopedOverlay);
+  const latestHandoff = ovLatestHandoff(scopedOverlay);
+  const rules = Array.isArray(scopedOverlay?.rules) ? scopedOverlay.rules : [];
+  const injections = ovSortedInjections(scopedOverlay);
+  const attentionCount = ovAttentionCount(scopedOverlay);
+  const docCounts = ovDocCounts(scopedOverlay);
+  const activeRulesCnt = ovActiveRulesCount(scopedOverlay);
   const projectsList = Array.isArray(overlayState?.projects) ? overlayState.projects : [];
 
   const notify = (kind, text) => setBannerMsg(text ? { kind, text } : null);
 
-  const runAction = async (key, fn, okMsg) => {
-    if (!activePid) return null;
+  const runAction = async (key, fn, okMsg, opts = {}) => {
+    if (!activePid || !projectReady) return null;
+    const targetPid = activePid;
+    const actionEpoch = projectEpochRef.current;
     setBusyKey(key);
     setBannerMsg(null);
     try {
-      const res = await fn();
+      const res = await fn(targetPid);
+      if (projectEpochRef.current !== actionEpoch) return null;
       if (res && res.ok === false) {
+        const failSpec = ovActionFailureSpec(res);
+        if (!opts.customFailureNotice) {
+          notify('warn', t(failSpec.key, failSpec.params));
+        }
+        if (failSpec.refresh) {
+          await fetchState(targetPid);
+        }
         return res;
       }
       if (okMsg) notify('ok', okMsg);
-      await fetchState(activePid);
+      await fetchState(targetPid);
       return res;
     } catch (err) {
-      notify('error', err?.message || t('overlay.actionFailed'));
+      if (projectEpochRef.current !== actionEpoch) return null;
+      notify('error', t(ovSafeErrorKey(err, 'overlay.actionFailed')));
       return null;
     } finally {
-      setBusyKey('');
+      if (projectEpochRef.current === actionEpoch) setBusyKey('');
     }
   };
 
   const handleApprove = async (editId) => {
+    const actionEpoch = projectEpochRef.current;
     const res = await runAction(
       `approve:${editId}`,
-      () => api.approvePendingEdit({ projectId: activePid, editId }),
-      t('overlay.notice.approved')
+      (pid) => api.approvePendingEdit({ projectId: pid, editId }),
+      t('overlay.notice.approved'),
+      { customFailureNotice: true }
     );
+    if (projectEpochRef.current !== actionEpoch) return;
     if (res && res.ok === false) {
       setApproveNotices((prev) => ({ ...prev, [editId]: res }));
-      if (res.reason === 'test-regression') {
-        notify('warn', t('overlay.notice.testRegression', {
-          expected: res.expectedPassCount ?? '?',
-          observed: res.observedPassed ?? '?',
-        }));
-      } else {
-        notify('warn', t('overlay.notice.conflictBlocked'));
-      }
+      const failSpec = ovActionFailureSpec(res);
+      notify('warn', t(failSpec.key, failSpec.params));
     }
   };
 
   const handleReject = async (editId) => {
     await runAction(
       `reject:${editId}`,
-      () => api.rejectPendingEdit({ projectId: activePid, editId }),
+      (pid) => api.rejectPendingEdit({ projectId: pid, editId }),
       t('overlay.notice.rejected')
     );
   };
 
   const handleUndo = async (editId) => {
+    const actionEpoch = projectEpochRef.current;
     const res = await runAction(
       `undo:${editId}`,
-      () => api.undoDocEdit({ projectId: activePid, editId }),
-      t('overlay.notice.undone')
+      (pid) => api.undoDocEdit({ projectId: pid, editId }),
+      t('overlay.notice.undone'),
+      { customFailureNotice: true }
     );
+    if (projectEpochRef.current !== actionEpoch) return;
     if (res && res.ok === false) {
-      setUndoConflicts((prev) => ({ ...prev, [editId]: res }));
-      notify('warn', t('overlay.docs.undoConflictBanner'));
+      if (res.reason === 'conflict') {
+        setUndoConflicts((prev) => ({ ...prev, [editId]: res }));
+        notify('warn', t('overlay.docs.undoConflictBanner'));
+      } else {
+        const failSpec = ovActionFailureSpec(res);
+        notify('warn', t(failSpec.key, failSpec.params));
+      }
     }
   };
 
   const handleSyncBackfill = async (handoffId) => {
     await runAction(
       `sync:${handoffId}`,
-      () => api.syncBackfill({ projectId: activePid, handoffId }),
+      (pid) => api.syncBackfill({ projectId: pid, handoffId }),
       t('overlay.notice.synced')
     );
   };
@@ -373,7 +458,7 @@ function SlateStatusOverlay({
   const handleResolveConflict = async (conflictId, action) => {
     await runAction(
       `conflict:${conflictId}:${action}`,
-      () => api.resolveFileConflict({ projectId: activePid, conflictId, action }),
+      (pid) => api.resolveFileConflict({ projectId: pid, conflictId, action }),
       action === 'ignore' ? t('overlay.notice.conflictIgnored') : t('overlay.notice.conflictResolved')
     );
   };
@@ -382,7 +467,7 @@ function SlateStatusOverlay({
     if (nextLevel === autonomy) return;
     await runAction(
       `autonomy:${nextLevel}`,
-      () => api.setAutonomy({ projectId: activePid, autonomy: nextLevel }),
+      (pid) => api.setAutonomy({ projectId: pid, autonomy: nextLevel }),
       t('overlay.notice.autonomySaved', { level: t(`overlay.autonomy.${nextLevel}`) })
     );
   };
@@ -390,7 +475,7 @@ function SlateStatusOverlay({
   const handleToggleRule = async (rule) => {
     await runAction(
       `rule:${rule.id}`,
-      () => api.toggleRule({ projectId: activePid, ruleId: rule.id, active: rule.active === false }),
+      (pid) => api.toggleRule({ projectId: pid, ruleId: rule.id, active: rule.active === false }),
       rule.active === false ? t('overlay.notice.ruleEnabled') : t('overlay.notice.ruleDisabled')
     );
   };
@@ -398,34 +483,42 @@ function SlateStatusOverlay({
   const handleAddRule = async (e) => {
     e.preventDefault();
     const text = ruleInput.trim();
-    if (!text || !activePid) return;
+    if (!text || !activePid || !projectReady) return;
+    const actionEpoch = projectEpochRef.current;
     const res = await runAction(
       'add-rule',
-      () => api.addManualRule({ projectId: activePid, text }),
+      (pid) => api.addManualRule({ projectId: pid, text }),
       t('overlay.notice.ruleAdded')
     );
-    if (res && res.ok !== false) setRuleInput('');
+    if (projectEpochRef.current === actionEpoch && res && res.ok !== false) setRuleInput('');
   };
 
   const handleMuteInj = async (inj) => {
     await runAction(
       `mute:${inj.id}`,
-      () => api.muteInjection({ projectId: activePid, injectionId: inj.id, muted: !inj.muted }),
+      (pid) => api.muteInjection({ projectId: pid, injectionId: inj.id, muted: !inj.muted }),
       inj.muted ? t('overlay.notice.injUnmuted') : t('overlay.notice.injMuted')
     );
   };
 
   const handlePromoteInj = async (inj) => {
+    const bodyText = typeof inj?.body === 'string' && inj.body.trim() ? inj.body.trim() : '';
+    const fallbackText = inj?.kind === 'handoff' ? '' : (typeof inj?.summary === 'string' ? inj.summary.trim() : '');
+    const explicitText = bodyText || fallbackText;
     await runAction(
       `promote:${inj.id}`,
-      () => api.promoteInjectionToRule({ projectId: activePid, injectionId: inj.id, text: inj.summary || inj.body || '' }),
+      (pid) => api.promoteInjectionToRule({
+        projectId: pid,
+        injectionId: inj.id,
+        ...(explicitText ? { text: explicitText } : {}),
+      }),
       t('overlay.notice.injPromoted')
     );
   };
 
   const handleReinject = async (inj) => {
+    if (!projectReady) return;
     const targetSid = ovReinjectTargetSessionId({
-      injection: inj,
       projectId: activePid,
       currentSessionId: sessionId,
       snapshot,
@@ -434,14 +527,11 @@ function SlateStatusOverlay({
       notify('warn', t('overlay.notice.noOpenSession'));
       return;
     }
-    const res = await runAction(
+    await runAction(
       `reinject:${inj.id}`,
-      () => api.reinjectReminder({ projectId: activePid, sessionId: targetSid, injectionId: inj.id }),
+      (pid) => api.reinjectReminder({ projectId: pid, sessionId: targetSid, injectionId: inj.id }),
       t('overlay.notice.reinjected')
     );
-    if (res && res.ok === false) {
-      notify('warn', t('overlay.notice.reinjectBlocked'));
-    }
   };
 
   const toggleDiff = (id) => setExpandedDiffIds((prev) => ({ ...prev, [id]: !prev[id] }));
@@ -489,11 +579,11 @@ function SlateStatusOverlay({
                 )
               ),
               exp ? h(SlateOverlayDiffBox, { item: ed, t }) : null,
-              notice && notice.reason === 'test-regression'
-                ? h('div', { className: 'sl-ov-conflict-box' }, t('overlay.notice.testRegression', {
-                    expected: notice.expectedPassCount ?? '?',
-                    observed: notice.observedPassed ?? '?',
-                  }))
+              notice
+                ? (() => {
+                    const failSpec = ovActionFailureSpec(notice);
+                    return h('div', { className: 'sl-ov-conflict-box' }, t(failSpec.key, failSpec.params));
+                  })()
                 : null,
               h(
                 'div',
@@ -501,14 +591,14 @@ function SlateStatusOverlay({
                 h('button', {
                   type: 'button',
                   className: 'sl-ov-btn is-pri',
-                  disabled: Boolean(busyKey),
+                  disabled: actionDisabled,
                   'data-slate-approve-edit': ed.id,
                   onClick: () => handleApprove(ed.id),
                 }, t('overlay.action.approve')),
                 h('button', {
                   type: 'button',
                   className: 'sl-ov-btn',
-                  disabled: Boolean(busyKey),
+                  disabled: actionDisabled,
                   'data-slate-reject-edit': ed.id,
                   onClick: () => handleReject(ed.id),
                 }, t('overlay.action.reject'))
@@ -538,14 +628,14 @@ function SlateStatusOverlay({
                 h('button', {
                   type: 'button',
                   className: 'sl-ov-btn is-pri',
-                  disabled: Boolean(busyKey),
+                  disabled: actionDisabled,
                   'data-slate-resolve-conflict': `${cf.conflictId}:ack`,
                   onClick: () => handleResolveConflict(cf.conflictId, 'ack'),
                 }, t('overlay.conflict.keepGoing')),
                 h('button', {
                   type: 'button',
                   className: 'sl-ov-btn',
-                  disabled: Boolean(busyKey),
+                  disabled: actionDisabled,
                   'data-slate-resolve-conflict': `${cf.conflictId}:ignore`,
                   onClick: () => handleResolveConflict(cf.conflictId, 'ignore'),
                 }, t('overlay.conflict.ignore'))
@@ -569,7 +659,7 @@ function SlateStatusOverlay({
                 h('button', {
                   type: 'button',
                   className: 'sl-ov-btn is-pri',
-                  disabled: Boolean(busyKey),
+                  disabled: actionDisabled,
                   'data-slate-sync-backfill': hb.id,
                   onClick: () => handleSyncBackfill(hb.id),
                 }, t('overlay.action.syncBackfill'))
@@ -696,7 +786,7 @@ function SlateStatusOverlay({
                   type: 'button',
                   role: 'radio',
                   'aria-checked': autonomy === choice ? 'true' : 'false',
-                  disabled: Boolean(busyKey),
+                  disabled: actionDisabled,
                   className: `sl-ov-seg-btn${autonomy === choice ? ' is-on' : ''}`,
                   'data-slate-autonomy': choice,
                   onClick: () => handleAutonomyChange(choice),
@@ -751,7 +841,7 @@ function SlateStatusOverlay({
                     ? h('button', {
                         type: 'button',
                         className: 'sl-ov-btn',
-                        disabled: Boolean(busyKey),
+                        disabled: actionDisabled,
                         'data-slate-undo-edit': ed.id,
                         onClick: () => handleUndo(ed.id),
                       }, t('overlay.action.undo'))
@@ -760,7 +850,7 @@ function SlateStatusOverlay({
                     ? h('button', {
                         type: 'button',
                         className: 'sl-ov-btn is-pri',
-                        disabled: Boolean(busyKey),
+                        disabled: actionDisabled,
                         onClick: () => handleApprove(ed.id),
                       }, t('overlay.action.approve'))
                     : null,
@@ -768,7 +858,7 @@ function SlateStatusOverlay({
                     ? h('button', {
                         type: 'button',
                         className: 'sl-ov-btn',
-                        disabled: Boolean(busyKey),
+                        disabled: actionDisabled,
                         onClick: () => handleReject(ed.id),
                       }, t('overlay.action.reject'))
                     : null
@@ -847,7 +937,7 @@ function SlateStatusOverlay({
                       h('button', {
                         type: 'button',
                         className: 'sl-ov-btn',
-                        disabled: Boolean(busyKey),
+                        disabled: actionDisabled,
                         'data-slate-reinject': inj.id,
                         onClick: () => handleReinject(inj),
                       }, t('overlay.action.reinject')),
@@ -855,7 +945,7 @@ function SlateStatusOverlay({
                         ? h('button', {
                             type: 'button',
                             className: 'sl-ov-btn is-pri',
-                            disabled: Boolean(busyKey),
+                            disabled: actionDisabled,
                             'data-slate-promote-inj': inj.id,
                             onClick: () => handlePromoteInj(inj),
                           }, t('overlay.action.promoteRule'))
@@ -863,7 +953,7 @@ function SlateStatusOverlay({
                       h('button', {
                         type: 'button',
                         className: 'sl-ov-link',
-                        disabled: Boolean(busyKey),
+                        disabled: actionDisabled,
                         'data-slate-mute-inj': inj.id,
                         onClick: () => handleMuteInj(inj),
                       }, inj.muted ? t('overlay.action.unmute') : t('overlay.action.mute'))
@@ -902,7 +992,7 @@ function SlateStatusOverlay({
               h('button', {
                 type: 'button',
                 className: 'sl-ov-btn',
-                disabled: Boolean(busyKey),
+                disabled: actionDisabled,
                 'data-slate-toggle-rule': r.id,
                 onClick: () => handleToggleRule(r),
               }, r.active === false ? t('overlay.action.enable') : t('overlay.action.disable'))
@@ -920,7 +1010,7 @@ function SlateStatusOverlay({
           'data-slate-add-rule-input': 'true',
           onChange: (e) => setRuleInput(e.target.value),
         }),
-        h('button', { type: 'submit', className: 'sl-ov-btn is-pri', disabled: Boolean(busyKey) || !ruleInput.trim(), 'data-slate-add-rule-btn': 'true' }, t('overlay.action.addRule'))
+        h('button', { type: 'submit', className: 'sl-ov-btn is-pri', disabled: actionDisabled || !ruleInput.trim(), 'data-slate-add-rule-btn': 'true' }, t('overlay.action.addRule'))
       )
     ),
   ];
@@ -993,7 +1083,7 @@ function SlateStatusOverlay({
                     value: activePid || '',
                     onChange: (e) => {
                       const nextPid = e.target.value || null;
-                      setSelectedProjectId(nextPid);
+                      resetProjectEphemeralState(nextPid);
                     },
                   },
                   projectsList.map((p) =>
@@ -1049,9 +1139,9 @@ function SlateStatusOverlay({
       h(
         'div',
         { className: 'sl-ov-body' },
-        loading && !overlayState
+        loading && !scopedOverlay
           ? h('div', { className: 'sl-ov-empty' }, t('shell.loading'))
-          : loadError && !overlayState
+          : loadError && !scopedOverlay
             ? h(
                 'div',
                 { className: 'sl-ov-empty' },
@@ -1075,7 +1165,7 @@ function SlateStatusOverlay({
     ),
     h(SlateFullDocModal, {
       open: modalOpen,
-      doc: overlayState?.doc || null,
+      doc: scopedOverlay?.doc || null,
       activeSection: modalSec,
       onSelectSection: setModalSec,
       onClose: () => setModalOpen(false),

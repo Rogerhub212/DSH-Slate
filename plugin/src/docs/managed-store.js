@@ -304,6 +304,8 @@ export function createManagedDocStore(options = {}) {
 
   /** @type {Map<string, { dirName: string, meta: ReturnType<typeof normalizeMeta>, doc: ReturnType<typeof normalizeManagedDoc>, rules: Array<object> }>} */
   const cache = new Map();
+  /** @type {Map<string, { pendingEdits: number, unsyncedBackfills: number }>} */
+  const attentionCache = new Map();
   /** @type {Map<string, string>} */
   const aliasToId = new Map();
   /** @type {Map<string, { hasDocsSlate: boolean, docsPath: string | null, checkedAt: number }>} */
@@ -372,7 +374,15 @@ export function createManagedDocStore(options = {}) {
     return null;
   }
 
-  function indexEntry(projectId, dirName, meta, doc, rules) {
+  function countPendingEdits(edits) {
+    return Array.isArray(edits) ? edits.filter((e) => e && e.status === 'pending').length : 0;
+  }
+
+  function countUnsyncedBackfills(handoffs) {
+    return Array.isArray(handoffs) ? handoffs.filter((h) => h && h.backfilled && !h.synced).length : 0;
+  }
+
+  function indexEntry(projectId, dirName, meta, doc, rules, extra = null) {
     const prev = cache.get(projectId);
     if (prev?.meta?.aliases) {
       for (const a of prev.meta.aliases) {
@@ -380,6 +390,11 @@ export function createManagedDocStore(options = {}) {
       }
     }
     cache.set(projectId, { dirName, meta, doc, rules });
+    const prevAttn = attentionCache.get(projectId) || { pendingEdits: 0, unsyncedBackfills: 0 };
+    attentionCache.set(projectId, {
+      pendingEdits: extra && 'edits' in extra ? countPendingEdits(extra.edits) : prevAttn.pendingEdits,
+      unsyncedBackfills: extra && 'handoffs' in extra ? countUnsyncedBackfills(extra.handoffs) : prevAttn.unsyncedBackfills,
+    });
     for (const a of meta.aliases || []) {
       if (a && a !== projectId) aliasToId.set(a, projectId);
     }
@@ -543,7 +558,9 @@ export function createManagedDocStore(options = {}) {
           const meta = normalizeMeta(rawMeta, pid, now());
           const doc = normalizeManagedDoc(rawDoc);
           const rules = dedupeRulesById(normalizeListDoc(await readJsonOrNull(p.rules), normalizeRule, DOCS_RULES_LIMIT));
-          indexEntry(pid, dirName, meta, doc, rules);
+          const edits = normalizeListDoc(await readJsonOrNull(p.edits), null, DOCS_EDITS_LIMIT);
+          const handoffs = normalizeListDoc(await readJsonOrNull(p.handoffs), null, DOCS_HANDOFFS_LIMIT);
+          indexEntry(pid, dirName, meta, doc, rules, { edits, handoffs });
           failedLoadProjects.delete(fallbackId);
           loaded += 1;
         } catch {
@@ -785,7 +802,7 @@ export function createManagedDocStore(options = {}) {
       }
 
       await writeCommittedBundle(p, bundle);
-      indexEntry(pid, p.dirName, meta, docToSave, state.rules);
+      indexEntry(pid, p.dirName, meta, docToSave, state.rules, { edits: nextEdits, handoffs: state.handoffs });
       return { meta, doc: docToSave, edits: nextEdits, edit: createdEdit };
     });
   }
@@ -857,7 +874,7 @@ export function createManagedDocStore(options = {}) {
           edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
           meta,
         });
-        indexEntry(pid, p.dirName, meta, state.doc, state.rules);
+        indexEntry(pid, p.dirName, meta, state.doc, state.rules, { edits: nextEdits, handoffs: state.handoffs });
         return { ok: true, status: 'pending', meta, doc: state.doc, edit: entry, edits: nextEdits };
       }
 
@@ -904,7 +921,7 @@ export function createManagedDocStore(options = {}) {
         bundle.edits = { version: DOCS_SCHEMA_VERSION, items: nextEdits };
       }
       await writeCommittedBundle(p, bundle);
-      indexEntry(pid, p.dirName, meta, docToSave, state.rules);
+      indexEntry(pid, p.dirName, meta, docToSave, state.rules, { edits: nextEdits, handoffs: state.handoffs });
       return { ok: true, status: 'applied', meta, doc: docToSave, edits: nextEdits, edit: createdEdit, itemId: plan.itemId || null };
     });
   }
@@ -947,7 +964,7 @@ export function createManagedDocStore(options = {}) {
         edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
         meta,
       });
-      indexEntry(pid, p.dirName, meta, state.doc, state.rules);
+      indexEntry(pid, p.dirName, meta, state.doc, state.rules, { edits: nextEdits, handoffs: state.handoffs });
       return { meta, doc: state.doc, edit: entry, edits: nextEdits };
     });
   }
@@ -988,6 +1005,7 @@ export function createManagedDocStore(options = {}) {
         if (applied.reason === 'conflict') {
           const nextEdits = state.edits.map((e, i) => (i === idx ? { ...e, status: 'conflict', conflictKind: 'approval' } : e));
           await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
+          indexEntry(pid, p.dirName, state.meta, state.doc, state.rules, { edits: nextEdits, handoffs: state.handoffs });
         }
         return applied;
       }
@@ -1039,7 +1057,7 @@ export function createManagedDocStore(options = {}) {
         edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
         meta,
       });
-      indexEntry(pid, p.dirName, meta, nextDoc, state.rules);
+      indexEntry(pid, p.dirName, meta, nextDoc, state.rules, { edits: nextEdits, handoffs: state.handoffs });
       return { ok: true, doc: nextDoc, edit: nextEdits[idx], meta };
     });
   }
@@ -1056,7 +1074,7 @@ export function createManagedDocStore(options = {}) {
         edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
         meta,
       });
-      indexEntry(pid, p.dirName, meta, state.doc, state.rules);
+      indexEntry(pid, p.dirName, meta, state.doc, state.rules, { edits: nextEdits, handoffs: state.handoffs });
       return { ok: true, edit: nextEdits[idx] };
     });
   }
@@ -1115,7 +1133,7 @@ export function createManagedDocStore(options = {}) {
         edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
         meta,
       });
-      indexEntry(pid, p.dirName, meta, nextDoc, state.rules);
+      indexEntry(pid, p.dirName, meta, nextDoc, state.rules, { edits: nextEdits, handoffs: state.handoffs });
       return { ok: true, doc: nextDoc, undoneEdit: nextEdits[idx] };
     });
   }
@@ -1135,7 +1153,10 @@ export function createManagedDocStore(options = {}) {
         meta,
       });
       const rules = fileKey === 'rules' ? bounded : state.rules;
-      indexEntry(pid, p.dirName, meta, state.doc, rules);
+      indexEntry(pid, p.dirName, meta, state.doc, rules, {
+        edits: fileKey === 'edits' ? bounded : state.edits,
+        handoffs: fileKey === 'handoffs' ? bounded : state.handoffs,
+      });
       return bounded;
     });
   }
@@ -1339,7 +1360,7 @@ export function createManagedDocStore(options = {}) {
       bundle.handoffs = { version: DOCS_SCHEMA_VERSION, items: nextHandoffs };
       bundle.meta = meta;
       await writeCommittedBundle(p, bundle);
-      indexEntry(pid, p.dirName, meta, nextDoc, state.rules);
+      indexEntry(pid, p.dirName, meta, nextDoc, state.rules, { edits: nextEdits, handoffs: nextHandoffs });
       return { ok: true, handoff: nextHandoffs[idx], doc: nextDoc };
     });
   }
@@ -1504,7 +1525,8 @@ export function createManagedDocStore(options = {}) {
               await removeStoragePath(root, oldPaths[fKey]).catch(() => {});
             }
             cache.delete(oldId);
-            indexEntry(pid, newPaths.dirName, mergedMeta, mergedDoc, mergedRules);
+            attentionCache.delete(oldId);
+            indexEntry(pid, newPaths.dirName, mergedMeta, mergedDoc, mergedRules, { edits: mergedEdits, handoffs: mergedHandoffs });
             migrated.push(oldId);
           }
         } finally {
@@ -1549,9 +1571,23 @@ export function createManagedDocStore(options = {}) {
     recordConflictDismissal,
     migrateByAliases,
     resolveId,
+    getM1AttentionSummary() {
+      let pendingEdits = 0;
+      let unsyncedBackfills = 0;
+      const byProject = new Map();
+      for (const [pid, counts] of attentionCache.entries()) {
+        const pe = Number(counts?.pendingEdits) || 0;
+        const ub = Number(counts?.unsyncedBackfills) || 0;
+        pendingEdits += pe;
+        unsyncedBackfills += ub;
+        if (pe > 0 || ub > 0) byProject.set(pid, { pendingEdits: pe, unsyncedBackfills: ub });
+      }
+      return { pendingEdits, unsyncedBackfills, byProject };
+    },
     /** Test/inspection helper */
     clearCache: () => {
       cache.clear();
+      attentionCache.clear();
       aliasToId.clear();
       docsPresence.clear();
       rootPresence.clear();

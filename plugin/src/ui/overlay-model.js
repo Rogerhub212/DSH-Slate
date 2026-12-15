@@ -46,21 +46,95 @@ export function ovResolveProjectId({ requestedProjectId = null, currentSessionId
   return projects[0]?.projectId || null;
 }
 
+export function ovAnonymousProjectName(projectId, fallbackName = '') {
+  const raw = typeof projectId === 'string' ? projectId.trim() : '';
+  if (raw.length > 6) return `Project ${raw.slice(-6)}`;
+  return fallbackName || 'Project';
+}
+
 export function ovProjectDisplayName({ projectId = null, snapshot = null, overlayState = null, fallbackName = '' } = {}) {
   const pid = projectId || overlayState?.projectId || null;
-  if (pid && Array.isArray(snapshot?.projects)) {
-    const sp = snapshot.projects.find((p) => p && p.projectId === pid);
-    if (sp && sp.kind !== 'unassigned' && typeof sp.name === 'string' && sp.name.trim()) {
-      return sp.name.trim();
-    }
-  }
   if (pid && Array.isArray(overlayState?.projects)) {
     const op = overlayState.projects.find((p) => p && p.projectId === pid);
     if (op && typeof op.name === 'string' && op.name.trim()) {
       return op.name.trim();
     }
   }
+  const latest = snapshot?.latestHandoff;
+  if (pid && latest && latest.projectId === pid && typeof latest.projectLabel === 'string' && latest.projectLabel.trim()) {
+    return latest.projectLabel.trim();
+  }
+  if (pid) {
+    return ovAnonymousProjectName(pid, fallbackName);
+  }
   return fallbackName || 'Project';
+}
+
+export function ovSafeErrorKey(err, fallbackKey = 'overlay.actionFailed') {
+  const code = typeof err?.code === 'string' ? err.code : '';
+  if (code === 'slate/unavailable') return 'overlay.error.unavailable';
+  if (code === 'slate/invalid-project') return 'overlay.error.invalidProject';
+  if (code === 'slate/invalid-params') return 'overlay.error.invalidParams';
+  return fallbackKey;
+}
+
+export function ovActionFailureSpec(res) {
+  const reason = typeof res?.reason === 'string' ? res.reason : '';
+  if (reason === 'test-count-regressed') {
+    return {
+      key: 'overlay.notice.testRegression',
+      params: { expected: res?.expectedPassCount ?? '?', observed: res?.observedPassed ?? '?' },
+      refresh: false,
+    };
+  }
+  if (reason === 'missing-passing-evidence') {
+    return {
+      key: 'overlay.notice.missingPassingEvidence',
+      params: { expected: res?.expectedPassCount ?? '?' },
+      refresh: false,
+    };
+  }
+  if (reason === 'cannot-lower-expected-pass-count') {
+    return {
+      key: 'overlay.notice.cannotLowerExpectedPass',
+      params: { expected: res?.expectedPassCount ?? '?' },
+      refresh: false,
+    };
+  }
+  if (reason === 'quote-not-found' || reason === 'quote-mismatch') {
+    return { key: 'overlay.notice.quoteNotFound', params: undefined, refresh: false };
+  }
+  if (reason === 'conflict') {
+    return { key: 'overlay.notice.conflictBlocked', params: undefined, refresh: true };
+  }
+  if (reason === 'edit-not-found' || reason === 'not-pending') {
+    return { key: 'overlay.notice.notPending', params: undefined, refresh: true };
+  }
+  if (reason === 'not-applied') {
+    return { key: 'overlay.notice.notApplied', params: undefined, refresh: true };
+  }
+  if (reason === 'nothing-to-undo') {
+    return { key: 'overlay.notice.nothingToUndo', params: undefined, refresh: true };
+  }
+  if (reason === 'duplicate-target-id') {
+    return { key: 'overlay.notice.duplicateTargetId', params: undefined, refresh: true };
+  }
+  if (reason === 'rule-not-found') {
+    return { key: 'overlay.notice.ruleNotFound', params: undefined, refresh: true };
+  }
+  if (reason === 'injection-not-found') {
+    return { key: 'overlay.notice.injNotFound', params: undefined, refresh: true };
+  }
+  if (reason === 'handoff-not-found') {
+    return { key: 'overlay.notice.handoffNotFound', params: undefined, refresh: true };
+  }
+  if (reason === 'empty-rule-text') {
+    return { key: 'overlay.notice.emptyRuleText', params: undefined, refresh: false };
+  }
+  if (reason === 'deliverer-unavailable' || reason === 'empty-notice' || reason === 'delivery-failed' || reason === 'duplicate-notice' || reason === 'budget-exhausted') {
+    return { key: 'overlay.notice.reinjectBlocked', params: undefined, refresh: false };
+  }
+  return { key: 'overlay.actionFailed', params: undefined, refresh: false };
 }
 
 export function ovPendingEdits(overlayState) {
@@ -117,21 +191,12 @@ export function ovActiveRulesCount(overlayState) {
   return rules.filter((r) => r && r.active !== false).length;
 }
 
-export function ovReinjectTargetSessionId({ injection = null, projectId = null, currentSessionId = null, snapshot = null } = {}) {
+export function ovReinjectTargetSessionId({ projectId = null, currentSessionId = null, snapshot = null } = {}) {
+  if (!projectId || !currentSessionId) return null;
   const sessions = Array.isArray(snapshot?.sessions) ? snapshot.sessions : [];
-  const pid = projectId || null;
-  const matchesProject = (s) => s && (!pid || s.projectId === pid);
-  if (injection?.sessionId) {
-    const match = sessions.find((s) => s && s.id === injection.sessionId && matchesProject(s));
-    if (match) return match.id;
-  }
-  if (currentSessionId) {
-    const cur = sessions.find((s) => s && s.id === currentSessionId && matchesProject(s));
-    if (cur) return cur.id;
-  }
-  const anySession = sessions.find((s) => matchesProject(s));
-  if (anySession) return anySession.id;
-  return injection?.sessionId || currentSessionId || null;
+  const cur = sessions.find((s) => s && s.id === currentSessionId);
+  if (!cur || cur.projectId !== projectId) return null;
+  return cur.id;
 }
 
 export function ovDetectHandoffToast({ snapshot = null, lastSeenId = null, now = Date.now(), fallbackName = 'Project' } = {}) {

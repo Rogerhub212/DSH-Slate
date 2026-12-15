@@ -19,8 +19,8 @@ Slate maintains per-project documents (`Spec`, `Context`, `Decision`, `Progress`
 - **Two lightweight doc tools:** Slate registers only `slate_propose` (for spec/context/decision updates, backed by a verified user quote in Default mode) and `slate_record` (for progress, guarding against pass-count drops).
 - **4-tab overlay (`Overview` / `Docs` / `Rules` / `Links`):**
   - **Overview:** pending edit approvals, parallel file conflict alerts, unsynced handoff backfills, recent handoff items, and quick tab jumps.
-  - **Docs:** switch edit mode (`Auto` / `Default` / `Ask every time`), expand red/green diff lines and user quotes, undo edits (stopping on external edits with hash comparison), and open the read-only full-doc modal.
-  - **Rules:** inspect recent handoffs and reminders (`Send again`, `Save as rule`, `Mute`) and add or toggle manual rules.
+  - **Docs:** switch edit mode (`Auto` / `Default` / `Ask every time`), expand red/green diff lines and user quotes, undo edits (stopping without overwriting when external edits changed the doc), and open the read-only full-doc modal.
+  - **Rules:** inspect recent handoffs and reminders (`Send again`, `Save as rule`, `Mute entry`) and add or toggle project rules on/off.
   - **Links:** live coordination status with DSH-Strata and DSH-Mem0.
 
 ![4-second handoff light toast above the status bar dock, English, light](assets/screenshots/05-handoff-toast-en-light.png)

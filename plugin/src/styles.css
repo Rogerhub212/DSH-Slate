@@ -3555,7 +3555,7 @@ body[data-ds-dark-theme] .sl-tab-icon-dark {
   position: fixed;
   inset: 0;
   z-index: 220;
-  background: rgba(0, 0, 0, 0.45);
+  background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.45));
   display: flex;
   align-items: center;
   justify-content: center;

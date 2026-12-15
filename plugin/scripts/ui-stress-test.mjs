@@ -193,7 +193,8 @@ async function dismissDialogs(page) {
 function buildOverlayFixture(locale, currentId, now = Date.now()) {
   const isZh = locale === 'zh';
   const pid = 'p_sample_ledger';
-  const projectName = 'pocket-ledger';
+  const projectName = 'raw-secret-pocket-ledger';
+  const projectLabel = 'Project ledger';
   const iso = (agoMs) => new Date(now - agoMs).toISOString();
 
   const snapshot = {
@@ -468,10 +469,11 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
       },
     ],
     projects: [
-      { projectId: pid, name: projectName, managed: true, autonomy: 'default' },
+      { projectId: pid, name: projectLabel, managed: true, autonomy: 'default' },
     ],
   };
 
+  snapshot.m1Attention = { pendingEdits: 2, conflicts: 1, unsyncedBackfills: 1, total: 4 };
   return { snapshot, overlay };
 }
 
@@ -540,6 +542,7 @@ async function runReadmeShots({ page, overlay, pushSnap, setTab, shotsDir, combo
     s.latestHandoff = {
       id: 'ho_toast_shot',
       projectId: overlay.overlay.projectId,
+      projectLabel: 'Project ledger',
       sessionId: 'ses_shot',
       at: new Date().toISOString(),
       backfilled: false,
@@ -657,7 +660,7 @@ async function main() {
           if (msg.type() === 'error') errors.push(`[${combo}] console ${msg.text()}`);
         });
 
-        const fx = buildOverlayFixture(locale, 'ses_live_1');
+        let fx = buildOverlayFixture(locale, 'ses_live_1');
         const rpcCalls = [];
         const t = (zh, en) => (locale === 'zh' ? zh : en);
 
@@ -680,7 +683,8 @@ async function main() {
           } else if (endpoint === 'undoDocEdit') {
             const ed = st.edits.find((e) => e.id === payload?.editId);
             if (ed?.simulateUndoConflict) {
-              value = { ok: false, reason: 'modified-externally', targetPath: ed.targetPath, expectedHash: 'ab12cd34', currentHash: 'ef98ab76' };
+              ed.status = 'conflict';
+              value = { ok: false, reason: 'conflict', targetPath: ed.targetPath, expectedHash: 'ab12cd34', currentHash: 'ef98ab76' };
             } else {
               if (ed) ed.status = 'undone';
               value = { ok: true, doc: st.doc, undoneEdit: ed };
@@ -709,12 +713,14 @@ async function main() {
             value = { ok: true, injection: inj };
           } else if (endpoint === 'promoteInjectionToRule') {
             const inj = st.injections.find((x) => x.id === payload?.injectionId);
-            const r = { id: `r_p_${Date.now()}`, text: payload?.text || inj?.summary || 'Rule', active: true, source: 'manual' };
+            const r = { id: `r_p_${Date.now()}`, text: payload?.text || inj?.body || 'Rule', active: true, source: 'manual' };
             if (inj) inj.promotedRuleId = r.id;
             st.rules.push(r);
             value = { ok: true, rule: r, injection: inj };
           } else if (endpoint === 'reinjectReminder') {
             value = { ok: true };
+          } else if (endpoint === 'approvePendingEdit' || endpoint === 'undoDocEdit') {
+            // Fall through below when handled? Kept inside branch above; unreachable here.
           }
           return route.fulfill({ json: { ok: true, value } });
         });
@@ -730,11 +736,15 @@ async function main() {
         await page.waitForTimeout(500);
         await dismissDialogs(page);
         await openFreshSession(page);
+        const dockSid = await page.locator('.slate-dock-wrap').getAttribute('data-session-id');
+        const activeSid = dockSid || decodeURIComponent((page.url().match(/\/sessions?\/([^/?#]+)/) || [])[1] || 'ses_live_1');
+        fx = buildOverlayFixture(locale, activeSid);
 
-        // 1. Verify retired right-sidebar tab is completely gone & single SSE stream
+        // 1. Verify retired right-sidebar tab & retired hover card are completely gone & single SSE stream
         assert.equal(await page.evaluate(() => window.__slateStreams), 1, `${combo}: single SSE stream per window`);
         assert.equal(await page.locator('[data-sidebar-right-guide-entry="dsh-slate"]').count(), 0, `${combo}: retired guide entry absent`);
         assert.equal(await page.locator('.slate-root').count(), 0, `${combo}: retired sidebar root absent`);
+        assert.equal(await page.locator('.slate-dock-card').count(), 0, `${combo}: retired hover card absent`);
         pass(`${combo}: right sidebar tab retired, single SSE stream`);
 
         const pushSnap = async (snap) => {
@@ -748,6 +758,7 @@ async function main() {
         };
 
         await pushSnap(fx.snapshot);
+        assert.equal(await page.locator('.slate-glyph.is-error').count(), 1, `${combo}: m1Attention turns dock glyph red`);
 
         if (readmeDir) {
           await runReadmeShots({ page, overlay: fx, pushSnap, setTab, shotsDir: readmeDir, combo, t });
@@ -756,12 +767,13 @@ async function main() {
           continue;
         }
 
-        // 2. 4-second handoff light toast pill: appears on fresh handoff, auto-hides after ~4s
+        // 2. 4-second handoff light toast pill: appears on fresh handoff with sanitized label, auto-hides after ~4s
         const toastSnap = structuredClone(fx.snapshot);
         toastSnap.revision += 1;
         toastSnap.latestHandoff = {
           id: 'ho_toast_1',
           projectId: fx.overlay.projectId,
+          projectLabel: 'Project ledger',
           sessionId: 'ses_live_1',
           at: new Date().toISOString(),
           backfilled: false,
@@ -769,7 +781,9 @@ async function main() {
         await pushSnap(toastSnap);
         const toast = page.locator('[data-slate-handoff-toast]');
         await toast.waitFor({ state: 'visible', timeout: 3000 });
-        assert.ok((await toast.innerText()).includes('pocket-ledger'), `${combo}: toast names project`);
+        const toastText = await toast.innerText();
+        assert.ok(toastText.includes('Project ledger'), `${combo}: toast uses sanitized label`);
+        assert.equal(toastText.includes('raw-secret-pocket-ledger'), false, `${combo}: toast must not expose raw snapshot name`);
         await page.waitForTimeout(4300);
         assert.equal(await toast.count(), 0, `${combo}: handoff toast disappears after 4s`);
 
@@ -779,6 +793,7 @@ async function main() {
         toastSnap2.latestHandoff = {
           id: 'ho_toast_2',
           projectId: fx.overlay.projectId,
+          projectLabel: 'Project ledger',
           sessionId: 'ses_live_1',
           at: new Date().toISOString(),
           backfilled: false,
@@ -823,13 +838,21 @@ async function main() {
         await ov.locator('[data-slate-undo-edit="ed_applied_ok"]').click();
         await page.waitForTimeout(200);
 
-        await ov.locator('[data-slate-open-full-docs]').click();
+        const fullDocBtn = ov.locator('[data-slate-open-full-docs]');
+        await fullDocBtn.focus();
+        await fullDocBtn.click();
         const modal = page.locator('[data-slate-doc-modal]');
         await modal.waitFor({ state: 'visible', timeout: 3000 });
+        await page.waitForTimeout(100);
+        const modalFocused = await page.evaluate(() => Boolean(document.querySelector('[data-slate-doc-modal]')?.contains(document.activeElement)));
+        assert.equal(modalFocused, true, `${combo}: modal moves focus inside on open`);
         await modal.locator('[data-slate-modal-sec="decision"]').click();
         await page.waitForTimeout(100);
         await page.keyboard.press('Escape');
         await modal.waitFor({ state: 'detached', timeout: 3000 });
+        await page.waitForTimeout(100);
+        const restoredToOverlay = await page.evaluate(() => Boolean(document.querySelector('[data-slate-overlay]')?.contains(document.activeElement)));
+        assert.equal(restoredToOverlay, true, `${combo}: closing modal restores focus to overlay trigger`);
 
         await setTab('rules');
         await ov.locator('[data-slate-toggle-inj="inj_1"]').click();

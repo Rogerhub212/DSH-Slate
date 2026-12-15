@@ -219,14 +219,13 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, se
   const [lastTrigger, setLastTrigger] = React.useState(null);
   const [flashUntil, setFlashUntil] = React.useState(0);
   const [announce, setAnnounce] = React.useState('');
-  const [recent, setRecent] = React.useState(() => dockRecentMemory.list);
   const [motion, setMotion] = React.useState(null);
   const reduced = useDockReducedMotion();
-  const [frozen, setFrozen] = React.useState(null);
   const [, setTick] = React.useState(0);
   const [overlayOpen, setOverlayOpen] = React.useState(false);
   const [overlayTab, setOverlayTab] = React.useState('overview');
   const [highlightHandoffId, setHighlightHandoffId] = React.useState(null);
+  const [overlayTargetProjectId, setOverlayTargetProjectId] = React.useState(null);
   const [handoffToast, setHandoffToast] = React.useState(null);
   const hovered = React.useRef(false);
   const memo = React.useRef(null);
@@ -240,14 +239,6 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, se
     sync();
     return unsubscribe;
   }, [feed]);
-
-  React.useEffect(() => {
-    const sync = () => setRecent(dockRecentMemory.list);
-    dockRecentMemory.listeners.add(sync);
-    return () => {
-      dockRecentMemory.listeners.delete(sync);
-    };
-  }, []);
 
   // Another session in this composer: start over silently.
   React.useEffect(() => {
@@ -284,7 +275,6 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, se
     if (observed.motion) setMotion((current) => ({ kind: observed.motion, id: (current?.id || 0) + 1 }));
     const trigger = observed.trigger;
     if (!trigger) return;
-    dockRememberTrigger(trigger);
     setLastTrigger(trigger);
     setAnnounce(trigger.text);
     if (snapshot.settings?.dockDetails === true) setDwell(null);
@@ -316,18 +306,18 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, se
   const now = Date.now();
   const view = dockView(t, { snapshot: feedState.snapshot, currentSessionId: sessionId || null, failures: feedState.failures, now, dwell, lastTrigger, flashUntil });
   if (view.hidden) return null;
-  // The card holds still while it is open; it takes the latest data once the pointer leaves.
-  const card = frozen || { view, recent };
 
   const toggleOverlay = () => {
     setHandoffToast(null);
     setHighlightHandoffId(null);
+    setOverlayTargetProjectId(null);
     setOverlayTab('overview');
     setOverlayOpen((prev) => !prev);
   };
-  const openOverlay = (targetTab = 'overview', handoffId = null) => {
+  const openOverlay = (targetTab = 'overview', handoffId = null, targetProjectId = null) => {
     setHandoffToast(null);
     setHighlightHandoffId(handoffId);
+    setOverlayTargetProjectId(targetProjectId || null);
     setOverlayTab(targetTab);
     setOverlayOpen(true);
   };
@@ -338,34 +328,27 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, se
       // Navigation is optional.
     }
   };
-  const goTo = (targetId) => {
-    if (targetId) openSession(targetId);
-    else openOverlay('overview');
-  };
   const pause = () => {
     if (hovered.current) return;
     hovered.current = true;
     setDwell((current) => dockPauseDwell(current, Date.now()));
-    setFrozen({ view, recent });
   };
   const resume = () => {
     if (!hovered.current) return;
     hovered.current = false;
     setDwell((current) => dockResumeDwell(current, Date.now()));
-    setFrozen(null);
   };
   const onBlur = (event) => {
     if (event.currentTarget.contains?.(event.relatedTarget)) return;
     resume();
   };
 
-  const cardId = `slate-dock-card-${sessionId || 'none'}`;
-  const cardView = card.view;
   return h(
     'span',
     {
       className: 'slate-dock-wrap',
       'data-state': view.state,
+      'data-session-id': sessionId || undefined,
       'data-overlay-open': overlayOpen ? 'true' : undefined,
       onMouseEnter: pause,
       onMouseLeave: resume,
@@ -381,7 +364,6 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, se
         className: 'slate-dock',
         'aria-label': view.full,
         'aria-expanded': overlayOpen ? 'true' : 'false',
-        'aria-describedby': cardId,
         onClick: toggleOverlay,
         'data-state': view.state,
         'data-dwell': view.dwelling ? 'true' : undefined,
@@ -392,51 +374,23 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, se
       h('span', { key: view.label, className: 'slate-dock-text', 'aria-hidden': 'true' }, view.label)
     ),
     h('span', { className: 'slate-sr', role: 'status', 'aria-live': 'polite' }, announce),
-    h(
-      'span',
-      { id: cardId, className: 'slate-dock-card', 'data-frozen': frozen ? 'true' : undefined },
-      h('span', { className: 'slate-dock-card-title' }, t('dock.card.title')),
-      h('span', { className: 'slate-dock-card-lead' }, cardView.full),
-      cardView.state === 'unavailable' ? h('span', { className: 'slate-dock-card-line' }, t('dock.unavailableHint')) : null,
-      card.recent.length
-        ? h(
-            'span',
-            { className: 'slate-dock-card-recent', 'data-slate-recent': 'true' },
-            card.recent.map((entry, index) =>
-              h('button', { key: `${entry.at}-${index}`, type: 'button', className: 'slate-dock-card-item', onClick: () => goTo(entry.sessionId) }, entry.text)
-            )
-          )
-        : null,
-      cardView.attentionRows.length
-        ? h(
-            'span',
-            { className: 'slate-dock-card-attention' },
-            cardView.attentionRows.map((row) =>
-              h('button', { key: row.sessionId, type: 'button', className: 'slate-dock-card-item', 'data-state': row.state, onClick: () => goTo(row.sessionId) }, row.text)
-            )
-          )
-        : null,
-      cardView.state === 'unavailable' ? null : h('span', { className: 'slate-dock-card-line' }, cardView.summaryLine),
-      h(
-        'span',
-        { className: 'slate-dock-card-foot' },
-        h('button', { type: 'button', className: 'slate-dock-link', onClick: () => openOverlay('overview') }, t('dock.card.openPanel')),
-        h('button', { type: 'button', className: 'slate-dock-link', onClick: openSettings }, t('dock.card.settings'))
-      )
-    ),
     !overlayOpen && typeof SlateHandoffToast === 'function'
       ? h(SlateHandoffToast, {
           toast: handoffToast,
           t,
-          onClick: () => openOverlay('overview', handoffToast?.id || null),
+          onClick: () => openOverlay('overview', handoffToast?.id || null, handoffToast?.projectId || null),
         })
       : null,
     typeof SlateStatusOverlay === 'function'
       ? h(SlateStatusOverlay, {
           open: overlayOpen,
           initialTab: overlayTab,
+          initialProjectId: overlayTargetProjectId,
           highlightHandoffId,
-          onClose: () => setOverlayOpen(false),
+          onClose: () => {
+            setOverlayOpen(false);
+            setOverlayTargetProjectId(null);
+          },
           onOpenSettings: openSettings,
           sessionId,
           feedState,

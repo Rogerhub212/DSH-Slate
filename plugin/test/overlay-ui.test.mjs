@@ -8,7 +8,9 @@ import {
   HANDOFF_FRESH_MS,
   HANDOFF_TOAST_MS,
   OVERLAY_TABS,
+  ovActionFailureSpec,
   ovActiveRulesCount,
+  ovAnonymousProjectName,
   ovAttentionCount,
   ovDetectHandoffToast,
   ovDocCounts,
@@ -21,10 +23,13 @@ import {
   ovProjectDisplayName,
   ovReinjectTargetSessionId,
   ovResolveProjectId,
+  ovSafeErrorKey,
   ovSortedEdits,
   ovSortedInjections,
   ovUnsyncedBackfills,
 } from '../src/ui/overlay-model.js';
+import { dockAppearance, dockM1AttentionCount, dockView } from '../src/dock-model.js';
+import { createTranslator } from '../src/i18n/index.js';
 import { buildSnapshotBody } from '../src/snapshot.js';
 import { DEFAULT_SETTINGS } from '../src/settings.js';
 import zh from '../src/i18n/zh.js';
@@ -62,8 +67,12 @@ test('overlay-model: tabs, normalization, project resolution, and display names'
   assert.equal(ovResolveProjectId({ currentSessionId: 's1', snapshot, overlayState }), 'p1');
   assert.equal(ovResolveProjectId({ currentSessionId: 's2', snapshot, overlayState }), 'p2');
   assert.equal(ovResolveProjectId({ requestedProjectId: 'p2', currentSessionId: 's1', snapshot, overlayState }), 'p2');
-  assert.equal(ovProjectDisplayName({ projectId: 'p1', snapshot, overlayState }), 'pocket-ledger');
-  assert.equal(ovProjectDisplayName({ projectId: 'p-missing', snapshot, overlayState, fallbackName: 'Fallback' }), 'Fallback');
+  // P1-1: prefer sanitized overlayState.projects / latestHandoff.projectLabel / anonymous label, never raw snapshot.projects[i].name
+  assert.equal(ovProjectDisplayName({ projectId: 'p1', snapshot, overlayState }), 'Project abcdef');
+  assert.equal(ovProjectDisplayName({ projectId: 'p1', snapshot, overlayState: null }), 'Project');
+  assert.equal(ovProjectDisplayName({ projectId: 'proj_secret_123456', snapshot, overlayState: null }), 'Project 123456');
+  assert.equal(ovProjectDisplayName({ projectId: 'p-missing', snapshot, overlayState, fallbackName: 'Fallback' }), 'Project issing');
+  assert.equal(ovAnonymousProjectName('p1', 'Fallback'), 'Fallback');
 });
 
 test('overlay-model: attention counts, sorted lists, doc counts, and reinject target', () => {
@@ -107,20 +116,25 @@ test('overlay-model: attention counts, sorted lists, doc counts, and reinject ta
   const snap = {
     sessions: [
       { id: 'ses-live', projectId: 'p1' },
+      { id: 'ses-other-in-p1', projectId: 'p1' },
       { id: 'ses-other', projectId: 'p2' },
     ],
   };
-  assert.equal(ovReinjectTargetSessionId({ injection: { sessionId: 'ses-old' }, projectId: 'p1', currentSessionId: 'ses-live', snapshot: snap }), 'ses-live');
-  assert.equal(ovReinjectTargetSessionId({ injection: { sessionId: 'ses-live' }, projectId: 'p1', currentSessionId: 'ses-other', snapshot: snap }), 'ses-live');
+  // P1-3: ONLY allow currentSessionId belonging to projectId; never target stale injection.sessionId or another session
+  assert.equal(ovReinjectTargetSessionId({ projectId: 'p1', currentSessionId: 'ses-live', snapshot: snap }), 'ses-live');
+  assert.equal(ovReinjectTargetSessionId({ projectId: 'p1', currentSessionId: 'ses-other', snapshot: snap }), null);
+  assert.equal(ovReinjectTargetSessionId({ projectId: 'p1', currentSessionId: null, snapshot: snap }), null);
+  assert.equal(ovReinjectTargetSessionId({ projectId: 'p1', currentSessionId: 'ses-missing', snapshot: snap }), null);
 });
 
-test('overlay-model: handoff toast detection & fresh/dedup gating', () => {
+test('overlay-model: handoff toast detection, safe error mapping & action failure reasons', () => {
   const now = 1_700_000_050_000;
   const freshSnap = {
-    projects: [{ projectId: 'p1', name: 'pocket-ledger', kind: 'git' }],
+    projects: [{ projectId: 'p_sample_abc123', name: 'raw-workspace-secret', kind: 'git' }],
     latestHandoff: {
       id: 'ho_1',
-      projectId: 'p1',
+      projectId: 'p_sample_abc123',
+      projectLabel: 'Project abc123',
       sessionId: 's_new',
       at: new Date(now - 2000).toISOString(),
       backfilled: false,
@@ -129,9 +143,9 @@ test('overlay-model: handoff toast detection & fresh/dedup gating', () => {
   const toast = ovDetectHandoffToast({ snapshot: freshSnap, lastSeenId: null, now });
   assert.deepEqual(toast, {
     id: 'ho_1',
-    projectId: 'p1',
+    projectId: 'p_sample_abc123',
     sessionId: 's_new',
-    projectName: 'pocket-ledger',
+    projectName: 'Project abc123',
     at: now - 2000,
     backfilled: false,
   });
@@ -143,6 +157,22 @@ test('overlay-model: handoff toast detection & fresh/dedup gating', () => {
   assert.equal(ovDetectHandoffToast({ snapshot: staleSnap, lastSeenId: null, now }), null);
   assert.equal(ovFormatTime(null), '--:--');
   assert.deepEqual(ovFamilyRowInfo({ family: { strata: { state: 'linked', detail: 'v2' } } }, 'strata'), { state: 'linked', detail: 'v2' });
+
+  // P1-2: never expose raw err.message
+  assert.equal(ovSafeErrorKey({ code: 'slate/unavailable', message: '/Users/secret/path EACCES' }), 'overlay.error.unavailable');
+  assert.equal(ovSafeErrorKey({ code: 'slate/invalid-project', message: '/tmp/foo' }), 'overlay.error.invalidProject');
+  assert.equal(ovSafeErrorKey({ code: 'slate/invalid-params', message: '/tmp/bar' }), 'overlay.error.invalidParams');
+  assert.equal(ovSafeErrorKey({ message: 'EACCES: /Users/private/docs/doc.json' }, 'overlay.loadFailed'), 'overlay.loadFailed');
+
+  // P2-7 / P2-8: real backend reasons & conflict refresh
+  assert.deepEqual(
+    ovActionFailureSpec({ reason: 'test-count-regressed', expectedPassCount: 10, observedPassed: 8 }),
+    { key: 'overlay.notice.testRegression', params: { expected: 10, observed: 8 }, refresh: false }
+  );
+  assert.equal(ovActionFailureSpec({ reason: 'missing-passing-evidence', expectedPassCount: 5 }).key, 'overlay.notice.missingPassingEvidence');
+  assert.equal(ovActionFailureSpec({ reason: 'cannot-lower-expected-pass-count', expectedPassCount: 5 }).key, 'overlay.notice.cannotLowerExpectedPass');
+  assert.equal(ovActionFailureSpec({ reason: 'quote-not-found' }).key, 'overlay.notice.quoteNotFound');
+  assert.equal(ovActionFailureSpec({ reason: 'conflict' }).refresh, true);
 });
 
 test('snapshot.js attaches latestHandoff only when provided', () => {
@@ -166,15 +196,24 @@ test('snapshot.js attaches latestHandoff only when provided', () => {
     now,
     reconciledAt: now,
     eventAt: now,
-    latestHandoff: { id: 'ho_abc', projectId: 'p1', sessionId: 's1', at: now, backfilled: true },
+    latestHandoff: { id: 'ho_abc', projectId: 'p_sample_123456', sessionId: 's1', at: now, backfilled: true },
+    m1Attention: { pendingEdits: 2, conflicts: 1, unsyncedBackfills: 1 },
   });
   assert.deepEqual(withHandoff.latestHandoff, {
     id: 'ho_abc',
-    projectId: 'p1',
+    projectId: 'p_sample_123456',
+    projectLabel: 'Project 123456',
     sessionId: 's1',
     at: new Date(now).toISOString(),
     backfilled: true,
   });
+  assert.deepEqual(withHandoff.m1Attention, { pendingEdits: 2, conflicts: 1, unsyncedBackfills: 1, total: 4 });
+  assert.equal(dockM1AttentionCount(withHandoff), 4);
+  assert.equal(dockAppearance({ counts: {}, m1Attention: 4 }).tone, 'error');
+  const dv = dockView(createTranslator('en'), { snapshot: withHandoff, now });
+  assert.equal(dv.tone, 'error');
+  assert.equal(dv.state, 'm1Pending');
+  assert.equal(dv.label, '4 pending');
 });
 
 test('PR-M1-C bundle & UI hygiene: retired right sidebar, 12 M1 RPCs, zero banned AI words, zero raw innerHTML', async () => {
@@ -188,6 +227,12 @@ test('PR-M1-C bundle & UI hygiene: retired right sidebar, 12 M1 RPCs, zero banne
   assert.equal(builtClient.includes('sidebarRightTabs'), false, 'right sidebar tab registration retired from bundle');
   assert.equal(builtClient.includes('sidebar.right.pane.tab'), false, 'sidebar.right.pane.tab retired from bundle');
   assert.equal(builtClient.includes('今天做完了'), false, 'old activity board string retired from bundle');
+  assert.equal(dockSrc.includes('slate-dock-card'), false, 'retired hover card removed from dock.js');
+  assert.ok(overlaySrc.includes('projectEpochRef'), 'overlay.js guards cross-project async races');
+  assert.ok(overlaySrc.includes('ovSafeErrorKey'), 'overlay.js avoids leaking raw err.message');
+  assert.ok(overlaySrc.includes('initialProjectId'), 'overlay.js switches to toast projectId');
+  assert.equal(zh['overlay.editStatus.conflict']?.length > 0, true);
+  assert.equal(en['overlay.editStatus.conflict']?.length > 0, true);
 
   const m1Endpoints = [
     'getOverlayState',

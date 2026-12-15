@@ -1496,28 +1496,18 @@ async function main() {
       await page.waitForFunction(() => document.querySelector('.slate-dock')?.dataset.dwell === 'true');
       assert.equal(await label(), 'Slate · 排查旧版单帧解压截断问题并补充回… needs approval');
       await page.screenshot({ path: join(SHOTS_DIR, 'dock-dwell-en-light.png'), clip: await composerClip(page) });
-      // Hover pauses it: still on show after 9 s.
+      // Hover pauses dwell; old hover card is retired.
       await dock.hover();
       await page.waitForTimeout(Math.max(0, 9000 - (Date.now() - tTrig)));
       assert.equal(await dock.getAttribute('data-dwell'), 'true', 'paused while hovered');
-      const card = page.locator('.slate-dock-card');
-      assert.equal(await card.isVisible(), true);
-      const recentText = await page.locator('[data-slate-recent] .slate-dock-card-item').allInnerTexts();
-      assert.equal(recentText.length, 1);
-      assert.match(recentText[0], /^\d{2}:\d{2} 排查旧版单帧解压截断问题并补充回… needs approval$/);
-      // Card holds still while open (AC-12 style): a new snapshot does not change it.
-      const cardBefore = await card.innerHTML();
-      await emit(snapshotWith((s) => setSession(setSession(s, 'ses_fx06running', { state: 'approval', stateAt: new Date(tTrig).toISOString(), title: '排查旧版单帧解压截断问题并补充回归测试' }), 'ses_fx07running', { state: 'done', doneAt: new Date(Date.now() - 60_000).toISOString(), stateAt: new Date(Date.now() - 60_000).toISOString() })));
-      await page.waitForTimeout(300);
-      assert.equal(await card.innerHTML(), cardBefore, 'hover card frozen while open');
-      await page.screenshot({ path: join(SHOTS_DIR, 'dock-card-en-light.png'), clip: await composerClip(page, 260) });
+      assert.equal(await page.locator('.slate-dock-card').count(), 0, 'retired hover card removed');
       // Leave: the remaining ~8 s continue, then the short line returns.
       await page.mouse.move(5, 5);
       await page.waitForTimeout(300);
       assert.equal(await dock.getAttribute('data-dwell'), 'true', 'remaining time continues after leaving');
       await page.waitForFunction(() => !document.querySelector('.slate-dock')?.dataset.dwell, null, { timeout: 9000 });
       assert.equal(await label(), '1 error');
-      note('AC-17 dwell: full sentence, paused on hover (> 9 s), card frozen, back to the short line after leaving');
+      note('AC-17 dwell: full sentence, paused on hover (> 9 s), retired hover card removed, back to the short line after leaving');
 
       // Flash: a live running → done, fresh.
       await emit(snapshotWith((s) => noRed(setSession(setSession(s, 'ses_fx06running', { state: 'approval', stateAt: new Date(tTrig).toISOString(), title: '排查旧版单帧解压截断问题并补充回归测试' }), 'ses_fx07running', { state: 'running' }))));
@@ -1531,26 +1521,15 @@ async function main() {
       await page.waitForFunction(() => !document.querySelector('.slate-glyph.is-success'), null, { timeout: 9500 });
       note('AC-17 flash: live running → done shows #38bdf8 on the glyph, gone after 8 s');
 
-      // Recent list: newest first; replaced notice kept.
-      await dock.hover();
-      const recent2 = await page.locator('[data-slate-recent] .slate-dock-card-item').allInnerTexts();
-      assert.equal(recent2.length, 2);
-      assert.match(recent2[0], /随手问一个 shell 问题 is done$/);
-      assert.match(recent2[1], /needs approval$/);
-      await page.mouse.move(5, 5);
-
-      // Reload: recent list cleared; old done event does not flash or dwell.
+      // Reload: old done event does not flash or dwell.
       await page.reload({ waitUntil: 'networkidle' });
       await sessionTitleInList.click().catch(() => {});
       await page.locator('.slate-dock').waitFor({ timeout: 20_000 });
       await emit(snapshotWith((s) => noRed(setSession(s, 'ses_fx07running', { state: 'done', live: true, doneAt: new Date(Date.now() - 30_000).toISOString(), stateAt: new Date(Date.now() - 30_000).toISOString() }))));
       await page.waitForTimeout(500);
-      await page.locator('.slate-dock').hover();
-      assert.equal(await page.locator('[data-slate-recent]').count(), 0, 'reload clears the recent list');
       assert.equal(await page.locator('.slate-glyph.is-success').count(), 0, 'reload does not flash');
       assert.equal(await page.locator('.slate-dock').getAttribute('data-dwell'), null);
-      await page.mouse.move(5, 5);
-      note('AC-17 recent list: newest first, replaced notice kept, cleared on reload; reload neither flashes nor dwells');
+      note('AC-17 reload: old done event neither flashes nor dwells');
 
       // dockDetails on: always the full sentence.
       await emit(snapshotWith((s) => s, { dockDetails: true }));
@@ -1564,14 +1543,24 @@ async function main() {
       await emit(snapshotWith());
       await page.locator('.slate-dock').waitFor();
 
-      // Clicking dock opens 4-tab overlay; Escape closes it; zero right-sidebar tab registered.
+      // Clicking dock opens 4-tab overlay; Escape closes it; zero right-sidebar tab registered; M1 attention lights red dot.
       assert.equal(await page.locator('[data-sidebar-right-guide-entry="dsh-slate"]').count(), 0, 'right sidebar tab retired');
+      await emit(snapshotWith((s) => {
+        const clean = noRed(s);
+        for (const sess of clean.sessions) {
+          if (['approval', 'question', 'interrupted'].includes(sess.state)) sess.state = 'idle';
+          sess.escalated = false;
+        }
+        return { ...clean, m1Attention: { pendingEdits: 2, conflicts: 0, unsyncedBackfills: 0, total: 2 } };
+      }));
+      await page.locator('.slate-glyph.is-error').waitFor({ timeout: 3000 });
+      assert.equal(await page.locator('.slate-dock-text').innerText(), '2 pending');
       await dock.click();
       await page.locator('[data-slate-overlay]').waitFor({ state: 'visible', timeout: 5000 });
       assert.equal(await page.locator('[data-slate-ov-tab]').count(), 4, 'overlay has 4 tabs');
       await page.keyboard.press('Escape');
       await page.locator('[data-slate-overlay]').waitFor({ state: 'detached', timeout: 5000 });
-      note('M1 overlay smoke: dock click opens 4-tab overlay, Escape closes, no right sidebar tab');
+      note('M1 overlay smoke: m1Attention red dot, dock click opens 4-tab overlay, Escape closes, no right sidebar tab');
 
       // 0.2.2 (user 2026-12-05, E2): a failing Slate still handles (`failingOwned`, not escalated)
       // is neither red nor counted; one that came straight to you is. Only the failing session
