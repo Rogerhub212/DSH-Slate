@@ -407,6 +407,26 @@ export function mountReminderHooks(ctx, engine, deliverer, opts = {}) {
         if (handoffNotice) {
           deliverer?.markNoticeSent?.(sid, handoffNotice.source?.handoffId || handoffNotice.id || '', handoffNotice);
           outMessages = [...activeList, handoffNotice];
+        } else if (typeof opts?.externalEditPlanner === 'function') {
+          const extNotice = opts.externalEditPlanner(sid, agent?.session || null, activeList, {
+            maxChars: remainingChars,
+            hasOtherNotice,
+            hasSlateNotice,
+          });
+          if (extNotice) {
+            deliverer?.markNoticeSent?.(sid, extNotice.id || '', extNotice);
+            outMessages = [...activeList, extNotice];
+          }
+        }
+      } else if (typeof opts?.externalEditPlanner === 'function') {
+        const extNotice = opts.externalEditPlanner(sid, agent?.session || null, activeList, {
+          maxChars: remainingChars,
+          hasOtherNotice,
+          hasSlateNotice,
+        });
+        if (extNotice) {
+          deliverer?.markNoticeSent?.(sid, extNotice.id || '', extNotice);
+          outMessages = [...activeList, extNotice];
         }
       }
       return outMessages ? { ...decision, messages: outMessages } : decision;

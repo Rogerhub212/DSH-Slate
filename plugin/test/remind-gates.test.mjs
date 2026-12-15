@@ -16,47 +16,47 @@ test('X2: steer( and send(…next-turn) are caught anywhere; tools.register only
   assert.match(probe('ctx.tools.register({})').join(), /tools\.register/);
   assert.deepEqual(probe('ctx.tools.register({})', WRITE_TOOLS_FILE), [], 'allowed in write-tools.js');
   assert.match(
-    probe("const tools = [{ name: 'slate_propose' }, { name: 'slate_record' }, { name: 'extra_tool' }]; tools.map((t) => ctx.tools.register(t));", WRITE_TOOLS_FILE).join(),
+    probe("const tools = [{ name: 'slate_propose' }, { name: 'slate_record' }, { name: 'slate_init' }, { name: 'extra_tool' }]; tools.map((t) => ctx.tools.register(t));", WRITE_TOOLS_FILE).join(),
     /X2.*unexpected tool/,
   );
   assert.match(
-    probe("ctx.tools.register(a); ctx.tools.register(b); ctx.tools.register(c);", WRITE_TOOLS_FILE).join(),
+    probe("ctx.tools.register(a); ctx.tools.register(b); ctx.tools.register(c); ctx.tools.register(d);", WRITE_TOOLS_FILE).join(),
     /X2.*excess tools\.register/,
   );
   assert.match(
-    probe("const tools = [a, b, c]; tools.map((t) => ctx.tools.register(t));", WRITE_TOOLS_FILE).join(),
+    probe("const tools = [a, b, c, d]; tools.map((t) => ctx.tools.register(t));", WRITE_TOOLS_FILE).join(),
     /X2.*excess tool registrations/,
   );
   assert.match(
-    probe("const tools = [a, b, c];\ntools.map(t => {\n  ctx.tools.register(t);\n});", WRITE_TOOLS_FILE).join(),
+    probe("const tools = [a, b, c, d];\ntools.map(t => {\n  ctx.tools.register(t);\n});", WRITE_TOOLS_FILE).join(),
     /X2.*excess tool registrations/,
   );
   assert.match(
-    probe("[a, b, c].forEach((t) => {\n  ctx.tools.register(t);\n});", WRITE_TOOLS_FILE).join(),
+    probe("[a, b, c, d].forEach((t) => {\n  ctx.tools.register(t);\n});", WRITE_TOOLS_FILE).join(),
     /X2.*excess tool registrations/,
   );
   assert.match(
-    probe("for (let i = 0; i < 3; i += 1) { ctx.tools.register(list[i]); }", WRITE_TOOLS_FILE).join(),
+    probe("for (let i = 0; i < 4; i += 1) { ctx.tools.register(list[i]); }", WRITE_TOOLS_FILE).join(),
     /X2.*dynamic for-loop/,
   );
   assert.match(
-    probe("const tools = [a, b];\ntools[2] = c;\ntools.map(t => {\n  ctx.tools.register(t);\n});", WRITE_TOOLS_FILE).join(),
+    probe("const tools = [a, b, c];\ntools[3] = d;\ntools.map(t => {\n  ctx.tools.register(t);\n});", WRITE_TOOLS_FILE).join(),
     /X2.*dynamic tool array mutation/,
   );
   assert.match(
-    probe("const tools = [a, b, c];\nconst reg = (t) => ctx.tools.register(t);\ntools.map(reg);", WRITE_TOOLS_FILE).join(),
+    probe("const tools = [a, b, c, d];\nconst reg = (t) => ctx.tools.register(t);\ntools.map(reg);", WRITE_TOOLS_FILE).join(),
     /X2.*excess tool registrations/,
   );
   assert.match(
-    probe("const tools = [a, b];\ntools.forEach(ctx.tools.register);", WRITE_TOOLS_FILE).join(),
+    probe("const tools = [a, b, c];\ntools.forEach(ctx.tools.register);", WRITE_TOOLS_FILE).join(),
     /X2.*indirect tools\.register/,
   );
   assert.match(
-    probe("const tools = [a, b];\nconst alias = tools;\nalias.push(c);\ntools.map(t => ctx.tools.register(t));", WRITE_TOOLS_FILE).join(),
+    probe("const tools = [a, b, c];\nconst alias = tools;\nalias.push(d);\ntools.map(t => ctx.tools.register(t));", WRITE_TOOLS_FILE).join(),
     /X2.*aliased tool array/,
   );
   assert.match(
-    probe("const tools = [a, b, c];\nconst add = t => ctx.tools.register(t);\ntools.forEach(t => add(t));", WRITE_TOOLS_FILE).join(),
+    probe("const tools = [a, b, c, d];\nconst add = t => ctx.tools.register(t);\ntools.forEach(t => add(t));", WRITE_TOOLS_FILE).join(),
     /X2.*wrapped tools\.register/,
   );
   assert.match(

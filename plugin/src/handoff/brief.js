@@ -563,3 +563,89 @@ export function createHandoffPlanner(deps) {
     return brief.notice;
   };
 }
+
+/**
+ * Mild pre-step notice when repository docs were edited outside Slate (M2).
+ * Fires at most once per `(sessionId, edit-hash-signature)`, respects TURN_NOTICE_MAX_CHARS,
+ * performs zero LLM calls, and yields when another notice already occupies the turn.
+ */
+export function createExternalEditNoticePlanner(deps) {
+  const { managedStore, identity, index } = deps;
+  /** @type {Map<string, Set<string>>} */
+  const announcedBySession = new Map();
+
+  return function planExternalEditNotice(sid, session, messages, stepOpts = {}) {
+    if (!sid) return null;
+    if (stepOpts?.hasOtherNotice || stepOpts?.hasSlateNotice) return null;
+    const maxChars = Number.isFinite(stepOpts?.maxChars)
+      ? Math.min(HANDOFF_MAX_CHARS, stepOpts.maxChars)
+      : HANDOFF_MAX_CHARS;
+    if (maxChars < 80) return null;
+
+    const list = Array.isArray(messages) ? messages : [];
+    let lastStepBoundary = -1;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const m = list[i];
+      const isNotice = m?.source && typeof m.source === 'object' && m.source.form === 'notice';
+      if (m && !isNotice && (m.role === 'assistant' || m.role === 'user')) {
+        lastStepBoundary = i;
+        break;
+      }
+    }
+    const currentStepNotices = list.slice(lastStepBoundary + 1);
+    if (currentStepNotices.some((m) => m?.source?.form === 'notice')) return null;
+
+    const rec = index ? index.get(sid) : null;
+    let projectId = rec?.projectId && rec.projectId !== UNASSIGNED_ID ? rec.projectId : '';
+    const cwd = rec?.cwd || session?.cwd || '';
+    if ((!projectId || projectId === UNASSIGNED_ID) && identity?.peekIdentity) {
+      const peeked = identity.peekIdentity({ session, sessionId: sid, cwd });
+      if (peeked?.projectId && peeked.projectId !== UNASSIGNED_ID) projectId = peeked.projectId;
+    }
+    const snap = managedStore?.getSnapshot?.({ projectId: projectId || undefined, cwd: cwd || undefined });
+    const extList = Array.isArray(snap?.externalEdits) ? snap.externalEdits : [];
+    if (extList.length === 0) return null;
+
+    const sig = extList
+      .map((e) => `${e.relPath}:${e.currentHashPrefix || e.kind || 'mod'}`)
+      .sort()
+      .join('|');
+    let seen = announcedBySession.get(sid);
+    if (seen && seen.has(sig)) return null;
+    if (!seen) {
+      seen = new Set();
+      announcedBySession.set(sid, seen);
+      while (announcedBySession.size > ATTEMPTED_SESSION_CAP) {
+        announcedBySession.delete(announcedBySession.keys().next().value);
+      }
+    }
+    seen.add(sig);
+
+    const filesPreview = extList
+      .slice(0, 4)
+      .map((e) => sanitizeExportText(e.relPath, 60))
+      .filter(Boolean)
+      .join(', ');
+    const extraCount = extList.length > 4 ? ` (+${extList.length - 4})` : '';
+    const lang = /[\u4e00-\u9fff]/.test(String(list.findLast?.((m) => m?.role === 'user')?.content?.[0]?.text || ''))
+      ? 'zh'
+      : 'en';
+    const rawText = lang === 'zh'
+      ? `提示：以下项目文档在外部有直接修改，尚未重新核对：${filesPreview}${extraCount}。如需编辑，请先重读对应文件。`
+      : `Note: repo docs changed outside Slate (${filesPreview}${extraCount}). Re-read affected files before editing.`;
+    const text = sanitizeExportText(rawText, maxChars);
+    const id = `ext_${createHash('sha256').update(`${sid}:${sig}`).digest('hex').slice(0, 10)}`;
+
+    return {
+      role: 'user',
+      id,
+      content: [{ type: 'text', text }],
+      source: {
+        kind: NOTICE_SOURCE_KIND,
+        form: NOTICE_FORM,
+        purpose: 'external-edit',
+        files: extList.slice(0, 4).map((e) => e.relPath),
+      },
+    };
+  };
+}

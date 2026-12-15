@@ -201,6 +201,7 @@ export function createEditEntry(params = {}) {
     ...(Number.isInteger(params.observedPassed) && params.observedPassed >= 0 ? { observedPassed: params.observedPassed } : {}),
     ...(typeof params.hasPassingEvidence === 'boolean' ? { hasPassingEvidence: params.hasPassingEvidence } : {}),
     ...(params.supersededEvent && typeof params.supersededEvent === 'object' ? { supersededEvent: cloneJson(params.supersededEvent) } : {}),
+    ...(Array.isArray(params.repoFilePatches) && params.repoFilePatches.length > 0 ? { repoFilePatches: cloneJson(params.repoFilePatches) } : {}),
     at: typeof params.at === 'number' && Number.isFinite(params.at) ? params.at : Date.now(),
     undoneAt: null,
   };
@@ -303,9 +304,13 @@ export function refreshApprovedEdit(edit, finalDoc, approvedAt, extra = {}) {
     && (edit.beforeExpectedPassCount ?? null) !== afterEpc;
   const beforeEpc = 'beforeExpectedPassCount' in edit ? (edit.beforeExpectedPassCount ?? null) : null;
   const hasEpcDelta = hadEpcDelta || (('beforeExpectedPassCount' in edit) && beforeEpc !== afterEpc);
+  const repoFilePatches = Array.isArray(extra.repoFilePatches) && extra.repoFilePatches.length > 0
+    ? extra.repoFilePatches
+    : (Array.isArray(edit.repoFilePatches) && edit.repoFilePatches.length > 0 ? edit.repoFilePatches : null);
   return {
     ...edit,
     ...extra,
+    ...(repoFilePatches ? { repoFilePatches: cloneJson(repoFilePatches) } : {}),
     after: cloneJson(afterSeg),
     afterHash: hasEpcDelta
       ? hashDocSegment({ segment: afterSeg, expectedPassCount: afterEpc })

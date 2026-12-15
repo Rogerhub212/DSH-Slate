@@ -199,7 +199,7 @@ export function checkRemindGates(files) {
         }
         if (!parsed) {
           out.push(`X2 ${rel}: unresolved dynamic tool loop over ${varName}`);
-        } else if (parsed.hasSpread || parsed.elements > 2) {
+        } else if (parsed.hasSpread || parsed.elements > 3) {
           out.push(`X2 ${rel}: excess tool registrations in ${varName} (${parsed.elements})`);
         }
       };
@@ -256,7 +256,7 @@ export function checkRemindGates(files) {
             }
           }
           const parsed = open >= 0 ? countArrayTopLevel(open) : null;
-          if (!parsed || parsed.hasSpread || parsed.elements > 2) {
+          if (!parsed || parsed.hasSpread || parsed.elements > 3) {
             out.push(`X2 ${rel}: excess tool registrations in inline array (${parsed?.elements ?? '?'})`);
           }
           continue;
@@ -319,11 +319,11 @@ export function checkRemindGates(files) {
         }
       }
 
-      if (regCalls > 2 || (looped && regCalls > 1)) {
+      if (regCalls > 3 || (looped && regCalls > 1)) {
         out.push(`X2 ${rel}: excess tools.register calls (${regCalls})`);
       }
       const toolNames = [...code.matchAll(/\bname\s*:\s*['"`]([^'"`]+)['"`]/g)].map((m) => m[1]);
-      if (toolNames.length > 2 || toolNames.some((n) => n !== 'slate_propose' && n !== 'slate_record')) {
+      if (toolNames.length > 3 || toolNames.some((n) => n !== 'slate_propose' && n !== 'slate_record' && n !== 'slate_init')) {
         out.push(`X2 ${rel}: unexpected tool registrations (${toolNames.join(', ')})`);
       }
     }

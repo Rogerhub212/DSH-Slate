@@ -385,20 +385,29 @@ assert.deepEqual(gateFailures, [], `SPEC §4.12 static gates failed:\n${gateFail
       }
     }
   }
-  // X19 / X23: Slate never writes project files. fs write calls only in src/store.js,
-  // src/remind/store.js, src/rules/store.js, and src/learn/store.js, which only write
-  // under ${DSH_HOME}/storages/dsh-slate/.
+  // X19 / X23: Project writes outside managed stores are forbidden, except the dedicated
+  // path-sandboxed M2 repository docs writer (`src/docs/repo-docs.js`), which must enforce
+  // `resolveSafeRepoPath` and never invoke `git commit` or `git add`.
   const X19_WRITE = /\b(?:writeFile|appendFile|writeFileSync|appendFileSync|createWriteStream|rename|renameSync|unlink|unlinkSync|rmSync|mkdir|mkdirSync|copyFile|truncate|symlink|chmod|utimes)\s*\(|\brm\(\s*[a-zA-Z]|open\([^)]*['"](?:w|a|r\+|wx|ax|w\+|a\+)['"]/;
   const X19_ALLOWED = new Set([
     join('src', 'store.js'),
     join('src', 'remind', 'store.js'),
     join('src', 'rules', 'store.js'),
     join('src', 'learn', 'store.js'),
+    join('src', 'docs', 'repo-docs.js'),
   ]);
   for (const [rel, text] of gateSources) {
     if (!/\.m?js$/.test(rel) || rel.startsWith('lib') || rel.startsWith('locale')) continue;
     if (rel === 'index.js' || rel.startsWith('src')) {
       if (!X19_ALLOWED.has(rel) && X19_WRITE.test(text)) m9Failures.push(`X19 ${rel}: file write outside allowed stores`);
+    }
+  }
+  const repoDocsText = gateSources.find(([rel]) => rel === join('src', 'docs', 'repo-docs.js'))?.[1] || '';
+  if (repoDocsText) {
+    const cleanRepoDocs = repoDocsText.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    if (!/resolveSafeRepoPath/.test(cleanRepoDocs)) m9Failures.push('X19 src/docs/repo-docs.js: must enforce resolveSafeRepoPath');
+    if (/\b(?:execFile|exec|spawn)(?:Sync)?\b[\s\S]{0,80}\bgit\b|\bgit\s+(?:commit|add)\b/.test(cleanRepoDocs)) {
+      m9Failures.push('X19 src/docs/repo-docs.js: must never run git commit or git add');
     }
   }
   const storeText = gateSources.find(([rel]) => rel === join('src', 'store.js'))?.[1] || '';

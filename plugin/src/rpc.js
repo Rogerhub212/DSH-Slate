@@ -12,6 +12,7 @@
  * (`getState`, `updateGoal`, `createTask`, …), returns `slate/unknown-endpoint`.
  */
 
+import { dirname } from 'node:path';
 import { createSingleFlight } from './single-flight.js';
 import { DEFAULT_SETTINGS, snapshotSettings } from './settings.js';
 import { archivedSessionIds, getLiveSession, listHostSessions } from './discovery.js';
@@ -23,6 +24,7 @@ import { learnedRuleId, userRuleId, validateRule } from './rules/schema.js';
 import { sessionWorkingDirectory } from './vendor/project-scope.js';
 import { buildDecisionSetupPrompt, listAssistWorkspaces } from './dispatch.js';
 import { isProjectId } from './store.js';
+import { sanitizeExternalEdits } from './docs/managed-store.js';
 import { emitDecisionSuperseded, sanitizeExportText } from './slate-context.js';
 import { detectParallelFileConflicts, isConflictDismissed } from './handoff/brief.js';
 import { TURN_NOTICE_MAX_CHARS } from './remind/deliver.js';
@@ -762,6 +764,26 @@ export function createEngineEndpoints(engine) {
     return raw.length > 6 ? `Project ${raw.slice(-6)}` : 'Project';
   }
 
+  function resolveProjectRepoRoot(projectId, state = null, snap = null) {
+    const fromRoots = typeof engine.projectRootsOf === 'function' ? (engine.projectRootsOf(projectId) || []) : [];
+    for (const r of fromRoots) {
+      if (typeof r === 'string' && r.trim()) return r.trim();
+    }
+    if (typeof snap?.docsPath === 'string' && snap.docsPath.trim()) {
+      return dirname(snap.docsPath.trim());
+    }
+    if (typeof state?.meta?.repoRoot === 'string' && state.meta.repoRoot.trim()) {
+      return state.meta.repoRoot.trim();
+    }
+    if (engine.index) {
+      for (const rec of engine.index.values()) {
+        if (!rec || !rec.cwd) continue;
+        if (projectsShareIdentity(projectId, rec.projectId)) return rec.cwd;
+      }
+    }
+    return '';
+  }
+
   async function getOverlayStateHandler(payload) {
     if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
     const body = requirePayloadObject(payload);
@@ -790,6 +812,11 @@ export function createEngineEndpoints(engine) {
       return {
         projectId: null,
         managed: false,
+        docsDetected: false,
+        mode: 'managed',
+        docsPaths: null,
+        externalEdits: [],
+        openQuestions: [],
         autonomy: settings.autonomyLevel || 'default',
         doc: { version: 1, spec: [], context: [], decision: [], progress: [] },
         edits: [],
@@ -801,22 +828,40 @@ export function createEngineEndpoints(engine) {
       };
     }
     const state = await engine.managedStore.readProject(projectId);
-    const snap = engine.managedStore.getSnapshot(projectId);
+    let snap = engine.managedStore.getSnapshot(projectId);
+    const roots = typeof engine.projectRootsOf === 'function' ? engine.projectRootsOf(projectId) : [];
+    if (roots.length > 0 && typeof engine.managedStore.refreshDocsPresence === 'function') {
+      await engine.managedStore.refreshDocsPresence(projectId, roots, { force: true }).catch(() => {});
+      snap = engine.managedStore.getSnapshot(projectId);
+    }
+    const repoRoot = resolveProjectRepoRoot(projectId, state, snap);
+    const externalEditsRaw = (snap?.docsDetected || state.meta?.mode === 'docs') && typeof engine.managedStore.getExternalEdits === 'function'
+      ? await engine.managedStore.getExternalEdits(projectId, repoRoot || null).catch(() => snap?.externalEdits || [])
+      : (snap?.externalEdits || []);
     const privateNames = privateNamesForProject(projectId, state.meta);
     const dismissals = state.meta?.conflictDismissals || [];
     const conflicts = detectParallelFileConflicts(projectId, engine.index, now())
       .filter((c) => !isConflictDismissed(c, dismissals))
       .map((c) => sanitizeConflictForOverlay(c, privateNames));
+    const effectiveDoc = snap?.docsDetected && snap?.doc ? snap.doc : state.doc;
+    const effectiveRules = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : state.rules;
     return {
       projectId,
       managed: engine.managedStore.isManaged(projectId),
       docsDetected: Boolean(snap?.docsDetected),
+      mode: snap?.docsDetected || state.meta?.mode === 'docs' ? 'docs' : 'managed',
+      docsPaths: snap?.docsPaths || state.meta?.docsPaths || null,
+      externalEdits: sanitizeExternalEdits(externalEditsRaw),
+      openQuestions: Array.isArray(state.meta?.openQuestions)
+        ? state.meta.openQuestions.map((q) => cleanOverlayText(q, 240, privateNames)).filter(Boolean)
+        : [],
+      canInitDocs: Boolean(repoRoot),
       autonomy: state.meta?.autonomy || settings.autonomyLevel || 'default',
       expectedPassCount: state.meta?.expectedPassCount ?? null,
-      doc: sanitizeDocForOverlay(state.doc, privateNames),
+      doc: sanitizeDocForOverlay(effectiveDoc, privateNames),
       edits: (state.edits || []).map((e) => sanitizeEditForOverlay(e, privateNames)),
       handoffs: (state.handoffs || []).map((h) => sanitizeHandoffForOverlay(h, privateNames)),
-      rules: (state.rules || []).map((r) => sanitizeRuleForOverlay(r, privateNames)),
+      rules: (effectiveRules || []).map((r) => sanitizeRuleForOverlay(r, privateNames)),
       injections: (state.injections || []).map((inj) => sanitizeInjectionForOverlay(inj, privateNames)),
       conflicts,
       projects: projectsList,
@@ -1828,6 +1873,117 @@ export function createEngineEndpoints(engine) {
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return { ok: true, projectId, autonomy: meta.autonomy };
+    },
+
+    async previewRepoDocsInit(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const progressStrategy = body.progressStrategy === 'migrate-to-docs' ? 'migrate-to-docs' : 'keep-root';
+      const agentsPolicy = body.agentsPolicy === 'append-pointer' ? 'append-pointer' : 'untouched';
+      const locale = body.locale === 'en' ? 'en' : 'zh';
+      const state = await engine.managedStore.readProject(projectId);
+      const snap = engine.managedStore.getSnapshot(projectId);
+      const repoRoot = resolveProjectRepoRoot(projectId, state, snap);
+      if (!repoRoot) {
+        return { ok: false, reason: 'missing-repo-root' };
+      }
+      const res = await engine.managedStore.inspectRepoInit(projectId, repoRoot, {
+        progressStrategy,
+        agentsPolicy,
+        locale,
+        issueToken: true,
+      });
+      if (!res.ok) {
+        return { ok: false, reason: res.reason || 'scan-failed' };
+      }
+      const privateNames = privateNamesForProject(projectId, state.meta);
+      return {
+        ok: true,
+        projectId: res.projectId,
+        initToken: res.initToken,
+        scan: res.scan,
+        conflicts: res.conflicts,
+        estimate: {
+          ...res.estimate,
+          openQuestions: (res.estimate?.openQuestions || []).map((q) => cleanOverlayText(q, 240, privateNames)).filter(Boolean),
+        },
+        paths: res.paths,
+        sections: (res.sections || []).map((sec) => ({
+          key: sec.key,
+          relPath: sec.relPath,
+          count: sec.count,
+          preview: cleanOverlayText(sec.preview || '', 4000, privateNames),
+        })),
+      };
+    },
+
+    async commitRepoDocsInit(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const initToken = requireNonEmptyString(body.initToken, 'initToken');
+      const progressStrategy = body.progressStrategy === 'migrate-to-docs' || body.progressStrategy === 'keep-root'
+        ? body.progressStrategy
+        : undefined;
+      const agentsPolicy = body.agentsPolicy === 'append-pointer' || body.agentsPolicy === 'untouched'
+        ? body.agentsPolicy
+        : undefined;
+      const locale = body.locale === 'en' ? 'en' : 'zh';
+      const state = await engine.managedStore.readProject(projectId);
+      const snap = engine.managedStore.getSnapshot(projectId);
+      const repoRoot = resolveProjectRepoRoot(projectId, state, snap);
+      const res = await engine.managedStore.commitRepoInit(projectId, {
+        initToken,
+        repoRoot: repoRoot || undefined,
+        progressStrategy,
+        agentsPolicy,
+        locale,
+      });
+      if (!res.ok) {
+        return { ok: false, blocked: Boolean(res.blocked), reason: res.reason || 'init-failed' };
+      }
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: true,
+        projectId: res.projectId,
+        paths: res.paths,
+        writtenFiles: res.writtenFiles,
+        openQuestions: res.openQuestions || [],
+        docsDetected: true,
+      };
+    },
+
+    async acknowledgeExternalEdits(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      let relPaths = null;
+      if (body.relPaths !== undefined) {
+        if (!Array.isArray(body.relPaths)) {
+          throw rpcError('slate/invalid-params', 'relPaths must be an array');
+        }
+        relPaths = body.relPaths
+          .map((r) => (typeof r === 'string' ? r.trim() : ''))
+          .filter((r) => r && !r.startsWith('/') && !r.includes('..'));
+      }
+      const state = await engine.managedStore.readProject(projectId);
+      const snap = engine.managedStore.getSnapshot(projectId);
+      const repoRoot = resolveProjectRepoRoot(projectId, state, snap);
+      const res = await engine.managedStore.acknowledgeExternalEdits(projectId, {
+        relPaths,
+        repoRoot: repoRoot || null,
+      });
+      if (!res.ok) {
+        return { ok: false, reason: res.reason || 'ack-failed' };
+      }
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: true,
+        externalEdits: res.externalEdits || [],
+      };
     },
   };
 }

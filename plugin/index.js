@@ -28,7 +28,7 @@ import { createChecklistEndpoints } from './src/checklist-rpc.js';
 import { createUserMessageCache } from './src/docs/user-messages.js';
 import { createManagedDocStore } from './src/docs/managed-store.js';
 import { mountWriteTools } from './src/docs/write-tools.js';
-import { createHandoffPlanner, detectParallelFileConflicts, isConflictDismissed } from './src/handoff/brief.js';
+import { createExternalEditNoticePlanner, createHandoffPlanner, detectParallelFileConflicts, isConflictDismissed } from './src/handoff/brief.js';
 import { createSlateContext, SLATE_CONTEXT_SERVICE } from './src/slate-context.js';
 
 // The settings page's Config. Loaded apart so a schemastery failure leaves the
@@ -85,7 +85,7 @@ export function createSlateEngine(ctx, options) {
     managedStore,
     identity,
     index,
-    isAvailable: () => !disposed && preloaded,
+    isAvailable: () => !disposed && (preloaded || Boolean(managedStore.isPreloaded?.())),
     now,
   });
   let eventAt = 0;
@@ -480,6 +480,7 @@ export function createSlateEngine(ctx, options) {
           pendingEdits: m1StoreAttn.pendingEdits,
           conflicts: m1Conflicts,
           unsyncedBackfills: m1StoreAttn.unsyncedBackfills,
+          externalEdits: m1StoreAttn.externalEdits || 0,
         },
       });
     },
@@ -516,6 +517,7 @@ export function createSlateEngine(ctx, options) {
     ruleCompiler,
     learnStore,
     learnRunner,
+    projectRootsOf,
     recompileRules,
     detectedModeOf,
     async setProjectMode(projectId, mode, meta = {}) {
@@ -664,8 +666,15 @@ export function createSlateEngine(ctx, options) {
           hub?.markDirty();
         },
       });
+      const externalEditPlanner = createExternalEditNoticePlanner({
+        managedStore,
+        identity,
+        index,
+        now,
+      });
       const off = mountReminderHooks(hookCtx, reminders, deliverer, {
         handoffPlanner,
+        externalEditPlanner,
         isReady: () => preloaded || managedStore.isPreloaded?.(),
         ensureReady: () => preloadPromise,
       });
