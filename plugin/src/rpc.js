@@ -22,6 +22,10 @@ import { quickRulesForReminder } from './rules/compiler.js';
 import { learnedRuleId, userRuleId, validateRule } from './rules/schema.js';
 import { sessionWorkingDirectory } from './vendor/project-scope.js';
 import { buildDecisionSetupPrompt, listAssistWorkspaces } from './dispatch.js';
+import { isProjectId } from './store.js';
+import { emitDecisionSuperseded, sanitizeExportText } from './slate-context.js';
+import { detectParallelFileConflicts, isConflictDismissed } from './handoff/brief.js';
+import { TURN_NOTICE_MAX_CHARS } from './remind/deliver.js';
 
 export const RPC_PATH = '/api/dsh-slate/rpc';
 export const SSE_PATH = '/api/dsh-slate/events';
@@ -283,6 +287,7 @@ const isoOf = (ms) => (typeof ms === 'number' && ms > 0 ? new Date(ms).toISOStri
 export function createEngineEndpoints(engine) {
   const now = engine.now || Date.now;
   const lastRefresh = new Map();
+  const projectNameOf = (pid) => engine.projects.get(pid)?.name || '';
 
   function requireSession(sessionId) {
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 200) {
@@ -476,6 +481,348 @@ export function createEngineEndpoints(engine) {
     engine.hub.flushNow?.();
     return { sessionId: result.sessionId, replied: Boolean(cause) || others.length > 0, escalated };
 }
+
+  function scrubPrivateNames(text, privateNames = []) {
+    let out = String(text ?? '');
+    if (!out || !Array.isArray(privateNames) || privateNames.length === 0) return out;
+    const names = [...new Set(privateNames.map((n) => (typeof n === 'string' ? n.trim() : '')).filter((n) => n.length >= 2))]
+      .sort((a, b) => b.length - a.length);
+    for (const name of names) {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pattern = /^[A-Za-z0-9_-]+$/.test(name)
+        ? new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'gi')
+        : new RegExp(escaped, 'gi');
+      out = out.replace(pattern, '[project]');
+    }
+    return out;
+  }
+
+  function cleanOverlayText(val, maxLen, privateNames = []) {
+    return scrubPrivateNames(sanitizeExportText(val ?? '', maxLen), privateNames);
+  }
+
+  function safeOverlayId(val, maxLen = 80, privateNames = []) {
+    const raw = cleanOverlayText(val ?? '', maxLen, privateNames);
+    return raw.replace(/\s+/g, '');
+  }
+
+  function sanitizeDocItemForOverlay(item, privateNames = []) {
+    if (!item || typeof item !== 'object') return item;
+    const out = {
+      ...(item.id !== undefined ? { id: safeOverlayId(item.id, 80, privateNames) } : {}),
+      text: cleanOverlayText(item.text ?? '', 500, privateNames),
+      ...(item.source !== undefined ? { source: cleanOverlayText(item.source, 40, privateNames) } : {}),
+      ...(item.status !== undefined ? { status: item.status === 'superseded' ? 'superseded' : 'active' } : {}),
+      ...(Number.isFinite(item.createdAt) ? { createdAt: item.createdAt } : {}),
+      ...(Number.isFinite(item.updatedAt) ? { updatedAt: item.updatedAt } : {}),
+      ...(Number.isFinite(item.supersededAt) ? { supersededAt: item.supersededAt } : {}),
+      ...(item.supersededBy ? { supersededBy: safeOverlayId(item.supersededBy, 80, privateNames) } : {}),
+      ...(item.quote ? { quote: cleanOverlayText(item.quote, 300, privateNames) } : {}),
+      ...(item.sourceRef ? { sourceRef: cleanOverlayText(item.sourceRef, 120, privateNames) } : {}),
+      ...(item.userMessageId ? { userMessageId: safeOverlayId(item.userMessageId, 80, privateNames) } : {}),
+      ...(item.sessionId ? { sessionId: safeOverlayId(item.sessionId, 80, privateNames) } : {}),
+    };
+    return out;
+  }
+
+  function sanitizeDocForOverlay(doc, privateNames = []) {
+    if (!doc || typeof doc !== 'object') {
+      return { version: 1, spec: [], context: [], decision: [], progress: [] };
+    }
+    const cm = doc.contextMeta && typeof doc.contextMeta === 'object' ? doc.contextMeta : null;
+    return {
+      version: Number.isInteger(doc.version) ? doc.version : 1,
+      spec: Array.isArray(doc.spec) ? doc.spec.map((it) => sanitizeDocItemForOverlay(it, privateNames)) : [],
+      context: Array.isArray(doc.context) ? doc.context.map((it) => sanitizeDocItemForOverlay(it, privateNames)) : [],
+      decision: Array.isArray(doc.decision) ? doc.decision.map((it) => sanitizeDocItemForOverlay(it, privateNames)) : [],
+      progress: Array.isArray(doc.progress) ? doc.progress.map((it) => sanitizeDocItemForOverlay(it, privateNames)) : [],
+      ...(cm ? {
+        contextMeta: {
+          ...(Number.isInteger(cm.expectedPassCount) ? { expectedPassCount: cm.expectedPassCount } : {}),
+          ...(Array.isArray(cm.terms)
+            ? { terms: cm.terms.map((t) => cleanOverlayText(t, 80, privateNames)).filter(Boolean) }
+            : {}),
+          ...(cm.verifyCmd ? { verifyCmd: cleanOverlayText(cm.verifyCmd, 160, privateNames) } : {}),
+          ...(cm.notes ? { notes: cleanOverlayText(cm.notes, 300, privateNames) } : {}),
+        },
+      } : {}),
+    };
+  }
+
+  function sanitizeSegmentForOverlay(seg, privateNames = []) {
+    if (Array.isArray(seg)) return seg.map((it) => sanitizeDocItemForOverlay(it, privateNames));
+    if (!seg || typeof seg !== 'object') return seg;
+    if ('spec' in seg || 'context' in seg || 'decision' in seg || 'progress' in seg) {
+      return sanitizeDocForOverlay(seg, privateNames);
+    }
+    if ('text' in seg) return sanitizeDocItemForOverlay(seg, privateNames);
+    return {};
+  }
+
+  function sanitizeEditForOverlay(edit, privateNames = []) {
+    if (!edit || typeof edit !== 'object') return edit;
+    const se = edit.supersededEvent && typeof edit.supersededEvent === 'object' ? edit.supersededEvent : null;
+    return {
+      ...(edit.id !== undefined ? { id: safeOverlayId(edit.id, 80, privateNames) } : {}),
+      ...(Number.isFinite(edit.at) ? { at: edit.at } : {}),
+      ...(edit.status !== undefined ? { status: cleanOverlayText(edit.status, 30, privateNames) } : {}),
+      ...(edit.op !== undefined ? { op: cleanOverlayText(edit.op, 40, privateNames) } : {}),
+      ...(edit.targetPath !== undefined ? { targetPath: cleanOverlayText(edit.targetPath, 40, privateNames) } : {}),
+      ...(edit.source !== undefined ? { source: cleanOverlayText(edit.source, 40, privateNames) } : {}),
+      ...(edit.sourceKind !== undefined ? { sourceKind: cleanOverlayText(edit.sourceKind, 40, privateNames) } : {}),
+      ...(edit.sourceRef ? { sourceRef: cleanOverlayText(edit.sourceRef, 120, privateNames) } : {}),
+      ...(edit.quote ? { quote: cleanOverlayText(edit.quote, 300, privateNames) } : {}),
+      ...(edit.userMessageId ? { userMessageId: safeOverlayId(edit.userMessageId, 80, privateNames) } : {}),
+      ...(edit.sessionId ? { sessionId: safeOverlayId(edit.sessionId, 80, privateNames) } : {}),
+      summary: cleanOverlayText(edit.summary ?? '', 200, privateNames),
+      note: cleanOverlayText(edit.note ?? '', 240, privateNames),
+      before: sanitizeSegmentForOverlay(edit.before, privateNames),
+      after: sanitizeSegmentForOverlay(edit.after, privateNames),
+      delLines: Array.isArray(edit.delLines) ? edit.delLines.map((l) => cleanOverlayText(l, 200, privateNames)) : [],
+      addLines: Array.isArray(edit.addLines) ? edit.addLines.map((l) => cleanOverlayText(l, 200, privateNames)) : [],
+      ...(typeof edit.beforeHash === 'string' ? { beforeHash: edit.beforeHash } : {}),
+      ...(typeof edit.afterHash === 'string' ? { afterHash: edit.afterHash } : {}),
+      ...(edit.beforeExpectedPassCount !== undefined ? { beforeExpectedPassCount: edit.beforeExpectedPassCount } : {}),
+      ...(edit.afterExpectedPassCount !== undefined ? { afterExpectedPassCount: edit.afterExpectedPassCount } : {}),
+      ...(edit.expectedPassCount !== undefined ? { expectedPassCount: edit.expectedPassCount } : {}),
+      ...(Number.isInteger(edit.observedPassed) ? { observedPassed: edit.observedPassed } : {}),
+      ...(typeof edit.hasPassingEvidence === 'boolean' ? { hasPassingEvidence: edit.hasPassingEvidence } : {}),
+      ...(Number.isFinite(edit.approvedAt) ? { approvedAt: edit.approvedAt } : {}),
+      ...(edit.approvedBy ? { approvedBy: cleanOverlayText(edit.approvedBy, 40, privateNames) } : {}),
+      ...(Number.isFinite(edit.rejectedAt) ? { rejectedAt: edit.rejectedAt } : {}),
+      ...(Number.isFinite(edit.undoneAt) ? { undoneAt: edit.undoneAt } : {}),
+      ...(edit.replacesEditId ? { replacesEditId: safeOverlayId(edit.replacesEditId, 80, privateNames) } : {}),
+      ...(se ? {
+        supersededEvent: {
+          ...(se.projectId ? { projectId: safeOverlayId(se.projectId, 80, privateNames) } : {}),
+          ...(se.decisionId ? { decisionId: safeOverlayId(se.decisionId, 80, privateNames) } : {}),
+          oldSummary: cleanOverlayText(se.oldSummary ?? '', 300, privateNames),
+          ...(se.replacementSummary
+            ? { replacementSummary: cleanOverlayText(se.replacementSummary, 300, privateNames) }
+            : {}),
+          ...(Array.isArray(se.keywords)
+            ? { keywords: se.keywords.map((k) => cleanOverlayText(k, 40, privateNames)).filter(Boolean) }
+            : {}),
+          ...(Number.isFinite(se.at) ? { at: se.at } : {}),
+        },
+      } : {}),
+    };
+  }
+
+  function sanitizeHandoffForOverlay(h, privateNames = []) {
+    if (!h || typeof h !== 'object') return h;
+    return {
+      ...(h.id !== undefined ? { id: safeOverlayId(h.id, 80, privateNames) } : {}),
+      ...(h.projectId !== undefined ? { projectId: safeOverlayId(h.projectId, 80, privateNames) } : {}),
+      ...(h.sessionId !== undefined ? { sessionId: safeOverlayId(h.sessionId, 80, privateNames) } : {}),
+      sessionTitle: cleanOverlayText(h.sessionTitle ?? '', 60, privateNames),
+      ...(Number.isFinite(h.at) ? { at: h.at } : {}),
+      backfilled: Boolean(h.backfilled),
+      backfillNote: cleanOverlayText(h.backfillNote ?? '', 160, privateNames),
+      synced: Boolean(h.synced),
+      ...(Number.isFinite(h.syncedAt) ? { syncedAt: h.syncedAt } : {}),
+      items: Array.isArray(h.items)
+        ? h.items.map((it) => ({
+          section: cleanOverlayText(it?.section ?? '', 30, privateNames),
+          text: cleanOverlayText(it?.text ?? '', 240, privateNames),
+          sourceTag: cleanOverlayText(it?.sourceTag ?? '', 40, privateNames),
+          isBackfill: Boolean(it?.isBackfill),
+        }))
+        : [],
+    };
+  }
+
+  function sanitizeRuleForOverlay(r, privateNames = []) {
+    if (!r || typeof r !== 'object') return r;
+    return {
+      ...(r.id !== undefined ? { id: safeOverlayId(r.id, 80, privateNames) } : {}),
+      text: cleanOverlayText(r.text ?? '', 240, privateNames),
+      active: r.active !== false,
+      pinned: Boolean(r.pinned),
+      ...(r.source !== undefined ? { source: cleanOverlayText(r.source, 40, privateNames) } : {}),
+      ...(Number.isFinite(r.createdAt) ? { createdAt: r.createdAt } : {}),
+      ...(Number.isFinite(r.updatedAt) ? { updatedAt: r.updatedAt } : {}),
+      ...(r.promotedFromId ? { promotedFromId: safeOverlayId(r.promotedFromId, 80, privateNames) } : {}),
+    };
+  }
+
+  function sanitizeInjectionForOverlay(inj, privateNames = []) {
+    if (!inj || typeof inj !== 'object') return inj;
+    return {
+      ...(inj.id !== undefined ? { id: safeOverlayId(inj.id, 80, privateNames) } : {}),
+      ...(inj.sessionId !== undefined ? { sessionId: safeOverlayId(inj.sessionId, 80, privateNames) } : {}),
+      ...(inj.kind !== undefined ? { kind: cleanOverlayText(inj.kind, 40, privateNames) } : {}),
+      summary: cleanOverlayText(inj.summary ?? '', 160, privateNames),
+      body: cleanOverlayText(inj.body ?? '', 800, privateNames),
+      reason: cleanOverlayText(inj.reason ?? '', 80, privateNames),
+      muted: Boolean(inj.muted),
+      ...(Number.isFinite(inj.at) ? { at: inj.at } : {}),
+      ...(inj.promotedRuleId ? { promotedRuleId: safeOverlayId(inj.promotedRuleId, 80, privateNames) } : {}),
+    };
+  }
+
+  function privateNamesForProject(projectId, meta = null) {
+    const storeMeta = meta || engine.managedStore?.getSnapshot?.(projectId)?.meta || null;
+    return [
+      engine.projects?.get?.(projectId)?.name,
+      storeMeta?.name,
+    ].filter(Boolean);
+  }
+
+  function sanitizeConflictForOverlay(c, privateNames = []) {
+    if (!c || typeof c !== 'object') return c;
+    return {
+      ...(c.conflictId ? { conflictId: safeOverlayId(c.conflictId, 40, privateNames) } : {}),
+      file: cleanOverlayText(c.file ?? '', 160, privateNames),
+      sessions: Array.isArray(c.sessions)
+        ? c.sessions.map((s) => ({
+          ...(s?.sessionId !== undefined ? { sessionId: safeOverlayId(s.sessionId, 80, privateNames) } : {}),
+          title: cleanOverlayText(s?.title ?? '', 48, privateNames),
+          ...(Number.isFinite(s?.at) ? { at: s.at } : {}),
+        }))
+        : [],
+    };
+  }
+
+  function knownProjectIdsSet() {
+    const known = new Set([...engine.projects.keys()]);
+    const mountedIter = engine.mountedProjects instanceof Map
+      ? engine.mountedProjects.keys()
+      : (engine.mountedProjects || []);
+    for (const pid of mountedIter) {
+      if (isProjectId(pid)) known.add(pid);
+    }
+    for (const rec of engine.index.values()) {
+      if (!rec.hidden && rec.projectId && isProjectId(rec.projectId)) known.add(rec.projectId);
+    }
+    return known;
+  }
+
+  function aliasesSetOf(projectId) {
+    const out = new Set();
+    if (!projectId) return out;
+    out.add(projectId);
+    const resolved = engine.managedStore?.resolveId?.(projectId);
+    if (resolved) out.add(resolved);
+    for (const a of engine.identity?.aliasesOf?.(projectId) || []) out.add(a);
+    const snap = engine.managedStore?.getSnapshot?.(projectId);
+    if (snap?.projectId) out.add(snap.projectId);
+    for (const a of snap?.meta?.aliases || []) out.add(a);
+    return out;
+  }
+
+  function projectsShareIdentity(pidA, pidB) {
+    if (!pidA || !pidB) return false;
+    if (pidA === pidB) return true;
+    const setA = aliasesSetOf(pidA);
+    const setB = aliasesSetOf(pidB);
+    for (const id of setA) if (setB.has(id)) return true;
+    return false;
+  }
+
+  function requireM1Project(rawProjectId) {
+    if (typeof rawProjectId !== 'string' || !rawProjectId.trim() || !isProjectId(rawProjectId.trim())) {
+      throw rpcError('slate/invalid-project', 'Unknown project');
+    }
+    const pid = rawProjectId.trim();
+    const resolved = engine.managedStore?.resolveId?.(pid) || pid;
+    if (engine.managedStore?.getSnapshot?.(resolved)) return resolved;
+    const known = knownProjectIdsSet();
+    for (const candidate of known) {
+      if (projectsShareIdentity(pid, candidate)) return resolved;
+    }
+    throw rpcError('slate/invalid-project', 'Unknown project');
+  }
+
+  function requirePayloadObject(payload) {
+    if (payload === undefined || payload === null) return {};
+    if (typeof payload !== 'object' || Array.isArray(payload)) {
+      throw rpcError('slate/invalid-params', 'payload must be an object');
+    }
+    return payload;
+  }
+
+  function requireNonEmptyString(val, field) {
+    if (typeof val !== 'string' || !val.trim()) {
+      throw rpcError('slate/invalid-params', `${field} must be a non-empty string`);
+    }
+    return val.trim();
+  }
+
+  function optionalNonEmptyString(val, field) {
+    if (val === undefined) return '';
+    if (typeof val !== 'string' || !val.trim()) {
+      throw rpcError('slate/invalid-params', `${field} must be a non-empty string when provided`);
+    }
+    return val.trim();
+  }
+
+  function anonymousProjectLabel(pid) {
+    const raw = String(pid || '');
+    return raw.length > 6 ? `Project ${raw.slice(-6)}` : 'Project';
+  }
+
+  async function getOverlayStateHandler(payload) {
+    if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+    const body = requirePayloadObject(payload);
+    const settings = engine.getSettings ? engine.getSettings() : DEFAULT_SETTINGS;
+    let projectId = '';
+    if (body.projectId !== undefined) {
+      projectId = requireM1Project(body.projectId);
+    }
+    const projectIds = knownProjectIdsSet();
+    if (!projectId) {
+      for (const pid of projectIds) {
+        if (engine.managedStore.isManaged(pid)) {
+          projectId = pid;
+          break;
+        }
+      }
+      if (!projectId) projectId = [...projectIds][0] || '';
+    }
+    const projectsList = [...projectIds].map((pid) => ({
+      projectId: pid,
+      name: anonymousProjectLabel(pid),
+      managed: engine.managedStore.isManaged(pid),
+      autonomy: engine.managedStore.getAutonomy(pid, settings.autonomyLevel || 'default'),
+    }));
+    if (!projectId) {
+      return {
+        projectId: null,
+        managed: false,
+        autonomy: settings.autonomyLevel || 'default',
+        doc: { version: 1, spec: [], context: [], decision: [], progress: [] },
+        edits: [],
+        handoffs: [],
+        rules: [],
+        injections: [],
+        conflicts: [],
+        projects: projectsList,
+      };
+    }
+    const state = await engine.managedStore.readProject(projectId);
+    const snap = engine.managedStore.getSnapshot(projectId);
+    const privateNames = privateNamesForProject(projectId, state.meta);
+    const dismissals = state.meta?.conflictDismissals || [];
+    const conflicts = detectParallelFileConflicts(projectId, engine.index, now())
+      .filter((c) => !isConflictDismissed(c, dismissals))
+      .map((c) => sanitizeConflictForOverlay(c, privateNames));
+    return {
+      projectId,
+      managed: engine.managedStore.isManaged(projectId),
+      docsDetected: Boolean(snap?.docsDetected),
+      autonomy: state.meta?.autonomy || settings.autonomyLevel || 'default',
+      expectedPassCount: state.meta?.expectedPassCount ?? null,
+      doc: sanitizeDocForOverlay(state.doc, privateNames),
+      edits: (state.edits || []).map((e) => sanitizeEditForOverlay(e, privateNames)),
+      handoffs: (state.handoffs || []).map((h) => sanitizeHandoffForOverlay(h, privateNames)),
+      rules: (state.rules || []).map((r) => sanitizeRuleForOverlay(r, privateNames)),
+      injections: (state.injections || []).map((inj) => sanitizeInjectionForOverlay(inj, privateNames)),
+      conflicts,
+      projects: projectsList,
+    };
+  }
+
   return {
     getSnapshot: () => engine.hub.current(),
 
@@ -1202,6 +1549,285 @@ export function createEngineEndpoints(engine) {
         ...(workspacePath ? { workspacePath } : {}),
         ...(model ? { model } : {}),
       });
+    },
+
+    // ---- 0.3.0 M1 status-bar overlay & managed doc endpoints (PR-M1-B) ----
+
+    getOverlayState: getOverlayStateHandler,
+
+    async undoDocEdit(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const editId = optionalNonEmptyString(body.editId, 'editId');
+      const res = await engine.managedStore.undoLastEdit(projectId, editId ? { editId } : {});
+      const privateNames = privateNamesForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
+        ...(res.targetPath ? { targetPath: res.targetPath } : {}),
+        ...(res.baseHash ? { baseHash: res.baseHash } : {}),
+        ...(res.expectedHash ? { expectedHash: res.expectedHash } : {}),
+        ...(res.currentHash ? { currentHash: res.currentHash } : {}),
+        ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc, privateNames) } : {}),
+        ...(res.undoneEdit ? { undoneEdit: sanitizeEditForOverlay(res.undoneEdit, privateNames) } : {}),
+      };
+    },
+
+    async approvePendingEdit(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const editId = requireNonEmptyString(body.editId, 'editId');
+      const res = await engine.managedStore.approvePendingEdit(projectId, editId);
+      const privateNames = privateNamesForProject(projectId);
+      if (res.ok && res.edit?.op === 'supersede:decision') {
+        const eventAt = res.edit.supersededEvent?.at || res.edit.approvedAt || now();
+        const evPayload = res.edit.supersededEvent?.decisionId && res.edit.supersededEvent?.oldSummary
+          ? { ...res.edit.supersededEvent, projectId, at: eventAt }
+          : null;
+        if (evPayload) {
+          emitDecisionSuperseded(engine.ctx, evPayload, eventAt);
+        }
+      }
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
+        ...(res.targetPath ? { targetPath: res.targetPath } : {}),
+        ...(res.baseHash ? { baseHash: res.baseHash } : {}),
+        ...(res.currentHash ? { currentHash: res.currentHash } : {}),
+        ...(res.expectedPassCount !== undefined ? { expectedPassCount: res.expectedPassCount } : {}),
+        ...(res.observedPassed !== undefined ? { observedPassed: res.observedPassed } : {}),
+        ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc, privateNames) } : {}),
+        ...(res.edit ? { edit: sanitizeEditForOverlay(res.edit, privateNames) } : {}),
+      };
+    },
+
+    async rejectPendingEdit(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const editId = requireNonEmptyString(body.editId, 'editId');
+      const res = await engine.managedStore.rejectPendingEdit(projectId, editId);
+      const privateNames = privateNamesForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
+        ...(res.edit ? { edit: sanitizeEditForOverlay(res.edit, privateNames) } : {}),
+      };
+    },
+
+    async syncBackfill(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const handoffId = optionalNonEmptyString(body.handoffId, 'handoffId');
+      const res = await engine.managedStore.syncBackfillHandoff(projectId, handoffId || undefined);
+      const privateNames = privateNamesForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
+        ...(res.handoff ? { handoff: sanitizeHandoffForOverlay(res.handoff, privateNames) } : {}),
+        ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc, privateNames) } : {}),
+      };
+    },
+
+    async addManualRule(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const rawText = requireNonEmptyString(body.text, 'text');
+      const text = sanitizeExportText(rawText, 240);
+      if (!text) throw rpcError('slate/invalid-params', 'text is required');
+      const rules = await engine.managedStore.addRule(projectId, { text, source: 'manual', active: true });
+      const privateNames = privateNamesForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return { ok: true, rules: rules.map((r) => sanitizeRuleForOverlay(r, privateNames)) };
+    },
+
+    async toggleRule(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const ruleId = requireNonEmptyString(body.ruleId, 'ruleId');
+      if (typeof body.active !== 'boolean') {
+        throw rpcError('slate/invalid-params', 'ruleId and boolean active are required');
+      }
+      const res = await engine.managedStore.toggleRule(projectId, ruleId, body.active);
+      const privateNames = privateNamesForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
+        ...(res.rule ? { rule: sanitizeRuleForOverlay(res.rule, privateNames) } : {}),
+        ...(Array.isArray(res.rules) ? { rules: res.rules.map((r) => sanitizeRuleForOverlay(r, privateNames)) } : {}),
+      };
+    },
+
+    async muteInjection(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const injectionId = requireNonEmptyString(body.injectionId, 'injectionId');
+      if (body.muted !== undefined && typeof body.muted !== 'boolean') {
+        throw rpcError('slate/invalid-params', 'muted must be a boolean');
+      }
+      const muted = body.muted === undefined ? true : body.muted;
+      const res = await engine.managedStore.muteInjection(projectId, injectionId, muted);
+      const privateNames = privateNamesForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
+        ...(res.injection ? { injection: sanitizeInjectionForOverlay(res.injection, privateNames) } : {}),
+      };
+    },
+
+    async promoteInjectionToRule(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const injectionId = requireNonEmptyString(body.injectionId, 'injectionId');
+      if (body.text !== undefined && typeof body.text !== 'string') {
+        throw rpcError('slate/invalid-params', 'text must be a string');
+      }
+      const text = typeof body.text === 'string' ? sanitizeExportText(body.text, 240) : '';
+      const res = await engine.managedStore.promoteInjectionToRule(projectId, injectionId, text);
+      const privateNames = privateNamesForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
+        ...(res.rule ? { rule: sanitizeRuleForOverlay(res.rule, privateNames) } : {}),
+        ...(res.injection ? { injection: sanitizeInjectionForOverlay(res.injection, privateNames) } : {}),
+      };
+    },
+
+    async reinjectReminder(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const sessionId = requireNonEmptyString(body.sessionId, 'sessionId');
+      const injectionId = requireNonEmptyString(body.injectionId, 'injectionId');
+      if (body.force !== undefined && typeof body.force !== 'boolean') {
+        throw rpcError('slate/invalid-params', 'force must be a boolean');
+      }
+      const rec = requireSession(sessionId);
+      if (!projectsShareIdentity(projectId, rec.projectId)) {
+        throw rpcError('slate/invalid-project', 'Session does not belong to project');
+      }
+      const state = await engine.managedStore.readProject(projectId);
+      const inj = (state.injections || []).find((i) => i && i.id === injectionId);
+      if (!inj) throw rpcError('slate/invalid-params', 'Injection not found');
+      if (!engine.deliverer || typeof engine.deliverer.queue !== 'function') {
+        return { ok: false, reason: 'deliverer-unavailable' };
+      }
+      const text = sanitizeExportText(inj.body || inj.summary || '', TURN_NOTICE_MAX_CHARS);
+      if (!text) return { ok: false, reason: 'empty-notice' };
+      const rawNotice = {
+        role: 'user',
+        id: `re_${injectionId}_${now()}`,
+        content: [{ type: 'text', text }],
+        source: { kind: 'dsh-slate', form: 'notice', purpose: 'reinject', injectionId },
+      };
+      const reserved = typeof engine.deliverer.reserveTurnNotice === 'function'
+        ? engine.deliverer.reserveTurnNotice(sessionId, rawNotice, {
+          key: injectionId,
+          allowRepeat: body.force === true,
+          maxChars: TURN_NOTICE_MAX_CHARS,
+        })
+        : { ok: true, notice: rawNotice };
+      if (!reserved.ok) {
+        return { ok: false, reason: reserved.reason };
+      }
+      const queued = Boolean(engine.deliverer.queue(sessionId, reserved.notice));
+      if (queued) {
+        reserved.commit?.();
+        return { ok: true };
+      }
+      reserved.release?.();
+      return { ok: false, reason: 'delivery-failed' };
+    },
+
+    async resolveFileConflict(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const conflictId = optionalNonEmptyString(body.conflictId, 'conflictId');
+      const rawFile = conflictId ? optionalNonEmptyString(body.file, 'file') : requireNonEmptyString(body.file, 'file');
+      const file = rawFile ? sanitizeExportText(rawFile, 160) : '';
+      if (!conflictId && !file) throw rpcError('slate/invalid-params', 'conflictId or file is required');
+      const allowedActions = new Set(['ack', 'ignore', 'pause-suggestion']);
+      let action = 'ack';
+      if (body.action !== undefined) {
+        if (typeof body.action !== 'string' || !allowedActions.has(body.action)) {
+          throw rpcError('slate/invalid-params', 'action must be ack, ignore, or pause-suggestion');
+        }
+        action = body.action;
+      }
+      const privateNames = privateNamesForProject(projectId);
+      const activeList = detectParallelFileConflicts(projectId, engine.index, now());
+      let active = null;
+      if (conflictId) {
+        active = activeList.find((c) => c.conflictId === conflictId) || null;
+      } else {
+        const matches = activeList.filter(
+          (c) => c.rawPath === rawFile || c.file === file || cleanOverlayText(c.file, 160, privateNames) === file,
+        );
+        if (matches.length > 1) {
+          throw rpcError('slate/invalid-params', 'Ambiguous conflict match; pass conflictId');
+        }
+        active = matches[0] || null;
+      }
+      if (!active) {
+        throw rpcError('slate/invalid-params', 'Active file conflict not found');
+      }
+      const sessionIds = active.sessions.map((s) => s.sessionId);
+      const latestConflictAt = active.sessions.reduce((m, s) => Math.max(m, s.at || 0), 0);
+      const meta = await engine.managedStore.recordConflictDismissal(projectId, active.rawPath || active.file, action, {
+        conflictId: active.conflictId,
+        sessionIds,
+        latestConflictAt,
+      });
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: true,
+        dismissals: (meta.conflictDismissals || []).map((d) => ({
+          ...(d.conflictId ? { conflictId: safeOverlayId(d.conflictId, 40, privateNames) } : {}),
+          file: cleanOverlayText(d.file ?? '', 160, privateNames),
+          action: cleanOverlayText(d.action ?? 'ack', 32, privateNames),
+          ...(Number.isFinite(d.at) ? { at: d.at } : {}),
+          ...(Number.isFinite(d.latestConflictAt) ? { latestConflictAt: d.latestConflictAt } : {}),
+          sessionIds: Array.isArray(d.sessionIds) ? d.sessionIds.map((s) => safeOverlayId(s, 80, privateNames)) : [],
+        })),
+      };
+    },
+
+    async setAutonomy(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const autonomy = body.autonomy;
+      if (autonomy !== 'auto' && autonomy !== 'default' && autonomy !== 'confirm' && autonomy !== null) {
+        throw rpcError('slate/invalid-params', 'autonomy must be auto, default, confirm, or null');
+      }
+      const meta = await engine.managedStore.setAutonomy(projectId, autonomy);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return { ok: true, projectId, autonomy: meta.autonomy };
     },
   };
 }

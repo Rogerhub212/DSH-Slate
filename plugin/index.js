@@ -27,6 +27,8 @@ import { checklistSnapshot, checklistTextHash, createChecklistService, itemOrdin
 import { createChecklistEndpoints } from './src/checklist-rpc.js';
 import { createUserMessageCache } from './src/docs/user-messages.js';
 import { createManagedDocStore } from './src/docs/managed-store.js';
+import { mountWriteTools } from './src/docs/write-tools.js';
+import { createHandoffPlanner } from './src/handoff/brief.js';
 import { createSlateContext, SLATE_CONTEXT_SERVICE } from './src/slate-context.js';
 
 // The settings page's Config. Loaded apart so a schemastery failure leaves the
@@ -490,6 +492,8 @@ export function createSlateEngine(ctx, options) {
     // 0.2.2 「知道了」 on a state (`acknowledgeState`) checks the state as it is before the ack.
     rawState: (rec) => effectiveState(rec, now(), getSettings().recentDoneHours),
     reminders,
+    deliverer,
+    managedStore,
     rulesStore,
     ruleCompiler,
     learnStore,
@@ -585,10 +589,61 @@ export function createSlateEngine(ctx, options) {
     reminders,
     deliverer,
     getRemind,
+    userMessageCache,
+    managedStore,
+    slateContext,
+    mountTools(toolCtx) {
+      return mountWriteTools(toolCtx, {
+        managedStore,
+        userMessageCache,
+        identity,
+        index,
+        getSettings,
+        onMutation: () => hub?.markDirty(),
+        now,
+      });
+    },
     /** Register the reminder hooks (§2.4.1) on a context that has `connection`. */
     mountHooks(hookCtx) {
       if (typeof hookCtx?.on !== 'function') return () => {};
-      const off = mountReminderHooks(hookCtx, reminders, deliverer);
+      const handoffPlanner = createHandoffPlanner({
+        managedStore,
+        identity,
+        index,
+        projects,
+        getSettings,
+        isReady: () => preloaded || managedStore.isPreloaded?.(),
+        now,
+        onHandoff: (brief) => {
+          if (disposed) return;
+          managedStore.appendHandoff(brief.projectId, {
+            id: brief.id,
+            sessionId: brief.sessionId,
+            sessionTitle: brief.sessionTitle,
+            at: brief.at,
+            backfilled: brief.backfilled,
+            backfillNote: brief.backfillNote,
+            synced: false,
+            items: brief.items,
+          }).catch(() => {});
+          managedStore.appendInjection(brief.projectId, {
+            id: brief.id,
+            sessionId: brief.sessionId,
+            kind: 'handoff',
+            summary: brief.notice?.source?.summary || '',
+            body: brief.text,
+            reason: brief.backfilled ? 'first-turn-backfill' : 'first-turn-handoff',
+            muted: false,
+            at: brief.at,
+          }).catch(() => {});
+          hub?.markDirty();
+        },
+      });
+      const off = mountReminderHooks(hookCtx, reminders, deliverer, {
+        handoffPlanner,
+        isReady: () => preloaded || managedStore.isPreloaded?.(),
+        ensureReady: () => preloadPromise,
+      });
       hooksMounted = true;
       hub.markDirty();
       return () => {
@@ -604,9 +659,6 @@ export function createSlateEngine(ctx, options) {
     ruleCompiler,
     learnStore,
     learnRunner,
-    userMessageCache,
-    managedStore,
-    slateContext,
     refreshProjectModeAndRules,
     effectiveModeOf,
     detectedModeOf,
@@ -701,6 +753,28 @@ export default class DshSlate {
         else engine.mountHooks(connCtx);
       } catch {
         // Reminders stay off; the board still shows every problem.
+      }
+
+      // 0.3.0 M1 static project-doc write tools (`slate_propose`, `slate_record`).
+      try {
+        if (typeof connCtx.inject === 'function') {
+          connCtx.inject(['tools'], (toolCtx) => {
+            const target = toolCtx?.tools ? toolCtx : connCtx;
+            if (typeof target.effect === 'function') {
+              target.effect(() => engine.mountTools(target), 'dsh-slate: doc write tools');
+            } else {
+              engine.mountTools(target);
+            }
+          });
+        } else if (connCtx.tools) {
+          if (typeof connCtx.effect === 'function') {
+            connCtx.effect(() => engine.mountTools(connCtx), 'dsh-slate: doc write tools');
+          } else {
+            engine.mountTools(connCtx);
+          }
+        }
+      } catch {
+        // Tools service is optional in minimal / headless contexts.
       }
 
       registerRpc(connCtx, {

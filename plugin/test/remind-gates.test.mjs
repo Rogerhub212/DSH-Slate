@@ -4,17 +4,67 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join, sep } from 'node:path';
-import { checkRemindGates, DELIVER_FILE } from '../scripts/remind-gates.mjs';
+import { checkRemindGates, DELIVER_FILE, WRITE_TOOLS_FILE } from '../scripts/remind-gates.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 const probe = (text, rel = join('src', 'probe.js')) => checkRemindGates([[rel, text]]);
 
-test('X2: steer( and send(…next-turn) are caught anywhere, even in deliver.js', () => {
+test('X2: steer( and send(…next-turn) are caught anywhere; tools.register only allowed in write-tools.js', () => {
   assert.match(probe('agent.steer(n)').join(), /X2 .*steer\(/);
   assert.match(probe("agent.send(n, 'next-turn', false)").join(), /next-turn/);
   assert.match(probe('agent.steer(n)', DELIVER_FILE).join(), /steer\(/);
   assert.match(probe('ctx.tools.register({})').join(), /tools\.register/);
+  assert.deepEqual(probe('ctx.tools.register({})', WRITE_TOOLS_FILE), [], 'allowed in write-tools.js');
+  assert.match(
+    probe("const tools = [{ name: 'slate_propose' }, { name: 'slate_record' }, { name: 'extra_tool' }]; tools.map((t) => ctx.tools.register(t));", WRITE_TOOLS_FILE).join(),
+    /X2.*unexpected tool/,
+  );
+  assert.match(
+    probe("ctx.tools.register(a); ctx.tools.register(b); ctx.tools.register(c);", WRITE_TOOLS_FILE).join(),
+    /X2.*excess tools\.register/,
+  );
+  assert.match(
+    probe("const tools = [a, b, c]; tools.map((t) => ctx.tools.register(t));", WRITE_TOOLS_FILE).join(),
+    /X2.*excess tool registrations/,
+  );
+  assert.match(
+    probe("const tools = [a, b, c];\ntools.map(t => {\n  ctx.tools.register(t);\n});", WRITE_TOOLS_FILE).join(),
+    /X2.*excess tool registrations/,
+  );
+  assert.match(
+    probe("[a, b, c].forEach((t) => {\n  ctx.tools.register(t);\n});", WRITE_TOOLS_FILE).join(),
+    /X2.*excess tool registrations/,
+  );
+  assert.match(
+    probe("for (let i = 0; i < 3; i += 1) { ctx.tools.register(list[i]); }", WRITE_TOOLS_FILE).join(),
+    /X2.*dynamic for-loop/,
+  );
+  assert.match(
+    probe("const tools = [a, b];\ntools[2] = c;\ntools.map(t => {\n  ctx.tools.register(t);\n});", WRITE_TOOLS_FILE).join(),
+    /X2.*dynamic tool array mutation/,
+  );
+  assert.match(
+    probe("const tools = [a, b, c];\nconst reg = (t) => ctx.tools.register(t);\ntools.map(reg);", WRITE_TOOLS_FILE).join(),
+    /X2.*excess tool registrations/,
+  );
+  assert.match(
+    probe("const tools = [a, b];\ntools.forEach(ctx.tools.register);", WRITE_TOOLS_FILE).join(),
+    /X2.*indirect tools\.register/,
+  );
+  assert.match(
+    probe("const tools = [a, b];\nconst alias = tools;\nalias.push(c);\ntools.map(t => ctx.tools.register(t));", WRITE_TOOLS_FILE).join(),
+    /X2.*aliased tool array/,
+  );
+  assert.match(
+    probe("const tools = [a, b, c];\nconst add = t => ctx.tools.register(t);\ntools.forEach(t => add(t));", WRITE_TOOLS_FILE).join(),
+    /X2.*wrapped tools\.register/,
+  );
+  assert.match(
+    probe("on('agent/pre-step', f, true); on('agent/pre-step', g, true);", DELIVER_FILE).join(),
+    /X2.*duplicate agent\/pre-step/,
+  );
   assert.match(probe("ctx.systemPrompt.section('x')").join(), /systemPrompt/);
+  assert.match(probe("ctx.systemPrompt.section('x')", WRITE_TOOLS_FILE).join(), /systemPrompt/);
   assert.match(probe("ctx.on('system-prompt/assemble', f)").join(), /assemble/);
 });
 
@@ -49,7 +99,7 @@ test('X20: Strata internals are caught', () => {
 });
 
 test('the real reminder sources pass the gates', async () => {
-  const files = ['index.js', 'src/remind/deliver.js', 'src/remind/engine.js', 'src/remind/text.js', 'src/remind/causes.js', 'src/remind/store.js', 'src/files.js', 'src/interop.js', 'src/tracker.js', 'src/dispatch.js'];
+  const files = ['index.js', 'src/remind/deliver.js', 'src/remind/engine.js', 'src/remind/text.js', 'src/remind/causes.js', 'src/remind/store.js', 'src/files.js', 'src/interop.js', 'src/tracker.js', 'src/dispatch.js', 'src/docs/write-tools.js', 'src/handoff/brief.js'];
   const sources = await Promise.all(files.map(async (rel) => [rel.split('/').join(sep), await readFile(join(ROOT, rel), 'utf8')]));
   assert.deepEqual(checkRemindGates(sources), []);
 });

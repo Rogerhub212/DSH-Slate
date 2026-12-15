@@ -13,6 +13,7 @@ import { existsSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { archivedSessionIds, pathsEqual, resolveBrowserPeer, workspacePathOf, workspaceSessionIdsOf } from './discovery.js';
 import { hiddenTempPathNote } from './redact.js';
+import { sanitizeExportText } from './slate-context.js';
 import { canonicalizeWorkspacePath } from './store.js';
 
 export { resolveBrowserPeer } from './discovery.js';
@@ -57,7 +58,21 @@ export async function collectGitSnapshot(workspacePath) {
       return null;
     }
   }
-  return { branch: branch || 'HEAD' };
+  let lastCommit = null;
+  try {
+    const raw = await runGit(workspacePath, ['log', '-1', '--format=%ct%x09%s']);
+    if (raw) {
+      const tab = raw.indexOf('\t');
+      const sec = Number(tab >= 0 ? raw.slice(0, tab) : raw);
+      const subject = sanitizeExportText(tab >= 0 ? raw.slice(tab + 1) : '', 100);
+      if (Number.isFinite(sec) && sec > 0) {
+        lastCommit = { at: sec * 1000, subject };
+      }
+    }
+  } catch {
+    lastCommit = null;
+  }
+  return { branch: branch || 'HEAD', ...(lastCommit ? { lastCommit } : {}) };
 }
 
 /**

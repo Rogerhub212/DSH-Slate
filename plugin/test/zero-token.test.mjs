@@ -1,8 +1,7 @@
-// SPEC §2.2 / §6.3.1 / AC-01 (unit part): Slate registers no tools, no system-prompt
-// sections, no system-prompt/assemble listener and no runtime context; without a
-// `connection` service it mounts nothing. New direction (M8): the reminder hooks mount
-// with the connection, and without a trigger they return exactly what `next()` returned;
-// only a trigger appends, and only one notice; level "off" appends nothing.
+// SPEC §2.2 / §6.3.1 / AC-01 (unit part) + 0.3.0 M1: Slate registers only the fixed
+// static pair `[slate_propose, slate_record]` in `src/docs/write-tools.js`, registers no
+// system-prompt sections, no system-prompt/assemble listener and no runtime context;
+// without a `connection` service it mounts nothing; default 0 LLM calls.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
@@ -21,26 +20,42 @@ const ROOT = resolve(import.meta.dirname, '..');
 function spyCtx({ withConnection }) {
   const calls = {
     toolsRegister: 0,
+    registeredToolNames: [],
     systemPromptSection: 0,
     systemPromptAny: 0,
     runtimeContext: 0,
     followup: 0,
     sessionPrompt: 0,
+    llmStream: 0,
+    llmPrepareCall: 0,
     on: [],
+    handlers: new Map(),
     injectDeps: [],
     fetchRegister: [],
     effects: 0,
   };
   const make = () => ({
     calls,
-    tools: { register() { calls.toolsRegister += 1; return () => {}; } },
+    tools: { register(def) { calls.toolsRegister += 1; if (def?.name) calls.registeredToolNames.push(def.name); return () => {}; } },
     systemPrompt: new Proxy({}, { get(_t, key) { calls.systemPromptAny += 1; return () => { if (key === 'section') calls.systemPromptSection += 1; return () => {}; }; } }),
     runtimeContext: new Proxy({}, { get() { calls.runtimeContext += 1; return () => () => {}; } }),
     agent: { followup() { calls.followup += 1; } },
-    on(name, _fn, prepend) { calls.on.push(prepend === true ? `${name}:prepend` : prepend?.global === true ? `${name}:global` : name); return () => {}; },
+    on(name, fn, prepend) {
+      calls.on.push(prepend === true ? `${name}:prepend` : prepend?.global === true ? `${name}:global` : name);
+      if (!calls.handlers.has(name)) calls.handlers.set(name, []);
+      calls.handlers.get(name).push(fn);
+      return () => {};
+    },
     effect(fn) { calls.effects += 1; return fn(); },
     get(name) {
       if (name === 'typertGateway') return { invoke: async (req) => { if (req?.method === 'prompt') calls.sessionPrompt += 1; return {}; } };
+      if (name === 'llm') {
+        return {
+          models: [{ provider: 'mock', model: 'mock-1' }],
+          async prepareCall(cfg) { calls.llmPrepareCall += 1; return { config: cfg, stream: async function* () { calls.llmStream += 1; } }; },
+          async *stream() { calls.llmStream += 1; },
+        };
+      }
       return undefined;
     },
     connection: withConnection
@@ -77,24 +92,51 @@ test('Headless (no connection): nothing is mounted, nothing touches tools / prom
   assert.equal(calls.runtimeContext, 0);
   assert.equal(calls.followup, 0);
   assert.equal(calls.sessionPrompt, 0);
+  assert.equal(calls.llmStream, 0);
+  assert.equal(calls.llmPrepareCall, 0);
 });
 
-test('With connection: RPC + SSE routes and the four reminder hooks mount; 0 tools.register, 0 systemPrompt, 0 system-prompt/assemble', () => {
+test('With connection: RPC + SSE routes, 2 static doc tools, and single pre-step hook mount; 0 systemPrompt, 0 system-prompt/assemble, 0 LLM calls (including handoff)', async () => {
   const { ctx, calls } = spyCtx({ withConnection: true });
   const plugin = new DshSlate(ctx, { refreshSeconds: 30, dockDetails: true });
   assert.deepEqual(calls.fetchRegister.sort(), ['/api/dsh-slate/events', '/api/dsh-slate/rpc']);
-  assert.equal(calls.toolsRegister, 0);
+  assert.equal(calls.toolsRegister, 2);
+  assert.deepEqual(calls.registeredToolNames, ['slate_propose', 'slate_record']);
   assert.equal(calls.systemPromptSection, 0);
   assert.equal(calls.systemPromptAny, 0);
   assert.equal(calls.runtimeContext, 0);
   assert.equal(calls.followup, 0);
   assert.equal(calls.sessionPrompt, 0);
+  assert.equal(calls.llmStream, 0);
+  assert.equal(calls.llmPrepareCall, 0);
   assert.equal(calls.on.includes('system-prompt/assemble'), false);
   // Settings hot reload, the optional Strata fold event (SPEC §3.2) and the reminder hooks
   // (§2.4.1): pre-step is prepended (outermost, sees Strata's decision first). Delivery
   // waits on every agent's idle (global, user 2026-12-03) and drops waits of a gone agent.
   assert.deepEqual(calls.on, ['loader/volatile-update', 'strata/fold-landed', 'agent/pre-step:prepend', 'tools/post-execute', 'agent/turn-stopping', 'agent/created', 'agent/status:global', 'agent/disposed:global', 'session/disposed:global']);
   assert.equal(calls.on.some((n) => n.startsWith('approval/request')), false, 'X18: no Host approval responder');
+
+  // Execute a real managed-project first-turn handoff through pre-step: still 0 llm.stream / llm.prepareCall / prompt calls.
+  const pid = 'p1111222233334444';
+  await plugin.engine.managedStore.mutateDoc(pid, (doc) => {
+    doc.decision.push({ id: 'd1', text: 'Keep handoff zero-LLM', source: 'user-quote', status: 'active', createdAt: 1, updatedAt: 1 });
+  });
+  const rec = plugin.engine.index.ensure('sess-zt-handoff');
+  rec.projectId = pid;
+  rec.turn = 1;
+  rec.firstUserText = 'Start work';
+  const preStep = calls.handlers.get('agent/pre-step')?.[0];
+  assert.equal(typeof preStep, 'function');
+  const stepResult = await preStep(
+    { agent: { id: 'sess-zt-handoff', session: { id: 'sess-zt-handoff', messages: [{ role: 'user', content: 'Start work' }] } } },
+    async () => ({ kind: 'enter', messages: [{ role: 'user', content: 'Start work' }] }),
+  );
+  assert.equal(stepResult.messages.length, 2);
+  assert.equal(stepResult.messages[1].source.purpose, 'handoff');
+  assert.equal(calls.llmStream, 0);
+  assert.equal(calls.llmPrepareCall, 0);
+  assert.equal(calls.sessionPrompt, 0);
+
   plugin.engine?.dispose();
   assert.equal(plugin.settings.refreshSeconds, 30);
   assert.equal(plugin.settings.dockDetails, true);
@@ -128,7 +170,7 @@ test('cordis.patch.yml config defaults equal DEFAULT_SETTINGS', async () => {
   }
 });
 
-test('static: no tool names; X2 (new) / X18 / X20 hold in Host and Client code', async () => {
+test('static: X1 / X2 (write-tools whitelist) / X18 / X20 / X22-X24 hold in Host and Client code', async () => {
   const { checkRemindGates } = await import('../scripts/remind-gates.mjs');
   const files = ['index.js'];
   for (const dir of ['src', 'lib']) {

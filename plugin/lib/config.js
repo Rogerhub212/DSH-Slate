@@ -6,6 +6,7 @@
 
 import z from '@deepseek-ai/schemastery';
 import {
+  AUTONOMY_LEVELS,
   DEFAULT_SETTINGS, LEARN_FREQUENCIES, LEARN_MODEL_MODES, LEARN_MONTHLY_CAP_RANGE, LEARN_RUN_INPUT_CAP_RANGE, LEARN_RUN_OUTPUT_CAP_RANGE,
   OTHER_SESSION_ACTIONS, RECENT_DONE_HOURS_CHOICES, REFRESH_SECONDS_CHOICES,
   REMIND_KINDS, REMIND_LEVELS, REMIND_LOOP_THRESHOLD_CHOICES, REMIND_MAX_REPEATS_CHOICES,
@@ -23,6 +24,8 @@ export const Config = z.object({
   dockEnabled: z.boolean().default(DEFAULT_SETTINGS.dockEnabled).description('Show in the status bar'),
   dockDetails: z.boolean().default(DEFAULT_SETTINGS.dockDetails).description('Status bar: always show the full sentence (display only)'),
   offerSaveToMemory: z.boolean().default(DEFAULT_SETTINGS.offerSaveToMemory).description('Offer to save finished sessions to memory'),
+  autonomyLevel: choice(AUTONOMY_LEVELS, DEFAULT_SETTINGS.autonomyLevel).description('Project doc autonomy: auto | default | confirm'),
+  handoffEnabled: z.boolean().default(DEFAULT_SETTINGS.handoffEnabled).description('Quietly hand off project context on the first turn of a new session'),
   remindEnabled: z.boolean().default(DEFAULT_SETTINGS.remindEnabled).description('Remind the model when something is off'),
   remindLevel: choice(REMIND_LEVELS, DEFAULT_SETTINGS.remindLevel).description('Reminder level: off | restrained | standard | active'),
   otherSessionAction: choice(OTHER_SESSION_ACTIONS, DEFAULT_SETTINGS.otherSessionAction).description('When another session has a problem: board | send | spawn'),
@@ -52,6 +55,8 @@ export const Config = z.object({
     dockEnabled: '在底部栏显示。立即生效。',
     dockDetails: '底部栏显示详情：打开后底部栏一直显示完整详情；关闭时只显示简短状态，新提示会先停留 8 秒，再收进悬停时的浮窗。只影响显示。立即生效。',
     offerSaveToMemory: '允许把完成的会话存入记忆。',
+    autonomyLevel: '项目文档自主度：全自动（auto）/ 默认（default，改 SPEC 须有用户原话）/ 每次都确认（confirm）。',
+    handoffEnabled: '新对话首轮静默交接：开场自动带上当前阶段、已定约束和未决问题。',
     remindEnabled: '提醒模型：发现问题时往出问题的会话末尾追加一条短提醒，并写明不是你发的。',
     remindLevel: '提醒强度：关闭 / 克制 / 标准 / 积极。',
     otherSessionAction: '其他会话出问题时：只标在项目板 / 发给那个会话 / 开新会话接手。',
@@ -81,6 +86,8 @@ export const Config = z.object({
     dockEnabled: 'Show in the status bar. Applies immediately.',
     dockDetails: 'Show details in the status bar: on, the status bar always shows the full details; off, it shows a short status, and a new notice stays for 8 seconds before moving into the hover card. Display only. Applies immediately.',
     offerSaveToMemory: 'Offer to save finished sessions to memory.',
+    autonomyLevel: 'Project doc autonomy: auto | default (user quote required for SPEC) | confirm every change.',
+    handoffEnabled: 'Quiet first-turn handoff: carry stage, agreed rules, and open items into new sessions.',
     remindEnabled: 'Remind the model: when something is off, append one short reminder to that session, marked as not from you.',
     remindLevel: 'Reminder level: Off / Light / Standard / Active.',
     otherSessionAction: 'When another session has a problem: board only / send to that session / start a new session.',

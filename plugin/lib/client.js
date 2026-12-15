@@ -5822,6 +5822,7 @@ function SlateSidebar(props) {
       const REFRESH_SECONDS_CHOICES = Object.freeze([10, 30, 60, 300, 0]);
       const RECENT_DONE_HOURS_CHOICES = Object.freeze([2, 24, 72]);
       const REMIND_LEVELS = Object.freeze(['off', 'restrained', 'standard', 'active']);
+      const AUTONOMY_LEVELS = Object.freeze(['auto', 'default', 'confirm']);
       const OTHER_SESSION_ACTIONS = Object.freeze(['board', 'send', 'spawn']);
       const REMIND_LOOP_THRESHOLD_CHOICES = Object.freeze([2, 3, 4]);
       const REMIND_MAX_REPEATS_CHOICES = Object.freeze([1, 2, 3]);
@@ -5880,7 +5881,9 @@ function SlateSidebar(props) {
         dockEnabled: true,
         dockDetails: false,
         offerSaveToMemory: true,
-        remindEnabled: true,
+        autonomyLevel: 'default',
+        handoffEnabled: true,
+        remindEnabled: false,
         remindLevel: 'standard',
         otherSessionAction: 'send',
         awaySummary: true,
@@ -5930,6 +5933,8 @@ function SlateSidebar(props) {
           dockEnabled: pickBool('dockEnabled'),
           dockDetails: pickBool('dockDetails'),
           offerSaveToMemory: pickBool('offerSaveToMemory'),
+          autonomyLevel: pickChoice('autonomyLevel', AUTONOMY_LEVELS),
+          handoffEnabled: pickBool('handoffEnabled'),
           remindEnabled: pickBool('remindEnabled'),
           remindLevel: pickChoice('remindLevel', REMIND_LEVELS),
           otherSessionAction: pickChoice('otherSessionAction', OTHER_SESSION_ACTIONS),

@@ -49,7 +49,7 @@ export async function remindHost(opts = {}) {
       return () => hooks.delete(name);
     },
   };
-  let settings = { ...DEFAULT_SETTINGS, ...(opts.settings || {}) };
+  let settings = { ...DEFAULT_SETTINGS, remindEnabled: true, ...(opts.settings || {}) };
   // Inbox hand-overs for a finishing turn wait for the session's `agent/status` idle
   // (deliver.js); the fake host sends it after turn/end. `runTimers` runs the short timers
   // (setTimeout 0); the idle-wait fallback (`IDLE_WAIT_MS`) only fires through `fireTimeouts`.

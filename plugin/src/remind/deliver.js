@@ -45,10 +45,126 @@ export const IDLE_WAIT_MS = 60000;
  * @param {object} ctx
  * @param {{ setTimer?: typeof setTimeout, clearTimer?: typeof clearTimeout }} [opts]
  */
+export const TURN_NOTICE_MAX_CHARS = 800;
+
+function noticeTextChars(notice) {
+  const c = notice?.content;
+  const text = typeof c === 'string'
+    ? c
+    : (Array.isArray(c) ? c.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n') : '');
+  return Array.from(text).length;
+}
+
+function clampNoticeChars(notice, maxChars) {
+  if (!notice || typeof notice !== 'object') return notice;
+  if (!Array.isArray(notice.content) || !notice.content[0] || typeof notice.content[0].text !== 'string') return notice;
+  const chars = Array.from(notice.content[0].text);
+  if (chars.length <= maxChars) return notice;
+  const clamped = maxChars <= 1
+    ? chars.slice(0, Math.max(0, maxChars)).join('')
+    : `${chars.slice(0, maxChars - 1).join('').trimEnd()}…`;
+  return {
+    ...notice,
+    content: [{ ...notice.content[0], text: clamped }, ...notice.content.slice(1)],
+  };
+}
+
+function userTurnCountOf(messages = []) {
+  if (!Array.isArray(messages)) return 1;
+  let count = 0;
+  for (const m of messages) {
+    if (m && m.role === 'user' && !(m.source && typeof m.source === 'object' && m.source.form === 'notice')) {
+      count += 1;
+    }
+  }
+  return Math.max(1, count);
+}
+
 export function createDeliverer(ctx, { setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   const stats = { inject: 0, followup: 0, failed: 0, idleTimeouts: 0 };
   /** sessionId → calls waiting for its idle. */
   const waiting = new Map();
+  /** sessionId → { turnIndex, turnChars, sentIds } shared across handoff & manual reinject. */
+  const turnNotices = new Map();
+  function getTurnState(sessionId) {
+    let st = turnNotices.get(sessionId);
+    if (!st) {
+      st = { turnIndex: 0, turnChars: 0, sentIds: new Set() };
+      turnNotices.set(sessionId, st);
+      while (turnNotices.size > 500) turnNotices.delete(turnNotices.keys().next().value);
+    }
+    return st;
+  }
+  function reserveTurnNotice(sessionId, notice, { key = '', allowRepeat = false, maxChars = TURN_NOTICE_MAX_CHARS } = {}) {
+    if (!sessionId || !notice) return { ok: false, reason: 'invalid' };
+    const st = getTurnState(sessionId);
+    if (key && !allowRepeat && st.sentIds.has(key)) {
+      return { ok: false, reason: 'already-sent' };
+    }
+    const remaining = Math.max(0, maxChars - st.turnChars);
+    if (remaining < 24) {
+      return { ok: false, reason: 'turn-budget-exceeded' };
+    }
+    const bounded = clampNoticeChars(notice, remaining);
+    const used = noticeTextChars(bounded);
+    if (used === 0) return { ok: false, reason: 'empty-notice' };
+    const hadKey = Boolean(key && st.sentIds.has(key));
+    st.turnChars += used;
+    if (key) st.sentIds.add(key);
+    let finalized = false;
+    return {
+      ok: true,
+      notice: bounded,
+      remaining: Math.max(0, maxChars - st.turnChars),
+      commit() {
+        finalized = true;
+      },
+      release() {
+        if (finalized) return;
+        finalized = true;
+        st.turnChars = Math.max(0, st.turnChars - used);
+        if (key && !hadKey) st.sentIds.delete(key);
+      },
+    };
+  }
+  function notePreStep(sessionId, activeMessages = []) {
+    if (!sessionId) return TURN_NOTICE_MAX_CHARS;
+    const st = getTurnState(sessionId);
+    const turnIndex = userTurnCountOf(activeMessages);
+    if (st.turnIndex !== turnIndex) {
+      st.turnIndex = turnIndex;
+      st.turnChars = 0;
+    }
+    let lastRealUserIdx = -1;
+    for (let i = activeMessages.length - 1; i >= 0; i -= 1) {
+      const m = activeMessages[i];
+      if (m && m.role === 'user' && !(m.source && typeof m.source === 'object' && m.source.form === 'notice')) {
+        lastRealUserIdx = i;
+        break;
+      }
+    }
+    let inTurnMsgChars = 0;
+    for (let i = 0; i < activeMessages.length; i += 1) {
+      const m = activeMessages[i];
+      if (m?.source?.kind === 'dsh-slate' && m?.source?.form === 'notice') {
+        const key = m.source.injectionId || m.source.handoffId || m.id || '';
+        if (key) st.sentIds.add(key);
+        if (i > lastRealUserIdx) {
+          inTurnMsgChars += noticeTextChars(m);
+        }
+      }
+    }
+    if (inTurnMsgChars > st.turnChars) {
+      st.turnChars = inTurnMsgChars;
+    }
+    return Math.max(0, TURN_NOTICE_MAX_CHARS - st.turnChars);
+  }
+  function markNoticeSent(sessionId, key, notice = null) {
+    if (!sessionId) return;
+    const st = getTurnState(sessionId);
+    if (key) st.sentIds.add(key);
+    if (notice) st.turnChars += noticeTextChars(notice);
+  }
   const agents = () => {
     try {
       return ctx.get?.('agents') || null;
@@ -200,6 +316,9 @@ export function createDeliverer(ctx, { setTimer = setTimeout, clearTimer = clear
     onStatus,
     onGone,
     dispose,
+    reserveTurnNotice,
+    notePreStep,
+    markNoticeSent,
     /** Calls waiting for an idle (tests). */
     waitingCount: () => [...waiting.values()].reduce((n, list) => n + list.length, 0),
     /** Queue for the session's next step; never wakes an idle session (P22). */
@@ -225,9 +344,10 @@ export function createDeliverer(ctx, { setTimer = setTimeout, clearTimer = clear
  * @param {object} ctx
  * @param {ReturnType<import('./engine.js').createReminderEngine>} engine
  * @param {ReturnType<typeof createDeliverer>} [deliverer]
+ * @param {{ handoffPlanner?: (sid: string, session: object | null, messages: object[]) => object | null }} [opts]
  * @returns {() => void} dispose
  */
-export function mountReminderHooks(ctx, engine, deliverer) {
+export function mountReminderHooks(ctx, engine, deliverer, opts = {}) {
   const offs = [];
   const on = (name, fn, prepend) => {
     try {
@@ -253,7 +373,43 @@ export function mountReminderHooks(ctx, engine, deliverer) {
           // the next step simply goes without it
         }
       }
-      return plan.messages ? { ...decision, messages: plan.messages } : decision;
+      let outMessages = plan.messages;
+      const activeList = outMessages || decision.messages;
+      let lastStepBoundary = -1;
+      for (let i = activeList.length - 1; i >= 0; i -= 1) {
+        const m = activeList[i];
+        const isNotice = m?.source && typeof m.source === 'object' && m.source.form === 'notice';
+        if (m && !isNotice && (m.role === 'assistant' || m.role === 'user')) {
+          lastStepBoundary = i;
+          break;
+        }
+      }
+      const currentStepNotices = activeList.slice(lastStepBoundary + 1);
+      const hasOtherNotice = currentStepNotices.some((m) => {
+        const src = m?.source;
+        return src && typeof src === 'object' && src.form === 'notice' && src.kind !== 'dsh-slate';
+      });
+      const hasSlateNotice = currentStepNotices.some((m) => m?.source?.kind === 'dsh-slate' && m?.source?.form === 'notice');
+      const remainingChars = deliverer?.notePreStep ? deliverer.notePreStep(sid, activeList) : TURN_NOTICE_MAX_CHARS;
+      if (typeof opts?.handoffPlanner === 'function') {
+        if (typeof opts?.ensureReady === 'function' && (typeof opts?.isReady !== 'function' || !opts.isReady())) {
+          try {
+            await opts.ensureReady();
+          } catch {
+            // Best-effort preload wait; planner decides readiness next.
+          }
+        }
+        const handoffNotice = opts.handoffPlanner(sid, agent?.session || null, activeList, {
+          maxChars: remainingChars,
+          hasOtherNotice,
+          hasSlateNotice,
+        });
+        if (handoffNotice) {
+          deliverer?.markNoticeSent?.(sid, handoffNotice.source?.handoffId || handoffNotice.id || '', handoffNotice);
+          outMessages = [...activeList, handoffNotice];
+        }
+      }
+      return outMessages ? { ...decision, messages: outMessages } : decision;
     } catch {
       return decision;
     }

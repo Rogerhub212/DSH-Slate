@@ -29,7 +29,7 @@ test('presets follow §2.11.3', () => {
   assert.deepEqual([R.remindPreset('standard').loopThreshold, R.remindPreset('standard').maxRepeats], [3, 2]);
   assert.deepEqual([R.remindPreset('active').loopThreshold, R.remindPreset('active').maxRepeats], [2, 3]);
   assert.equal(R.REMIND_DEFAULTS.remindLevel, 'standard', 'Standard is the default');
-  assert.equal(R.REMIND_DEFAULTS.remindEnabled, true);
+  assert.equal(R.REMIND_DEFAULTS.remindEnabled, false, '0.2.x 8-kind reminders are off by default in 0.3.0');
   assert.equal(R.REMIND_DEFAULTS.otherSessionAction, 'send');
   assert.equal(R.REMIND_DEFAULTS.awaySummary, true);
 });

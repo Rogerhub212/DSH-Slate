@@ -8,7 +8,7 @@
 
 import { createHash } from 'node:crypto';
 import { parseTestCounts } from './evidence.js';
-import { countsAsCheck, createShellPairer, runnerSigOf, shellCommandOf, resultCallIdOf } from './observer.js';
+import { classifyCheckKind, countsAsCheck, createShellPairer, runnerSigOf, shellCommandOf, resultCallIdOf } from './observer.js';
 import { redactLine } from './redact.js';
 import { sanitizeUserMessageText, USER_MESSAGE_CACHE_LIMIT, USER_MESSAGE_MAX_CHARS } from './docs/user-messages.js';
 
@@ -394,6 +394,7 @@ export function applyEvent(rec, event, env = {}) {
 function addEvidence(rec, exec, at, env) {
   const id = evidenceId(rec.id, exec.callId);
   const status = exec.status === 'passed' ? 'passed' : 'failed';
+  const checkKind = exec.checkKind || classifyCheckKind(exec.command);
   const item = {
     id,
     sessionId: rec.id,
@@ -408,6 +409,7 @@ function addEvidence(rec, exec, at, env) {
     source: env.source === 'log' ? 'log' : 'live',
     interesting: exec.interesting,
     tier: exec.tier,
+    ...(checkKind ? { checkKind } : {}),
   };
   if (!item.counts) delete item.counts;
   if (!item.tier) delete item.tier;

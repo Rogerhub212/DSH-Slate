@@ -41,7 +41,11 @@ const record = (id, ok, detail, evidence = {}) => {
 const textOf = (m) => (typeof m?.content === 'string' ? m.content : Array.isArray(m?.content) ? m.content.map((p) => p?.text || '').join('\n') : '');
 const HOST_TIME = /\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})(?:\[[^\]\\"]+\])?/g;
 const HOST_PORT = /(https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])):\d+/g;
-const mask = (body) => JSON.stringify(body).replace(HOST_TIME, '<host-time>').replace(HOST_PORT, '$1:<port>');
+const SLATE_STATIC_TOOLS = new Set(['slate_propose', 'slate_record']);
+const stripSlateTools = (body) => (body && typeof body === 'object'
+  ? { ...body, tools: Array.isArray(body.tools) ? body.tools.filter((t) => !SLATE_STATIC_TOOLS.has(t?.function?.name || t?.name)) : body.tools }
+  : body);
+const mask = (body) => JSON.stringify(stripSlateTools(body)).replace(HOST_TIME, '<host-time>').replace(HOST_PORT, '$1:<port>');
 
 const run = await createRun('slate-m8-remind');
 const procs = [];
@@ -134,10 +138,18 @@ try {
   if (want('ac01')) {
     const a = firstReq.bare.first;
     const b = firstReq.slate.first;
-    const same = a && b && mask(a.body) === mask(b.body);
+    const onlyWithout = (a?.tools || []).filter((t) => !(b?.tools || []).includes(t));
+    const onlyWith = (b?.tools || []).filter((t) => !(a?.tools || []).includes(t));
+    const toolsExact = onlyWithout.length === 0
+      && onlyWith.length === 2
+      && onlyWith[0] === 'slate_propose'
+      && onlyWith[1] === 'slate_record'
+      && Boolean(a?.nonSlateToolsSha)
+      && a.nonSlateToolsSha === b?.nonSlateToolsSha;
+    const same = a && b && toolsExact && mask(a.body) === mask(b.body);
     const slateText = firstReq.slate.all.some((r) => (r.body?.messages || []).some((m) => DECL.test(textOf(m))));
     const ok = same && !slateText && firstReq.slate.log.length === 0;
-    record('AC-01 no trigger', ok, `first agent request ${same ? 'byte-identical' : 'differs'} with / without Slate (host time + port masked); ${firstReq.slate.all.length} requests with Slate, Slate text in them: ${slateText}; reminder log entries: ${firstReq.slate.log.length}`, { systemSha: [a?.systemSha, b?.systemSha], toolsSha: [a?.toolsSha, b?.toolsSha], requests: [firstReq.bare.all.length, firstReq.slate.all.length] });
+    record('AC-01 no trigger', ok, `first agent request ${same ? 'identical outside exact 2 static Slate tools' : 'differs'} with / without Slate (host time + port masked, toolDiff=${JSON.stringify({ onlyWithout, onlyWith })}); ${firstReq.slate.all.length} requests with Slate, Slate text in them: ${slateText}; reminder log entries: ${firstReq.slate.log.length}`, { systemSha: [a?.systemSha, b?.systemSha], toolsSha: [a?.toolsSha, b?.toolsSha], nonSlateToolsSha: [a?.nonSlateToolsSha, b?.nonSlateToolsSha], toolDiff: { onlyWithout, onlyWith }, requests: [firstReq.bare.all.length, firstReq.slate.all.length] });
   }
   await save();
 

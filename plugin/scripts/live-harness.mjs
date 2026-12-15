@@ -102,6 +102,7 @@ export async function startModelProxy() {
         rec.systemBytes = Buffer.byteLength(system);
         rec.tools = Array.isArray(json.tools) ? json.tools.map((t) => t?.function?.name || t?.name).filter(Boolean).sort() : [];
         rec.toolsSha = sha256(JSON.stringify(json.tools || []));
+        rec.nonSlateToolsSha = sha256(JSON.stringify((Array.isArray(json.tools) ? json.tools : []).filter((t) => !['slate_propose', 'slate_record'].includes(t?.function?.name || t?.name))));
         const users = messages.filter((m) => m.role === 'user');
         rec.userCount = users.length;
         rec.lastUser = textOf(users.at(-1)).slice(0, 4000);
