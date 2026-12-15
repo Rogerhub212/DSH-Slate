@@ -47,8 +47,8 @@ test('levels: Light = failing, gap, stale, loop, conflict, regress; Standard add
   assert.equal(DEFAULT_SETTINGS.remindLevel, 'standard');
   assert.equal(resolveSettings({}).remindLevel, 'standard', 'nothing saved → Standard');
   assert.equal(resolveSettings({ remindLevel: 'restrained' }).remindLevel, 'restrained', 'a saved level is kept');
-  assert.equal(effectiveRemind(resolveSettings({}), { env: {}, strataLines: false }).types.relay, false, 'relay still needs strataBudget v2');
-  assert.equal(effectiveRemind(resolveSettings({}), { env: {}, strataLines: true }).types.relay, true);
+  assert.equal(effectiveRemind({ ...resolveSettings({}), remindEnabled: true }, { env: {}, strataLines: false }).types.relay, false, 'relay still needs strataBudget v2');
+  assert.equal(effectiveRemind({ ...resolveSettings({}), remindEnabled: true }, { env: {}, strataLines: true }).types.relay, true);
 });
 
 // ---------------------------------------------------------------- C: the gate
@@ -341,7 +341,7 @@ test('wake settings: first 5–720 (30), step 0–720 (30), longest 1–24 h (6)
     { op: 'set', path: ['remindWakeMaxHours'], value: 2 },
     { op: 'unset', path: ['remindWakeMax'] },
   ]);
-  const d = remindDefaultDraft();
+  const d = { ...remindDefaultDraft(), remindEnabled: true };
   assert.equal(remindShowsWake({ ...d, remindLevel: 'active' }), true);
   for (const level of ['off', 'restrained', 'standard']) assert.equal(remindShowsWake({ ...d, remindLevel: level }), false, level);
   assert.equal(remindShowsWake({ ...d, remindLevel: 'active', remindEnabled: false }), false);

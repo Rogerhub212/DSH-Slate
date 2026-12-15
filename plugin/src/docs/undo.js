@@ -139,6 +139,15 @@ export function createEditEntry(params = {}) {
     sessionId: typeof params.sessionId === 'string' && params.sessionId.trim() ? params.sessionId.trim() : null,
     source: typeof params.source === 'string' && params.source.trim() ? params.source.trim() : 'user',
     note: typeof params.note === 'string' ? params.note : '',
+    summary: typeof params.summary === 'string' ? params.summary : '',
+    sourceKind: typeof params.sourceKind === 'string' ? params.sourceKind : '',
+    sourceRef: typeof params.sourceRef === 'string' ? params.sourceRef : '',
+    quote: typeof params.quote === 'string' ? params.quote : '',
+    userMessageId: typeof params.userMessageId === 'string' && params.userMessageId.trim() ? params.userMessageId.trim() : null,
+    delLines: Array.isArray(params.delLines) ? params.delLines.map(String) : [],
+    addLines: Array.isArray(params.addLines) ? params.addLines.map(String) : [],
+    status: typeof params.status === 'string' && params.status.trim() ? params.status.trim() : 'applied',
+    expectedPassCount: Number.isInteger(params.expectedPassCount) && params.expectedPassCount >= 0 ? params.expectedPassCount : null,
     at: typeof params.at === 'number' && Number.isFinite(params.at) ? params.at : Date.now(),
     undoneAt: null,
   };
@@ -154,8 +163,11 @@ export function applyUndoEdit(currentDoc, edit) {
   if (!edit || typeof edit !== 'object') {
     return { ok: false, reason: 'invalid-edit' };
   }
-  if (edit.undoneAt) {
+  if (edit.undoneAt || edit.status === 'undone') {
     return { ok: false, reason: 'already-undone' };
+  }
+  if (edit.status === 'pending' || edit.status === 'rejected') {
+    return { ok: false, reason: 'not-applied' };
   }
   if (edit.targetFile !== 'doc.json') {
     return { ok: false, reason: 'unsupported-target' };
@@ -171,10 +183,38 @@ export function applyUndoEdit(currentDoc, edit) {
       ok: false,
       reason: 'conflict',
       targetPath: edit.targetPath,
+      baseHash: edit.baseHash,
       expectedHash: edit.afterHash,
       currentHash,
     };
   }
   const nextDoc = writeDocSegment(currentDoc, edit.targetPath, edit.before);
+  return { ok: true, doc: nextDoc };
+}
+
+/** Apply a pending edit against `currentDoc` only if `baseHash` still matches. */
+export function applyApproveEdit(currentDoc, edit) {
+  if (!edit || typeof edit !== 'object' || edit.status !== 'pending') {
+    return { ok: false, reason: 'not-pending' };
+  }
+  if (edit.targetFile !== 'doc.json') {
+    return { ok: false, reason: 'unsupported-target' };
+  }
+  const parsed = parseTargetPath(edit.targetPath);
+  if (parsed.kind === 'invalid') {
+    return { ok: false, reason: 'invalid-target-path' };
+  }
+  const currentSegment = readDocSegment(currentDoc, edit.targetPath);
+  const currentHash = hashDocSegment(currentSegment);
+  if (currentHash !== edit.baseHash) {
+    return {
+      ok: false,
+      reason: 'conflict',
+      targetPath: edit.targetPath,
+      baseHash: edit.baseHash,
+      currentHash,
+    };
+  }
+  const nextDoc = writeDocSegment(currentDoc, edit.targetPath, edit.after);
   return { ok: true, doc: nextDoc };
 }

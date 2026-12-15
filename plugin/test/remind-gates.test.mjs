@@ -4,17 +4,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { join, sep } from 'node:path';
-import { checkRemindGates, DELIVER_FILE } from '../scripts/remind-gates.mjs';
+import { checkRemindGates, DELIVER_FILE, WRITE_TOOLS_FILE } from '../scripts/remind-gates.mjs';
 
 const ROOT = join(import.meta.dirname, '..');
 const probe = (text, rel = join('src', 'probe.js')) => checkRemindGates([[rel, text]]);
 
-test('X2: steer( and send(…next-turn) are caught anywhere, even in deliver.js', () => {
+test('X2: steer( and send(…next-turn) are caught anywhere; tools.register only allowed in write-tools.js', () => {
   assert.match(probe('agent.steer(n)').join(), /X2 .*steer\(/);
   assert.match(probe("agent.send(n, 'next-turn', false)").join(), /next-turn/);
   assert.match(probe('agent.steer(n)', DELIVER_FILE).join(), /steer\(/);
   assert.match(probe('ctx.tools.register({})').join(), /tools\.register/);
+  assert.deepEqual(probe('ctx.tools.register({})', WRITE_TOOLS_FILE), [], 'allowed in write-tools.js');
   assert.match(probe("ctx.systemPrompt.section('x')").join(), /systemPrompt/);
+  assert.match(probe("ctx.systemPrompt.section('x')", WRITE_TOOLS_FILE).join(), /systemPrompt/);
   assert.match(probe("ctx.on('system-prompt/assemble', f)").join(), /assemble/);
 });
 
@@ -49,7 +51,7 @@ test('X20: Strata internals are caught', () => {
 });
 
 test('the real reminder sources pass the gates', async () => {
-  const files = ['index.js', 'src/remind/deliver.js', 'src/remind/engine.js', 'src/remind/text.js', 'src/remind/causes.js', 'src/remind/store.js', 'src/files.js', 'src/interop.js', 'src/tracker.js', 'src/dispatch.js'];
+  const files = ['index.js', 'src/remind/deliver.js', 'src/remind/engine.js', 'src/remind/text.js', 'src/remind/causes.js', 'src/remind/store.js', 'src/files.js', 'src/interop.js', 'src/tracker.js', 'src/dispatch.js', 'src/docs/write-tools.js', 'src/handoff/brief.js'];
   const sources = await Promise.all(files.map(async (rel) => [rel.split('/').join(sep), await readFile(join(ROOT, rel), 'utf8')]));
   assert.deepEqual(checkRemindGates(sources), []);
 });

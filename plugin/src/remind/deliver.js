@@ -225,9 +225,10 @@ export function createDeliverer(ctx, { setTimer = setTimeout, clearTimer = clear
  * @param {object} ctx
  * @param {ReturnType<import('./engine.js').createReminderEngine>} engine
  * @param {ReturnType<typeof createDeliverer>} [deliverer]
+ * @param {{ handoffPlanner?: (sid: string, session: object | null, messages: object[]) => object | null }} [opts]
  * @returns {() => void} dispose
  */
-export function mountReminderHooks(ctx, engine, deliverer) {
+export function mountReminderHooks(ctx, engine, deliverer, opts = {}) {
   const offs = [];
   const on = (name, fn, prepend) => {
     try {
@@ -253,7 +254,20 @@ export function mountReminderHooks(ctx, engine, deliverer) {
           // the next step simply goes without it
         }
       }
-      return plan.messages ? { ...decision, messages: plan.messages } : decision;
+      let outMessages = plan.messages;
+      const activeList = outMessages || decision.messages;
+      const hasOtherNotice = activeList.some((m) => {
+        const src = m?.source;
+        return src && typeof src === 'object' && src.form === 'notice' && src.kind !== 'dsh-slate';
+      });
+      const hasSlateNotice = activeList.some((m) => m?.source?.kind === 'dsh-slate' && m?.source?.form === 'notice');
+      if (!hasOtherNotice && !hasSlateNotice && typeof opts?.handoffPlanner === 'function') {
+        const handoffNotice = opts.handoffPlanner(sid, agent?.session || null, activeList);
+        if (handoffNotice) {
+          outMessages = [...activeList, handoffNotice];
+        }
+      }
+      return outMessages ? { ...decision, messages: outMessages } : decision;
     } catch {
       return decision;
     }

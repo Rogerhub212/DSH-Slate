@@ -2,8 +2,9 @@
 // Shared by scripts/verify.mjs and test/remind-gates.test.mjs (which also feeds it probe
 // text to prove each gate fires, AC-21 reverse check).
 //
-// X2  - anywhere: tool registration, system-prompt sections, the prompt-assembly hook;
+// X2  - anywhere: system-prompt sections, the prompt-assembly hook;
 //       anywhere: the waking inbox call `steer(` and `send(` with the next-turn target;
+//       outside src/docs/write-tools.js: `tools.register` (static M1 write tools only);
 //       outside src/remind/deliver.js: `followup(`, an inbox `.inject(` (cordis dependency
 //       injection `.inject([...])` and slot injection `.inject('name', …)` are not inbox calls),
 //       and the three step hooks. Anywhere (2026-11-30): `additionalContexts`.
@@ -13,13 +14,14 @@
 import { join } from 'node:path';
 
 export const DELIVER_FILE = join('src', 'remind', 'deliver.js');
+export const WRITE_TOOLS_FILE = join('src', 'docs', 'write-tools.js');
 export const LLM_FILE = join('src', 'learn', 'llm.js');
 export const LEARN_RUNNER_FILE = join('src', 'learn', 'runner.js');
 export const RULES_STORE_FILE = join('src', 'rules', 'store.js');
 export const LEARN_STORE_FILE = join('src', 'learn', 'store.js');
 
+const X2_TOOLS_REGISTER = [/tools\.register/, 'tools.register'];
 const X2_ANYWHERE = [
-  [/tools\.register/, 'tools.register'],
   [/systemPrompt/, 'systemPrompt'],
   [/system-prompt\/assemble/, 'system-prompt/assemble'],
   [/\bsteer\(/, 'steer('],
@@ -67,11 +69,13 @@ export function checkRemindGates(files) {
     if (!/\.m?js$/.test(rel)) continue;
     const norm = rel.replace(/\\/g, '/');
     const isDeliver = rel === DELIVER_FILE || norm === 'src/remind/deliver.js';
+    const isWriteTools = rel === WRITE_TOOLS_FILE || norm === 'src/docs/write-tools.js';
     const isLlm = rel === LLM_FILE || norm === 'src/learn/llm.js';
     const isLearnRunner = rel === LEARN_RUNNER_FILE || norm === 'src/learn/runner.js';
     const isRulesStore = rel === RULES_STORE_FILE || norm === 'src/rules/store.js';
     const isLearnStore = rel === LEARN_STORE_FILE || norm === 'src/learn/store.js';
 
+    if (!isWriteTools && X2_TOOLS_REGISTER[0].test(text)) out.push(`X2 ${rel}: ${X2_TOOLS_REGISTER[1]} outside ${WRITE_TOOLS_FILE}`);
     for (const [re, label] of X2_ANYWHERE) if (re.test(text)) out.push(`X2 ${rel}: ${label}`);
     if (!isDeliver) for (const [re, label] of X2_OUTSIDE_DELIVER) if (re.test(text)) out.push(`X2 ${rel}: ${label} outside ${DELIVER_FILE}`);
     for (const [re, label] of X18) if (re.test(text)) out.push(`X18 ${rel}: ${label}`);

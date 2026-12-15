@@ -7,6 +7,7 @@
 export const REFRESH_SECONDS_CHOICES = Object.freeze([10, 30, 60, 300, 0]);
 export const RECENT_DONE_HOURS_CHOICES = Object.freeze([2, 24, 72]);
 export const REMIND_LEVELS = Object.freeze(['off', 'restrained', 'standard', 'active']);
+export const AUTONOMY_LEVELS = Object.freeze(['auto', 'default', 'confirm']);
 export const OTHER_SESSION_ACTIONS = Object.freeze(['board', 'send', 'spawn']);
 export const REMIND_LOOP_THRESHOLD_CHOICES = Object.freeze([2, 3, 4]);
 export const REMIND_MAX_REPEATS_CHOICES = Object.freeze([1, 2, 3]);
@@ -65,7 +66,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   dockEnabled: true,
   dockDetails: false,
   offerSaveToMemory: true,
-  remindEnabled: true,
+  autonomyLevel: 'default',
+  handoffEnabled: true,
+  remindEnabled: false,
   remindLevel: 'standard',
   otherSessionAction: 'send',
   awaySummary: true,
@@ -115,6 +118,8 @@ export function resolveSettings(raw) {
     dockEnabled: pickBool('dockEnabled'),
     dockDetails: pickBool('dockDetails'),
     offerSaveToMemory: pickBool('offerSaveToMemory'),
+    autonomyLevel: pickChoice('autonomyLevel', AUTONOMY_LEVELS),
+    handoffEnabled: pickBool('handoffEnabled'),
     remindEnabled: pickBool('remindEnabled'),
     remindLevel: pickChoice('remindLevel', REMIND_LEVELS),
     otherSessionAction: pickChoice('otherSessionAction', OTHER_SESSION_ACTIONS),

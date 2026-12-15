@@ -206,8 +206,8 @@ test('AC-27 custom: single kinds switch off; equal to the preset reads as the le
     assert.equal(h.snapshot().settings.remind.custom, true);
     h.setSettings({ remindTypes: { gap: true, stale: true } });
     assert.equal(h.snapshot().settings.remind.custom, false, 'same as the preset → back to the level');
-    assert.equal(effectiveRemind({ ...DEFAULT_SETTINGS, remindLoopThreshold: 3, remindMaxRepeats: 2 }).custom, false);
-    assert.equal(effectiveRemind({ ...DEFAULT_SETTINGS, remindLoopThreshold: 4 }).custom, true);
+    assert.equal(effectiveRemind({ ...DEFAULT_SETTINGS, remindEnabled: true, remindLoopThreshold: 3, remindMaxRepeats: 2 }).custom, false);
+    assert.equal(effectiveRemind({ ...DEFAULT_SETTINGS, remindEnabled: true, remindLoopThreshold: 4 }).custom, true);
     assert.equal(effectiveRemind({ ...DEFAULT_SETTINGS, remindEnabled: false, remindLevel: 'active' }).chosenLevel, 'active', 'switch off keeps the chosen level');
     assert.equal(effectiveRemind({ ...DEFAULT_SETTINGS }, { env: { DSH_SLATE_REMINDERS: 'standard' } }).level, 'standard');
     assert.equal(effectiveRemind({ ...DEFAULT_SETTINGS }, { env: { DSH_SLATE_REMINDERS: 'standard' } }).envOverride, 'standard');
@@ -473,7 +473,7 @@ test('P23: the persistent queue survives a restart and is re-injected when the s
     const hooks = new Map();
     const agent = { id: s.id, session: { id: s.id }, inbox: [], inject(n) { this.inbox.push(n); } };
     const ctx = { get: (n) => (n === 'agents' ? { get: (sid) => (sid === s.id ? agent : undefined) } : undefined), on: (name, fn) => { hooks.set(name, fn); return () => {}; } };
-    const engine2 = createSlateEngine(ctx, { getSettings: () => DEFAULT_SETTINGS, dshHome, env: {} });
+    const engine2 = createSlateEngine(ctx, { getSettings: () => ({ ...DEFAULT_SETTINGS, remindEnabled: true }), dshHome, env: {} });
     engine2.mountHooks(ctx);
     await engine2.reminders.load();
     hooks.get('agent/created')({ agent, source: 'restore' });
@@ -530,7 +530,7 @@ test('after a restart the board keeps the escalation (from the log) and the take
     const res = await h.engine.endpoints.spawnTakeover({ sessionId: s.id, causeId });
     await h.reminders.flush();
     const ctx = { get: () => undefined, on: () => () => {} };
-    const engine2 = createSlateEngine(ctx, { getSettings: () => DEFAULT_SETTINGS, dshHome, env: {} });
+    const engine2 = createSlateEngine(ctx, { getSettings: () => ({ ...DEFAULT_SETTINGS, remindEnabled: true }), dshHome, env: {} });
     engine2.mountHooks(ctx);
     await engine2.reminders.load();
     const rec = engine2.index.ensure(s.id);
@@ -650,7 +650,7 @@ async function restartedEngine(h, { agentAlive = true } = {}) {
       return () => {};
     },
   };
-  const engine = createSlateEngine(ctx, { getSettings: () => DEFAULT_SETTINGS, dshHome: join(h.dir, 'dsh-home'), env: {}, setTimer: (fn) => timers.push(fn), defer: (fn) => fn() });
+  const engine = createSlateEngine(ctx, { getSettings: () => ({ ...DEFAULT_SETTINGS, remindEnabled: true }), dshHome: join(h.dir, 'dsh-home'), env: {}, setTimer: (fn) => timers.push(fn), defer: (fn) => fn() });
   engine.mountHooks(ctx);
   const agentFor = (sid) => {
     const a = { id: sid, session: { id: sid }, status: 'idle', inbox: [], inject(n) { this.inbox.push(n); } };

@@ -7,7 +7,9 @@
         dockEnabled: true
         dockDetails: false
         offerSaveToMemory: true
-        remindEnabled: true
+        autonomyLevel: default
+        handoffEnabled: true
+        remindEnabled: false
         remindLevel: standard
         otherSessionAction: send
         awaySummary: true

@@ -22,6 +22,9 @@ import { quickRulesForReminder } from './rules/compiler.js';
 import { learnedRuleId, userRuleId, validateRule } from './rules/schema.js';
 import { sessionWorkingDirectory } from './vendor/project-scope.js';
 import { buildDecisionSetupPrompt, listAssistWorkspaces } from './dispatch.js';
+import { isProjectId } from './store.js';
+import { emitDecisionSuperseded, sanitizeExportText } from './slate-context.js';
+import { detectParallelFileConflicts } from './handoff/brief.js';
 
 export const RPC_PATH = '/api/dsh-slate/rpc';
 export const SSE_PATH = '/api/dsh-slate/events';
@@ -283,6 +286,7 @@ const isoOf = (ms) => (typeof ms === 'number' && ms > 0 ? new Date(ms).toISOStri
 export function createEngineEndpoints(engine) {
   const now = engine.now || Date.now;
   const lastRefresh = new Map();
+  const projectNameOf = (pid) => engine.projects.get(pid)?.name || '';
 
   function requireSession(sessionId) {
     if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 200) {
@@ -1202,6 +1206,226 @@ export function createEngineEndpoints(engine) {
         ...(workspacePath ? { workspacePath } : {}),
         ...(model ? { model } : {}),
       });
+    },
+
+    // ---- 0.3.0 M1 status-bar overlay & managed doc endpoints (PR-M1-B) ----
+
+    async getOverlayState(payload = {}) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const settings = engine.getSettings ? engine.getSettings() : DEFAULT_SETTINGS;
+      let projectId = typeof payload?.projectId === 'string' && payload.projectId.trim() ? payload.projectId.trim() : '';
+      if (projectId && !isProjectId(projectId)) {
+        throw rpcError('slate/invalid-project', 'Unknown project');
+      }
+      const projectIds = new Set([...engine.projects.keys()]);
+      for (const rec of engine.index.values()) {
+        if (!rec.hidden && rec.projectId && isProjectId(rec.projectId)) projectIds.add(rec.projectId);
+      }
+      if (!projectId) {
+        for (const pid of projectIds) {
+          if (engine.managedStore.isManaged(pid)) {
+            projectId = pid;
+            break;
+          }
+        }
+        if (!projectId) projectId = [...projectIds][0] || '';
+      }
+      const projectsList = [...projectIds].map((pid) => ({
+        projectId: pid,
+        name: sanitizeExportText(projectNameOf(pid) || pid, 60),
+        managed: engine.managedStore.isManaged(pid),
+        autonomy: engine.managedStore.getAutonomy(pid, settings.autonomyLevel || 'default'),
+      }));
+      if (!projectId) {
+        return {
+          projectId: null,
+          managed: false,
+          autonomy: settings.autonomyLevel || 'default',
+          doc: { version: 1, spec: [], context: [], decision: [], progress: [] },
+          edits: [],
+          handoffs: [],
+          rules: [],
+          injections: [],
+          conflicts: [],
+          projects: projectsList,
+        };
+      }
+      const state = await engine.managedStore.readProject(projectId);
+      const snap = engine.managedStore.getSnapshot(projectId);
+      const dismissals = new Map((state.meta?.conflictDismissals || []).map((d) => [d.file, d]));
+      const conflicts = detectParallelFileConflicts(projectId, engine.index, now())
+        .filter((c) => !dismissals.has(c.file));
+      return {
+        projectId,
+        managed: engine.managedStore.isManaged(projectId),
+        docsDetected: Boolean(snap?.docsDetected),
+        autonomy: state.meta?.autonomy || settings.autonomyLevel || 'default',
+        expectedPassCount: state.meta?.expectedPassCount ?? null,
+        doc: state.doc,
+        edits: state.edits,
+        handoffs: state.handoffs,
+        rules: state.rules,
+        injections: state.injections,
+        conflicts,
+        projects: projectsList,
+      };
+    },
+
+    async undoDocEdit(payload = {}) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
+      const editId = typeof payload.editId === 'string' ? payload.editId.trim() : '';
+      const res = await engine.managedStore.undoLastEdit(projectId, editId ? { editId } : {});
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return res;
+    },
+
+    async approvePendingEdit(payload = {}) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+      const editId = typeof payload.editId === 'string' ? payload.editId.trim() : '';
+      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
+      if (!editId) throw rpcError('slate/invalid-params', 'editId is required');
+      const res = await engine.managedStore.approvePendingEdit(projectId, editId);
+      if (res.ok && res.edit?.op === 'supersede:decision') {
+        emitDecisionSuperseded(engine.ctx, {
+          projectId,
+          decisionId: res.edit.id,
+          oldSummary: res.edit.delLines?.[0] || res.edit.summary || '',
+          replacementSummary: res.edit.addLines?.[0] || '',
+          at: now(),
+        }, now());
+      }
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return res;
+    },
+
+    async rejectPendingEdit(payload = {}) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+      const editId = typeof payload.editId === 'string' ? payload.editId.trim() : '';
+      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
+      if (!editId) throw rpcError('slate/invalid-params', 'editId is required');
+      const res = await engine.managedStore.rejectPendingEdit(projectId, editId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return res;
+    },
+
+    async syncBackfill(payload = {}) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
+      const handoffId = typeof payload.handoffId === 'string' ? payload.handoffId.trim() : '';
+      const res = await engine.managedStore.syncBackfillHandoff(projectId, handoffId || undefined);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return res;
+    },
+
+    async addManualRule(payload = {}) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
+      const text = sanitizeExportText(payload.text ?? '', 240);
+      if (!text) throw rpcError('slate/invalid-params', 'text is required');
+      const rules = await engine.managedStore.addRule(projectId, { text, source: 'manual', active: true });
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return { ok: true, rules };
+    },
+
+    async toggleRule(payload = {}) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+      const ruleId = typeof payload.ruleId === 'string' ? payload.ruleId.trim() : '';
+      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
+      if (!ruleId || typeof payload.active !== 'boolean') {
+        throw rpcError('slate/invalid-params', 'ruleId and boolean active are required');
+      }
+      const res = await engine.managedStore.toggleRule(projectId, ruleId, payload.active);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return res;
+    },
+
+    async muteInjection(payload = {}) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+      const injectionId = typeof payload.injectionId === 'string' ? payload.injectionId.trim() : '';
+      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
+      if (!injectionId) throw rpcError('slate/invalid-params', 'injectionId is required');
+      const res = await engine.managedStore.muteInjection(projectId, injectionId, payload.muted !== false);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return res;
+    },
+
+    async promoteInjectionToRule(payload = {}) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+      const injectionId = typeof payload.injectionId === 'string' ? payload.injectionId.trim() : '';
+      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
+      if (!injectionId) throw rpcError('slate/invalid-params', 'injectionId is required');
+      const text = typeof payload.text === 'string' ? sanitizeExportText(payload.text, 240) : '';
+      const res = await engine.managedStore.promoteInjectionToRule(projectId, injectionId, text);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return res;
+    },
+
+    async reinjectReminder(payload = {}) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+      const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '';
+      const injectionId = typeof payload.injectionId === 'string' ? payload.injectionId.trim() : '';
+      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
+      if (!sessionId || !injectionId) throw rpcError('slate/invalid-params', 'sessionId and injectionId are required');
+      const state = await engine.managedStore.readProject(projectId);
+      const inj = (state.injections || []).find((i) => i && i.id === injectionId);
+      if (!inj) throw rpcError('slate/invalid-params', 'Injection not found');
+      if (!engine.deliverer || typeof engine.deliverer.queue !== 'function') {
+        return { ok: false, reason: 'deliverer-unavailable' };
+      }
+      const text = sanitizeExportText(inj.body || inj.summary || '', 800);
+      if (!text) return { ok: false, reason: 'empty-notice' };
+      const queued = engine.deliverer.queue(sessionId, {
+        role: 'user',
+        id: `re_${injectionId}_${now()}`,
+        content: [{ type: 'text', text }],
+        source: { kind: 'dsh-slate', form: 'notice', purpose: 'reinject', injectionId },
+      });
+      return { ok: Boolean(queued) };
+    },
+
+    async resolveFileConflict(payload = {}) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+      const file = sanitizeExportText(payload.file ?? '', 160);
+      const action = payload.action === 'ignore' || payload.action === 'pause-suggestion' ? payload.action : 'ack';
+      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
+      if (!file) throw rpcError('slate/invalid-params', 'file is required');
+      const meta = await engine.managedStore.recordConflictDismissal(projectId, file, action);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return { ok: true, dismissals: meta.conflictDismissals };
+    },
+
+    async setAutonomy(payload = {}) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
+      const autonomy = payload.autonomy;
+      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
+      if (autonomy !== 'auto' && autonomy !== 'default' && autonomy !== 'confirm' && autonomy !== null) {
+        throw rpcError('slate/invalid-params', 'autonomy must be auto, default, confirm, or null');
+      }
+      const meta = await engine.managedStore.setAutonomy(projectId, autonomy);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return { ok: true, projectId, autonomy: meta.autonomy };
     },
   };
 }

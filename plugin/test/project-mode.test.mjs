@@ -118,7 +118,7 @@ test('AC-40: effectiveProjectMode enforces manual > rule > detected precedence',
 });
 
 test('AC-40: effectiveProjectRemind disables code kinds in general mode without mutating global config', () => {
-  const globalStandard = effectiveRemind(resolveSettings({ remindLevel: 'standard' }), { env: {}, strataLines: true });
+  const globalStandard = effectiveRemind(resolveSettings({ remindLevel: 'standard', remindEnabled: true }), { env: {}, strataLines: true });
   const inCode = effectiveProjectRemind(globalStandard, 'code');
   assert.equal(inCode, globalStandard, 'code mode preserves globalRemind directly');
   for (const k of CODE_REMIND_KINDS) assert.equal(inCode.types[k], true);
@@ -136,7 +136,7 @@ test('AC-40: effectiveProjectRemind disables code kinds in general mode without 
   }
 
   // Respects individually disabled general kinds (e.g. restrained turns off relay/recon)
-  const globalRestrained = effectiveRemind(resolveSettings({ remindLevel: 'restrained' }), { env: {}, strataLines: true });
+  const globalRestrained = effectiveRemind(resolveSettings({ remindLevel: 'restrained', remindEnabled: true }), { env: {}, strataLines: true });
   const restrainedGeneral = effectiveProjectRemind(globalRestrained, 'general');
   assert.equal(restrainedGeneral.types.conflict, true);
   assert.equal(restrainedGeneral.types.loop, true);
