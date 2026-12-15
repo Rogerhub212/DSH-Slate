@@ -461,19 +461,33 @@ test('M2 Round-1 P1: blocks package.json/duplicate/inside-symlink mapping, token
     assert.equal(symBlocked.reason, 'symlink-forbidden');
     assert.equal(await readFile(join(repo, 'docs', 'custom-spec.md'), 'utf8'), origSpec);
     await rm(join(repo, 'docs', 'RULES.md'), { force: true });
-    await mkdir(join(repo, 'docs', 'locked'), { recursive: true });
-    await chmod(join(repo, 'docs', 'locked'), 0o555);
-    try {
-      await assert.rejects(() => syncRepoMarkdownFiles({
-        repoRoot: repo,
-        paths: { spec: 'docs/custom-spec.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/locked/RULES.md' },
-        doc: { spec: [{ id: 'sp_rb2', text: 'Should rollback', source: 'user', status: 'active', createdAt: 3, updatedAt: 3 }] },
-        rules: [{ id: 'r_rb', text: 'Fail write', active: true }],
-        sections: ['spec', 'rules'],
-      }));
-      assert.equal(await readFile(join(repo, 'docs', 'custom-spec.md'), 'utf8'), origSpec, 'spec rolled back cleanly on mid-sync write error');
-    } finally {
-      await chmod(join(repo, 'docs', 'locked'), 0o755).catch(() => {});
+    await assert.rejects(() => syncRepoMarkdownFiles({
+      repoRoot: repo,
+      paths: { spec: 'docs/custom-spec.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/RULES.md' },
+      doc: { spec: [{ id: 'sp_rb2', text: 'Should rollback', source: 'user', status: 'active', createdAt: 3, updatedAt: 3 }] },
+      rules: [{ id: 'r_rb', text: 'Fail write', active: true }],
+      sections: ['spec', 'rules'],
+      _beforeWrite: (rel) => {
+        if (rel === 'docs/RULES.md') throw new Error('simulated mid-write disk failure');
+      },
+    }), /simulated mid-write disk failure/);
+    assert.equal(await readFile(join(repo, 'docs', 'custom-spec.md'), 'utf8'), origSpec, 'spec rolled back cleanly on mid-sync write error');
+
+    if (process.platform !== 'win32') {
+      await mkdir(join(repo, 'docs', 'locked'), { recursive: true });
+      await chmod(join(repo, 'docs', 'locked'), 0o555);
+      try {
+        await assert.rejects(() => syncRepoMarkdownFiles({
+          repoRoot: repo,
+          paths: { spec: 'docs/custom-spec.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/locked/RULES.md' },
+          doc: { spec: [{ id: 'sp_rb3', text: 'Should rollback', source: 'user', status: 'active', createdAt: 4, updatedAt: 4 }] },
+          rules: [{ id: 'r_rb2', text: 'Fail write', active: true }],
+          sections: ['spec', 'rules'],
+        }));
+        assert.equal(await readFile(join(repo, 'docs', 'custom-spec.md'), 'utf8'), origSpec, 'spec rolled back cleanly on POSIX chmod write error');
+      } finally {
+        await chmod(join(repo, 'docs', 'locked'), 0o755).catch(() => {});
+      }
     }
   });
 });

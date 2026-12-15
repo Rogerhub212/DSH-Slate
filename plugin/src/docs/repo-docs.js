@@ -970,6 +970,7 @@ export async function syncRepoMarkdownFiles({
   openQuestions = [],
   recordedHashes = null,
   nowMs = Date.now(),
+  _beforeWrite = null,
 }) {
   const cfg = await readSlateConfig(repoRoot);
   const realRoot = cfg.valid ? cfg.repoRoot : await realpath(repoRoot);
@@ -1050,6 +1051,9 @@ export async function syncRepoMarkdownFiles({
     for (const item of planned) {
       fileHashes[item.rel] = { exists: true, hash: item.afterHash, section: item.section, at: nowMs };
       if (!item.existed || item.beforeText !== item.nextText) {
+        if (typeof _beforeWrite === 'function') {
+          await _beforeWrite(item.rel);
+        }
         await writeAtomicText(realRoot, item.rel, item.nextText, { expectedBeforeHash: item.beforeHash });
         writtenSnaps.push(item);
         patches.push({
