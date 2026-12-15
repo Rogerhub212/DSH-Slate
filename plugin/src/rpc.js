@@ -482,113 +482,195 @@ export function createEngineEndpoints(engine) {
     return { sessionId: result.sessionId, replied: Boolean(cause) || others.length > 0, escalated };
 }
 
-  function sanitizeDocItemForOverlay(item) {
-    if (!item || typeof item !== 'object') return item;
-    return {
-      ...item,
-      text: sanitizeExportText(item.text ?? '', 500),
-      ...(item.quote ? { quote: sanitizeExportText(item.quote, 300) } : {}),
-      ...(item.sourceRef ? { sourceRef: sanitizeExportText(item.sourceRef, 120) } : {}),
-    };
+  function scrubPrivateNames(text, privateNames = []) {
+    let out = String(text ?? '');
+    if (!out || !Array.isArray(privateNames) || privateNames.length === 0) return out;
+    const names = [...new Set(privateNames.map((n) => (typeof n === 'string' ? n.trim() : '')).filter((n) => n.length >= 2))]
+      .sort((a, b) => b.length - a.length);
+    for (const name of names) {
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const pattern = /^[A-Za-z0-9_-]+$/.test(name)
+        ? new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'gi')
+        : new RegExp(escaped, 'gi');
+      out = out.replace(pattern, '[project]');
+    }
+    return out;
   }
 
-  function sanitizeDocForOverlay(doc) {
+  function cleanOverlayText(val, maxLen, privateNames = []) {
+    return scrubPrivateNames(sanitizeExportText(val ?? '', maxLen), privateNames);
+  }
+
+  function safeOverlayId(val, maxLen = 80, privateNames = []) {
+    const raw = cleanOverlayText(val ?? '', maxLen, privateNames);
+    return raw.replace(/\s+/g, '');
+  }
+
+  function sanitizeDocItemForOverlay(item, privateNames = []) {
+    if (!item || typeof item !== 'object') return item;
+    const out = {
+      ...(item.id !== undefined ? { id: safeOverlayId(item.id, 80, privateNames) } : {}),
+      text: cleanOverlayText(item.text ?? '', 500, privateNames),
+      ...(item.source !== undefined ? { source: cleanOverlayText(item.source, 40, privateNames) } : {}),
+      ...(item.status !== undefined ? { status: item.status === 'superseded' ? 'superseded' : 'active' } : {}),
+      ...(Number.isFinite(item.createdAt) ? { createdAt: item.createdAt } : {}),
+      ...(Number.isFinite(item.updatedAt) ? { updatedAt: item.updatedAt } : {}),
+      ...(Number.isFinite(item.supersededAt) ? { supersededAt: item.supersededAt } : {}),
+      ...(item.supersededBy ? { supersededBy: safeOverlayId(item.supersededBy, 80, privateNames) } : {}),
+      ...(item.quote ? { quote: cleanOverlayText(item.quote, 300, privateNames) } : {}),
+      ...(item.sourceRef ? { sourceRef: cleanOverlayText(item.sourceRef, 120, privateNames) } : {}),
+      ...(item.userMessageId ? { userMessageId: safeOverlayId(item.userMessageId, 80, privateNames) } : {}),
+      ...(item.sessionId ? { sessionId: safeOverlayId(item.sessionId, 80, privateNames) } : {}),
+    };
+    return out;
+  }
+
+  function sanitizeDocForOverlay(doc, privateNames = []) {
     if (!doc || typeof doc !== 'object') {
       return { version: 1, spec: [], context: [], decision: [], progress: [] };
     }
     const cm = doc.contextMeta && typeof doc.contextMeta === 'object' ? doc.contextMeta : null;
     return {
-      version: doc.version || 1,
-      spec: Array.isArray(doc.spec) ? doc.spec.map(sanitizeDocItemForOverlay) : [],
-      context: Array.isArray(doc.context) ? doc.context.map(sanitizeDocItemForOverlay) : [],
-      decision: Array.isArray(doc.decision) ? doc.decision.map(sanitizeDocItemForOverlay) : [],
-      progress: Array.isArray(doc.progress) ? doc.progress.map(sanitizeDocItemForOverlay) : [],
+      version: Number.isInteger(doc.version) ? doc.version : 1,
+      spec: Array.isArray(doc.spec) ? doc.spec.map((it) => sanitizeDocItemForOverlay(it, privateNames)) : [],
+      context: Array.isArray(doc.context) ? doc.context.map((it) => sanitizeDocItemForOverlay(it, privateNames)) : [],
+      decision: Array.isArray(doc.decision) ? doc.decision.map((it) => sanitizeDocItemForOverlay(it, privateNames)) : [],
+      progress: Array.isArray(doc.progress) ? doc.progress.map((it) => sanitizeDocItemForOverlay(it, privateNames)) : [],
       ...(cm ? {
         contextMeta: {
           ...(Number.isInteger(cm.expectedPassCount) ? { expectedPassCount: cm.expectedPassCount } : {}),
-          ...(Array.isArray(cm.terms) ? { terms: cm.terms.map((t) => sanitizeExportText(t, 80)).filter(Boolean) } : {}),
-          ...(cm.verifyCmd ? { verifyCmd: sanitizeExportText(cm.verifyCmd, 160) } : {}),
-          ...(cm.notes ? { notes: sanitizeExportText(cm.notes, 300) } : {}),
+          ...(Array.isArray(cm.terms)
+            ? { terms: cm.terms.map((t) => cleanOverlayText(t, 80, privateNames)).filter(Boolean) }
+            : {}),
+          ...(cm.verifyCmd ? { verifyCmd: cleanOverlayText(cm.verifyCmd, 160, privateNames) } : {}),
+          ...(cm.notes ? { notes: cleanOverlayText(cm.notes, 300, privateNames) } : {}),
         },
       } : {}),
     };
   }
 
-  function sanitizeSegmentForOverlay(seg) {
-    if (Array.isArray(seg)) return seg.map(sanitizeDocItemForOverlay);
+  function sanitizeSegmentForOverlay(seg, privateNames = []) {
+    if (Array.isArray(seg)) return seg.map((it) => sanitizeDocItemForOverlay(it, privateNames));
     if (!seg || typeof seg !== 'object') return seg;
     if ('spec' in seg || 'context' in seg || 'decision' in seg || 'progress' in seg) {
-      return sanitizeDocForOverlay(seg);
+      return sanitizeDocForOverlay(seg, privateNames);
     }
-    if ('text' in seg) return sanitizeDocItemForOverlay(seg);
-    return seg;
+    if ('text' in seg) return sanitizeDocItemForOverlay(seg, privateNames);
+    return {};
   }
 
-  function sanitizeEditForOverlay(edit) {
+  function sanitizeEditForOverlay(edit, privateNames = []) {
     if (!edit || typeof edit !== 'object') return edit;
+    const se = edit.supersededEvent && typeof edit.supersededEvent === 'object' ? edit.supersededEvent : null;
     return {
-      ...edit,
-      before: sanitizeSegmentForOverlay(edit.before),
-      after: sanitizeSegmentForOverlay(edit.after),
-      summary: sanitizeExportText(edit.summary ?? '', 200),
-      note: sanitizeExportText(edit.note ?? '', 240),
-      ...(edit.quote ? { quote: sanitizeExportText(edit.quote, 300) } : {}),
-      ...(edit.sourceRef ? { sourceRef: sanitizeExportText(edit.sourceRef, 120) } : {}),
-      delLines: Array.isArray(edit.delLines) ? edit.delLines.map((l) => sanitizeExportText(l, 200)) : [],
-      addLines: Array.isArray(edit.addLines) ? edit.addLines.map((l) => sanitizeExportText(l, 200)) : [],
-      ...(edit.supersededEvent ? {
+      ...(edit.id !== undefined ? { id: safeOverlayId(edit.id, 80, privateNames) } : {}),
+      ...(Number.isFinite(edit.at) ? { at: edit.at } : {}),
+      ...(edit.status !== undefined ? { status: cleanOverlayText(edit.status, 30, privateNames) } : {}),
+      ...(edit.op !== undefined ? { op: cleanOverlayText(edit.op, 40, privateNames) } : {}),
+      ...(edit.targetPath !== undefined ? { targetPath: cleanOverlayText(edit.targetPath, 40, privateNames) } : {}),
+      ...(edit.source !== undefined ? { source: cleanOverlayText(edit.source, 40, privateNames) } : {}),
+      ...(edit.sourceKind !== undefined ? { sourceKind: cleanOverlayText(edit.sourceKind, 40, privateNames) } : {}),
+      ...(edit.sourceRef ? { sourceRef: cleanOverlayText(edit.sourceRef, 120, privateNames) } : {}),
+      ...(edit.quote ? { quote: cleanOverlayText(edit.quote, 300, privateNames) } : {}),
+      ...(edit.userMessageId ? { userMessageId: safeOverlayId(edit.userMessageId, 80, privateNames) } : {}),
+      ...(edit.sessionId ? { sessionId: safeOverlayId(edit.sessionId, 80, privateNames) } : {}),
+      summary: cleanOverlayText(edit.summary ?? '', 200, privateNames),
+      note: cleanOverlayText(edit.note ?? '', 240, privateNames),
+      before: sanitizeSegmentForOverlay(edit.before, privateNames),
+      after: sanitizeSegmentForOverlay(edit.after, privateNames),
+      delLines: Array.isArray(edit.delLines) ? edit.delLines.map((l) => cleanOverlayText(l, 200, privateNames)) : [],
+      addLines: Array.isArray(edit.addLines) ? edit.addLines.map((l) => cleanOverlayText(l, 200, privateNames)) : [],
+      ...(typeof edit.beforeHash === 'string' ? { beforeHash: edit.beforeHash } : {}),
+      ...(typeof edit.afterHash === 'string' ? { afterHash: edit.afterHash } : {}),
+      ...(edit.beforeExpectedPassCount !== undefined ? { beforeExpectedPassCount: edit.beforeExpectedPassCount } : {}),
+      ...(edit.afterExpectedPassCount !== undefined ? { afterExpectedPassCount: edit.afterExpectedPassCount } : {}),
+      ...(edit.expectedPassCount !== undefined ? { expectedPassCount: edit.expectedPassCount } : {}),
+      ...(Number.isInteger(edit.observedPassed) ? { observedPassed: edit.observedPassed } : {}),
+      ...(typeof edit.hasPassingEvidence === 'boolean' ? { hasPassingEvidence: edit.hasPassingEvidence } : {}),
+      ...(Number.isFinite(edit.approvedAt) ? { approvedAt: edit.approvedAt } : {}),
+      ...(edit.approvedBy ? { approvedBy: cleanOverlayText(edit.approvedBy, 40, privateNames) } : {}),
+      ...(Number.isFinite(edit.rejectedAt) ? { rejectedAt: edit.rejectedAt } : {}),
+      ...(Number.isFinite(edit.undoneAt) ? { undoneAt: edit.undoneAt } : {}),
+      ...(edit.replacesEditId ? { replacesEditId: safeOverlayId(edit.replacesEditId, 80, privateNames) } : {}),
+      ...(se ? {
         supersededEvent: {
-          ...edit.supersededEvent,
-          oldSummary: sanitizeExportText(edit.supersededEvent.oldSummary ?? '', 300),
-          ...(edit.supersededEvent.replacementSummary
-            ? { replacementSummary: sanitizeExportText(edit.supersededEvent.replacementSummary, 300) }
+          ...(se.projectId ? { projectId: safeOverlayId(se.projectId, 80, privateNames) } : {}),
+          ...(se.decisionId ? { decisionId: safeOverlayId(se.decisionId, 80, privateNames) } : {}),
+          oldSummary: cleanOverlayText(se.oldSummary ?? '', 300, privateNames),
+          ...(se.replacementSummary
+            ? { replacementSummary: cleanOverlayText(se.replacementSummary, 300, privateNames) }
             : {}),
-          ...(Array.isArray(edit.supersededEvent.keywords)
-            ? { keywords: edit.supersededEvent.keywords.map((k) => sanitizeExportText(k, 40)).filter(Boolean) }
+          ...(Array.isArray(se.keywords)
+            ? { keywords: se.keywords.map((k) => cleanOverlayText(k, 40, privateNames)).filter(Boolean) }
             : {}),
+          ...(Number.isFinite(se.at) ? { at: se.at } : {}),
         },
       } : {}),
     };
   }
 
-  function sanitizeHandoffForOverlay(h) {
+  function sanitizeHandoffForOverlay(h, privateNames = []) {
     if (!h || typeof h !== 'object') return h;
     return {
-      ...h,
-      sessionTitle: sanitizeExportText(h.sessionTitle ?? '', 60),
-      backfillNote: sanitizeExportText(h.backfillNote ?? '', 160),
+      ...(h.id !== undefined ? { id: safeOverlayId(h.id, 80, privateNames) } : {}),
+      ...(h.projectId !== undefined ? { projectId: safeOverlayId(h.projectId, 80, privateNames) } : {}),
+      ...(h.sessionId !== undefined ? { sessionId: safeOverlayId(h.sessionId, 80, privateNames) } : {}),
+      sessionTitle: cleanOverlayText(h.sessionTitle ?? '', 60, privateNames),
+      ...(Number.isFinite(h.at) ? { at: h.at } : {}),
+      backfilled: Boolean(h.backfilled),
+      backfillNote: cleanOverlayText(h.backfillNote ?? '', 160, privateNames),
+      synced: Boolean(h.synced),
+      ...(Number.isFinite(h.syncedAt) ? { syncedAt: h.syncedAt } : {}),
       items: Array.isArray(h.items)
         ? h.items.map((it) => ({
-          ...it,
-          text: sanitizeExportText(it.text ?? '', 240),
-          sourceTag: sanitizeExportText(it.sourceTag ?? '', 40),
+          section: cleanOverlayText(it?.section ?? '', 30, privateNames),
+          text: cleanOverlayText(it?.text ?? '', 240, privateNames),
+          sourceTag: cleanOverlayText(it?.sourceTag ?? '', 40, privateNames),
+          isBackfill: Boolean(it?.isBackfill),
         }))
         : [],
     };
   }
 
-  function sanitizeRuleForOverlay(r) {
+  function sanitizeRuleForOverlay(r, privateNames = []) {
     if (!r || typeof r !== 'object') return r;
-    return { ...r, text: sanitizeExportText(r.text ?? '', 240) };
-  }
-
-  function sanitizeInjectionForOverlay(inj) {
-    if (!inj || typeof inj !== 'object') return inj;
     return {
-      ...inj,
-      summary: sanitizeExportText(inj.summary ?? '', 160),
-      body: sanitizeExportText(inj.body ?? '', 800),
-      reason: sanitizeExportText(inj.reason ?? '', 80),
+      ...(r.id !== undefined ? { id: safeOverlayId(r.id, 80, privateNames) } : {}),
+      text: cleanOverlayText(r.text ?? '', 240, privateNames),
+      active: r.active !== false,
+      pinned: Boolean(r.pinned),
+      ...(r.source !== undefined ? { source: cleanOverlayText(r.source, 40, privateNames) } : {}),
+      ...(Number.isFinite(r.createdAt) ? { createdAt: r.createdAt } : {}),
+      ...(Number.isFinite(r.updatedAt) ? { updatedAt: r.updatedAt } : {}),
+      ...(r.promotedFromId ? { promotedFromId: safeOverlayId(r.promotedFromId, 80, privateNames) } : {}),
     };
   }
 
-  function sanitizeConflictForOverlay(c) {
+  function sanitizeInjectionForOverlay(inj, privateNames = []) {
+    if (!inj || typeof inj !== 'object') return inj;
+    return {
+      ...(inj.id !== undefined ? { id: safeOverlayId(inj.id, 80, privateNames) } : {}),
+      ...(inj.sessionId !== undefined ? { sessionId: safeOverlayId(inj.sessionId, 80, privateNames) } : {}),
+      ...(inj.kind !== undefined ? { kind: cleanOverlayText(inj.kind, 40, privateNames) } : {}),
+      summary: cleanOverlayText(inj.summary ?? '', 160, privateNames),
+      body: cleanOverlayText(inj.body ?? '', 800, privateNames),
+      reason: cleanOverlayText(inj.reason ?? '', 80, privateNames),
+      muted: Boolean(inj.muted),
+      ...(Number.isFinite(inj.at) ? { at: inj.at } : {}),
+      ...(inj.promotedRuleId ? { promotedRuleId: safeOverlayId(inj.promotedRuleId, 80, privateNames) } : {}),
+    };
+  }
+
+  function sanitizeConflictForOverlay(c, privateNames = []) {
     if (!c || typeof c !== 'object') return c;
     return {
-      ...c,
-      file: sanitizeExportText(c.file ?? '', 160),
+      file: cleanOverlayText(c.file ?? '', 160, privateNames),
       sessions: Array.isArray(c.sessions)
-        ? c.sessions.map((s) => ({ ...s, title: sanitizeExportText(s.title ?? '', 48) }))
+        ? c.sessions.map((s) => ({
+          ...(s?.sessionId !== undefined ? { sessionId: safeOverlayId(s.sessionId, 80, privateNames) } : {}),
+          title: cleanOverlayText(s?.title ?? '', 48, privateNames),
+          ...(Number.isFinite(s?.at) ? { at: s.at } : {}),
+        }))
         : [],
     };
   }
@@ -711,21 +793,25 @@ export function createEngineEndpoints(engine) {
     }
     const state = await engine.managedStore.readProject(projectId);
     const snap = engine.managedStore.getSnapshot(projectId);
+    const privateNames = [
+      engine.projects?.get?.(projectId)?.name,
+      state.meta?.name,
+    ].filter(Boolean);
     const dismissals = state.meta?.conflictDismissals || [];
     const conflicts = detectParallelFileConflicts(projectId, engine.index, now())
       .filter((c) => !isConflictDismissed(c, dismissals))
-      .map(sanitizeConflictForOverlay);
+      .map((c) => sanitizeConflictForOverlay(c, privateNames));
     return {
       projectId,
       managed: engine.managedStore.isManaged(projectId),
       docsDetected: Boolean(snap?.docsDetected),
       autonomy: state.meta?.autonomy || settings.autonomyLevel || 'default',
       expectedPassCount: state.meta?.expectedPassCount ?? null,
-      doc: sanitizeDocForOverlay(state.doc),
-      edits: (state.edits || []).map(sanitizeEditForOverlay),
-      handoffs: (state.handoffs || []).map(sanitizeHandoffForOverlay),
-      rules: (state.rules || []).map(sanitizeRuleForOverlay),
-      injections: (state.injections || []).map(sanitizeInjectionForOverlay),
+      doc: sanitizeDocForOverlay(state.doc, privateNames),
+      edits: (state.edits || []).map((e) => sanitizeEditForOverlay(e, privateNames)),
+      handoffs: (state.handoffs || []).map((h) => sanitizeHandoffForOverlay(h, privateNames)),
+      rules: (state.rules || []).map((r) => sanitizeRuleForOverlay(r, privateNames)),
+      injections: (state.injections || []).map((inj) => sanitizeInjectionForOverlay(inj, privateNames)),
       conflicts,
       projects: projectsList,
     };

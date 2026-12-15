@@ -28,6 +28,18 @@ test('X2: steer( and send(…next-turn) are caught anywhere; tools.register only
     /X2.*excess tool registrations/,
   );
   assert.match(
+    probe("const tools = [a, b, c];\ntools.map(t => {\n  ctx.tools.register(t);\n});", WRITE_TOOLS_FILE).join(),
+    /X2.*excess tool registrations/,
+  );
+  assert.match(
+    probe("[a, b, c].forEach((t) => {\n  ctx.tools.register(t);\n});", WRITE_TOOLS_FILE).join(),
+    /X2.*excess tool registrations/,
+  );
+  assert.match(
+    probe("for (let i = 0; i < 3; i += 1) { ctx.tools.register(list[i]); }", WRITE_TOOLS_FILE).join(),
+    /X2.*dynamic for-loop/,
+  );
+  assert.match(
     probe("on('agent/pre-step', f, true); on('agent/pre-step', g, true);", DELIVER_FILE).join(),
     /X2.*duplicate agent\/pre-step/,
   );

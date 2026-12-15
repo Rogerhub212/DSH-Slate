@@ -20,7 +20,7 @@ import { existsSync } from 'node:fs';
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { acquireFileLock, ensureStorageDir, readJsonOrNull, removeStoragePath, resolveStorageRoot, writeAtomicJson } from '../store.js';
-import { applyApproveEdit, applyUndoEdit, createEditEntry, DOC_SECTIONS, readDocSegment } from './undo.js';
+import { applyApproveEdit, applyUndoEdit, createEditEntry, DOC_SECTIONS, readDocSegment, refreshApprovedEdit } from './undo.js';
 
 export const DOCS_SCHEMA_VERSION = 1;
 export const DOCS_EDITS_LIMIT = 50;
@@ -140,6 +140,25 @@ export function normalizeManagedDoc(raw) {
   return out;
 }
 
+function serializeDocForDisk(doc) {
+  const norm = normalizeManagedDoc(doc);
+  const cm = norm.contextMeta && typeof norm.contextMeta === 'object' ? norm.contextMeta : {};
+  const epc = readExpectedPassCount(norm, null);
+  return {
+    version: norm.version || DOCS_SCHEMA_VERSION,
+    spec: norm.spec,
+    context: {
+      items: norm.context,
+      ...(Array.isArray(cm.terms) && cm.terms.length > 0 ? { terms: cm.terms } : {}),
+      ...(cm.verifyCmd ? { verifyCmd: cm.verifyCmd } : {}),
+      expectedPassCount: epc,
+      ...(cm.notes ? { notes: cm.notes } : {}),
+    },
+    decision: norm.decision,
+    progress: norm.progress,
+  };
+}
+
 function docWithExpectedPass(doc, expectedPassCount) {
   const base = normalizeManagedDoc(doc);
   const cm = base.contextMeta ? { ...base.contextMeta } : {};
@@ -214,14 +233,40 @@ function normalizeRule(raw) {
   if (typeof raw !== 'object') return null;
   const text = typeof raw.text === 'string' ? raw.text.trim() : '';
   if (!text) return null;
+  const createdAt = typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
+  const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : createdAt;
   return {
     id: typeof raw.id === 'string' && raw.id.trim()
       ? raw.id.trim()
       : `r_${createHash('sha256').update(text).digest('hex').slice(0, 10)}`,
     text,
     active: raw.active !== false,
-    createdAt: typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : 0,
+    createdAt,
+    ...(updatedAt ? { updatedAt } : {}),
+    ...(typeof raw.source === 'string' && raw.source.trim() ? { source: raw.source.trim() } : {}),
+    ...(typeof raw.sourceInjectionId === 'string' && raw.sourceInjectionId.trim() ? { sourceInjectionId: raw.sourceInjectionId.trim() } : {}),
   };
+}
+
+function dedupeRulesById(rules = []) {
+  const byId = new Map();
+  for (const raw of rules) {
+    const r = normalizeRule(raw);
+    if (!r) continue;
+    const prev = byId.get(r.id);
+    if (!prev) {
+      byId.set(r.id, r);
+    } else {
+      const prevTime = prev.updatedAt || prev.createdAt || 0;
+      const curTime = r.updatedAt || r.createdAt || 0;
+      const newer = curTime >= prevTime ? r : prev;
+      byId.set(r.id, {
+        ...newer,
+        createdAt: Math.min(prev.createdAt || curTime, r.createdAt || prevTime),
+      });
+    }
+  }
+  return [...byId.values()];
 }
 
 function normalizeListDoc(raw, itemNormalizer, limit) {
@@ -267,6 +312,11 @@ export function createManagedDocStore(options = {}) {
   const rootPresence = new Map();
   /** @type {Map<string, Promise<unknown>>} */
   const projectQueues = new Map();
+  let preloaded = false;
+
+  function migratedTombstonePath(dirName) {
+    return join(docsRoot, `${dirName}.migrated.json`);
+  }
 
   function pathsForDirName(dirName) {
     const dir = join(docsRoot, dirName);
@@ -280,6 +330,7 @@ export function createManagedDocStore(options = {}) {
       rules: join(dir, 'rules.json'),
       injections: join(dir, 'injections.json'),
       tx: join(dir, 'tx.pending.json'),
+      migrated: migratedTombstonePath(dirName),
     };
   }
 
@@ -325,22 +376,50 @@ export function createManagedDocStore(options = {}) {
     return run;
   }
 
-  async function withProjectLock(projectId, fn) {
-    return withProjectQueue(projectId, async () => {
-      const targetId = resolveId(projectId) || projectId;
-      const p = pathsFor(targetId);
-      await ensureStorageDir(root, p.dir);
-      const release = await acquireFileLock(p.lock);
-      try {
-        return await fn(targetId, p);
-      } finally {
-        await release();
+  async function resolveMigratedTargetId(projectId) {
+    let cur = resolveId(projectId) || projectId;
+    for (let hop = 0; hop < 5; hop += 1) {
+      const p = pathsFor(cur);
+      const tomb = await readJsonOrNull(p.migrated).catch(() => null);
+      if (tomb && typeof tomb.migratedTo === 'string' && tomb.migratedTo.trim() && tomb.migratedTo.trim() !== cur) {
+        cur = tomb.migratedTo.trim();
+        continue;
       }
+      break;
+    }
+    return cur;
+  }
+
+  async function withProjectLock(projectId, fn, opts = {}) {
+    return withProjectQueue(projectId, async () => {
+      const targetId = await resolveMigratedTargetId(projectId);
+      const p = pathsFor(targetId);
+      if (opts.createDir !== false || existsSync(p.dir)) {
+        await ensureStorageDir(root, p.dir);
+        const release = await acquireFileLock(p.lock);
+        let forwardTo = null;
+        try {
+          const tomb = await readJsonOrNull(p.migrated).catch(() => null);
+          if (tomb && typeof tomb.migratedTo === 'string' && tomb.migratedTo.trim() && tomb.migratedTo.trim() !== targetId) {
+            forwardTo = tomb.migratedTo.trim();
+          } else {
+            return await fn(targetId, p);
+          }
+        } finally {
+          await release();
+        }
+        if (forwardTo) {
+          return withProjectLock(forwardTo, fn, opts);
+        }
+      }
+      return fn(targetId, p, { exists: false });
     });
   }
 
   async function writeCommittedBundle(p, filesMap) {
-    const entries = Object.entries(filesMap).filter(([key, val]) => val !== undefined && p[key]);
+    const entries = Object.entries(filesMap)
+      .filter(([key, val]) => val !== undefined && p[key])
+      .map(([key, val]) => [key, key === 'doc' ? serializeDocForDisk(val) : val]);
     if (entries.length === 0) return;
     if (entries.length > 1) {
       await writeAtomicJson(p.tx, { version: DOCS_SCHEMA_VERSION, committed: true, files: Object.fromEntries(entries) });
@@ -354,17 +433,19 @@ export function createManagedDocStore(options = {}) {
   }
 
   async function recoverPendingTx(p) {
-    const pendingTx = await readJsonOrNull(p.tx).catch(() => null);
-    if (!pendingTx || pendingTx.committed !== true || !pendingTx.files || typeof pendingTx.files !== 'object') {
-      if (pendingTx) await removeStoragePath(root, p.tx).catch(() => {});
+    const pendingTx = await readJsonOrNull(p.tx);
+    if (!pendingTx) return;
+    if (pendingTx.committed !== true || !pendingTx.files || typeof pendingTx.files !== 'object') {
+      await removeStoragePath(root, p.tx);
       return;
     }
     for (const key of ['doc', 'edits', 'handoffs', 'rules', 'injections', 'meta']) {
       if (pendingTx.files[key] !== undefined && p[key]) {
-        await writeAtomicJson(p[key], pendingTx.files[key]);
+        const payload = key === 'doc' ? serializeDocForDisk(pendingTx.files[key]) : pendingTx.files[key];
+        await writeAtomicJson(p[key], payload);
       }
     }
-    await removeStoragePath(root, p.tx).catch(() => {});
+    await removeStoragePath(root, p.tx);
   }
 
   async function readStateLocked(projectId, p) {
@@ -375,43 +456,56 @@ export function createManagedDocStore(options = {}) {
     const doc = normalizeManagedDoc(await readJsonOrNull(p.doc));
     const edits = normalizeListDoc(await readJsonOrNull(p.edits), null, DOCS_EDITS_LIMIT);
     const handoffs = normalizeListDoc(await readJsonOrNull(p.handoffs), null, DOCS_HANDOFFS_LIMIT);
-    const rules = normalizeListDoc(await readJsonOrNull(p.rules), normalizeRule, DOCS_RULES_LIMIT);
+    const rules = dedupeRulesById(normalizeListDoc(await readJsonOrNull(p.rules), normalizeRule, DOCS_RULES_LIMIT));
     const injections = normalizeListDoc(await readJsonOrNull(p.injections), null, DOCS_INJECTIONS_LIMIT);
     return { rawMetaExists: Boolean(rawMeta), meta, doc, edits, handoffs, rules, injections };
   }
 
-  /** Preload all persisted `v3/docs/` projects into memory so `slateContext` reads stay sync. */
+  /** Preload all persisted `v3/docs/` projects into memory with locked tx recovery so `slateContext` reads stay sync. */
   async function preloadAll() {
     let entries;
     try {
       entries = await readdir(docsRoot, { withFileTypes: true });
     } catch {
+      preloaded = true;
       return 0;
     }
     let loaded = 0;
-    for (const ent of entries) {
-      if (!ent.isDirectory()) continue;
-      const dirName = ent.name;
-      const p = pathsForDirName(dirName);
-      const rawMeta = await readJsonOrNull(p.meta).catch(() => null);
-      const rawDoc = await readJsonOrNull(p.doc).catch(() => null);
-      if (!rawMeta && !rawDoc) continue;
-      let fallbackId = dirName;
-      try {
-        fallbackId = decodeURIComponent(dirName);
-      } catch {
-        fallbackId = dirName;
+    try {
+      for (const ent of entries) {
+        if (!ent.isDirectory()) continue;
+        const dirName = ent.name;
+        const p = pathsForDirName(dirName);
+        if (existsSync(p.migrated)) continue;
+        let fallbackId = dirName;
+        try {
+          fallbackId = decodeURIComponent(dirName);
+        } catch {
+          fallbackId = dirName;
+        }
+        const release = await acquireFileLock(p.lock);
+        try {
+          if (existsSync(p.migrated)) continue;
+          await recoverPendingTx(p).catch(() => {});
+          const rawMeta = await readJsonOrNull(p.meta).catch(() => null);
+          const rawDoc = await readJsonOrNull(p.doc).catch(() => null);
+          if (!rawMeta && !rawDoc) continue;
+          const pid = typeof rawMeta?.projectId === 'string' && rawMeta.projectId.trim()
+            ? rawMeta.projectId.trim()
+            : fallbackId;
+          const meta = normalizeMeta(rawMeta, pid, now());
+          const doc = normalizeManagedDoc(rawDoc);
+          const rules = dedupeRulesById(normalizeListDoc(await readJsonOrNull(p.rules).catch(() => null), normalizeRule, DOCS_RULES_LIMIT));
+          indexEntry(pid, dirName, meta, doc, rules);
+          loaded += 1;
+        } finally {
+          await release();
+        }
       }
-      const pid = typeof rawMeta?.projectId === 'string' && rawMeta.projectId.trim()
-        ? rawMeta.projectId.trim()
-        : fallbackId;
-      const meta = normalizeMeta(rawMeta, pid, now());
-      const doc = normalizeManagedDoc(rawDoc);
-      const rules = normalizeListDoc(await readJsonOrNull(p.rules).catch(() => null), normalizeRule, DOCS_RULES_LIMIT);
-      indexEntry(pid, dirName, meta, doc, rules);
-      loaded += 1;
+      return loaded;
+    } finally {
+      preloaded = true;
     }
-    return loaded;
   }
 
   function checkRootsSync(roots) {
@@ -537,19 +631,29 @@ export function createManagedDocStore(options = {}) {
         aliases,
         updatedAt: t,
       };
-      await writeAtomicJson(p.meta, meta);
+      const bundle = { meta };
       if (!state.rawMetaExists) {
-        await writeAtomicJson(p.doc, state.doc);
+        bundle.doc = state.doc;
       }
+      await writeCommittedBundle(p, bundle);
       indexEntry(pid, p.dirName, meta, state.doc, state.rules);
       return { meta, doc: state.doc };
     });
   }
 
   async function readProject(projectId) {
-    return withProjectQueue(projectId, async () => {
-      const pid = resolveId(projectId) || projectId;
-      const p = pathsFor(pid);
+    return withProjectLock(projectId, async (pid, p, lockInfo) => {
+      if (lockInfo?.exists === false) {
+        const t = now();
+        return {
+          meta: normalizeMeta(null, pid, t),
+          doc: emptyManagedDoc(),
+          edits: [],
+          handoffs: [],
+          rules: [],
+          injections: [],
+        };
+      }
       const state = await readStateLocked(pid, p);
       return {
         meta: state.meta,
@@ -559,7 +663,7 @@ export function createManagedDocStore(options = {}) {
         rules: state.rules,
         injections: state.injections,
       };
-    });
+    }, { createDir: false });
   }
 
   async function mutateDoc(projectId, updater, opts = {}) {
@@ -571,7 +675,6 @@ export function createManagedDocStore(options = {}) {
       const draft = normalizeManagedDoc(state.doc);
       const returned = await updater(draft, { meta: state.meta, edits: state.edits, now: t });
       const nextDoc = normalizeManagedDoc(returned || draft);
-      const afterSeg = readDocSegment(nextDoc, targetPath);
 
       const aliases = normalizeAliases([...(state.meta.aliases || []), ...(opts.aliases || [])], pid);
       const currentExpected = readExpectedPassCount(state.doc, state.meta);
@@ -579,6 +682,7 @@ export function createManagedDocStore(options = {}) {
         ? opts.expectedPassCount
         : currentExpected;
       const docToSave = docWithExpectedPass(nextDoc, nextExpected);
+      const afterSeg = readDocSegment(docToSave, targetPath);
       const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(docToSave.progress);
       const meta = {
         ...state.meta,
@@ -652,12 +756,13 @@ export function createManagedDocStore(options = {}) {
       const opts = plan.editMeta || {};
       const beforeSeg = readDocSegment(state.doc, targetPath);
       const nextDoc = normalizeManagedDoc(plan.doc || draft);
-      const afterSeg = readDocSegment(nextDoc, targetPath);
 
       const aliases = normalizeAliases([...(state.meta.aliases || []), ...(opts.aliases || [])], pid);
       const nextExpected = Number.isInteger(opts.expectedPassCount) && opts.expectedPassCount >= 0
         ? opts.expectedPassCount
         : expectedPassCount;
+      const docToSave = docWithExpectedPass(nextDoc, nextExpected);
+      const afterSeg = readDocSegment(docToSave, targetPath);
 
       if (plan.mode === 'pending') {
         const entry = createEditEntry({
@@ -700,7 +805,6 @@ export function createManagedDocStore(options = {}) {
         return { ok: true, status: 'pending', meta, doc: state.doc, edit: entry, edits: nextEdits };
       }
 
-      const docToSave = docWithExpectedPass(nextDoc, nextExpected);
       const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(docToSave.progress);
       const meta = {
         ...state.meta,
@@ -783,8 +887,10 @@ export function createManagedDocStore(options = {}) {
       });
       const nextEdits = [...state.edits, entry].slice(-DOCS_EDITS_LIMIT);
       const meta = { ...state.meta, updatedAt: t };
-      await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
-      await writeAtomicJson(p.meta, meta);
+      await writeCommittedBundle(p, {
+        edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
+        meta,
+      });
       indexEntry(pid, p.dirName, meta, state.doc, state.rules);
       return { meta, doc: state.doc, edit: entry, edits: nextEdits };
     });
@@ -798,7 +904,7 @@ export function createManagedDocStore(options = {}) {
       const targetEdit = state.edits[idx];
       const currentExpected = readExpectedPassCount(state.doc, state.meta);
       if (targetEdit.op === 'record:complete' && currentExpected !== null && currentExpected > 0) {
-        if (targetEdit.hasPassingEvidence === false || !Number.isInteger(targetEdit.observedPassed)) {
+        if (targetEdit.hasPassingEvidence !== true || !Number.isInteger(targetEdit.observedPassed)) {
           return {
             ok: false,
             reason: 'missing-passing-evidence',
@@ -853,14 +959,15 @@ export function createManagedDocStore(options = {}) {
         : currentExpected;
       const nextDoc = docWithExpectedPass(rawNextDoc, nextExpected !== null && nextExpected >= 0 ? nextExpected : null);
       const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(nextDoc.progress);
+      // P1-9: Recompute `after` and `afterHash` from final `nextDoc` after timestamp & baseline updates (preserving `before` / `baseHash`).
       const nextEdits = state.edits.map((e, i) => {
         if (i !== idx) return e;
-        return {
-          ...e,
-          status: 'applied',
-          approvedAt: t,
-          ...(e.supersededEvent ? { supersededEvent: { ...e.supersededEvent, at: t } } : {}),
-        };
+        return refreshApprovedEdit(
+          e,
+          nextDoc,
+          t,
+          e.supersededEvent ? { supersededEvent: { ...e.supersededEvent, at: t } } : {},
+        );
       });
       const meta = {
         ...state.meta,
@@ -886,8 +993,10 @@ export function createManagedDocStore(options = {}) {
       const t = now();
       const nextEdits = state.edits.map((e, i) => (i === idx ? { ...e, status: 'rejected', rejectedAt: t } : e));
       const meta = { ...state.meta, updatedAt: t };
-      await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
-      await writeAtomicJson(p.meta, meta);
+      await writeCommittedBundle(p, {
+        edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
+        meta,
+      });
       indexEntry(pid, p.dirName, meta, state.doc, state.rules);
       return { ok: true, edit: nextEdits[idx] };
     });
@@ -961,9 +1070,11 @@ export function createManagedDocStore(options = {}) {
       if (!normalized) return list;
       list.push(normalized);
       const bounded = list.length > limit ? list.slice(-limit) : list;
-      await writeAtomicJson(p[fileKey], { version: DOCS_SCHEMA_VERSION, items: bounded });
       const meta = { ...state.meta, updatedAt: t };
-      await writeAtomicJson(p.meta, meta);
+      await writeCommittedBundle(p, {
+        [fileKey]: { version: DOCS_SCHEMA_VERSION, items: bounded },
+        meta,
+      });
       const rules = fileKey === 'rules' ? bounded : state.rules;
       indexEntry(pid, p.dirName, meta, state.doc, rules);
       return bounded;
@@ -977,9 +1088,27 @@ export function createManagedDocStore(options = {}) {
   }
 
   async function addRule(projectId, rule) {
-    return appendCapped(projectId, 'rules', DOCS_RULES_LIMIT, rule, (r, t) => {
-      const norm = normalizeRule(r);
-      return norm ? { ...norm, createdAt: norm.createdAt || t } : null;
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const t = now();
+      const norm = normalizeRule(rule);
+      if (!norm) return state.rules;
+      const item = { ...norm, createdAt: norm.createdAt || t, updatedAt: t };
+      const existingIdx = state.rules.findIndex((r) => r && r.id === item.id);
+      let nextRules;
+      if (existingIdx >= 0) {
+        nextRules = state.rules.map((r, i) => (i === existingIdx ? { ...r, ...item, createdAt: r.createdAt || item.createdAt, updatedAt: t } : r));
+      } else {
+        nextRules = [...state.rules, item].slice(-DOCS_RULES_LIMIT);
+      }
+      const deduped = dedupeRulesById(nextRules);
+      const meta = { ...state.meta, updatedAt: t };
+      await writeCommittedBundle(p, {
+        rules: { version: DOCS_SCHEMA_VERSION, items: deduped },
+        meta,
+      });
+      indexEntry(pid, p.dirName, meta, state.doc, deduped);
+      return deduped;
     });
   }
 
@@ -1021,12 +1150,17 @@ export function createManagedDocStore(options = {}) {
       const idx = state.rules.findIndex((r) => r && r.id === ruleId);
       if (idx < 0) return { ok: false, reason: 'rule-not-found' };
       const t = now();
-      const nextRules = state.rules.map((r, i) => (i === idx ? { ...r, active: Boolean(active), updatedAt: t } : r));
-      await writeAtomicJson(p.rules, { version: DOCS_SCHEMA_VERSION, items: nextRules });
+      const nextRules = dedupeRulesById(
+        state.rules.map((r) => (r && r.id === ruleId ? { ...r, active: Boolean(active), updatedAt: t } : r)),
+      );
       const meta = { ...state.meta, updatedAt: t };
-      await writeAtomicJson(p.meta, meta);
+      await writeCommittedBundle(p, {
+        rules: { version: DOCS_SCHEMA_VERSION, items: nextRules },
+        meta,
+      });
       indexEntry(pid, p.dirName, meta, state.doc, nextRules);
-      return { ok: true, rule: nextRules[idx], rules: nextRules };
+      const updated = nextRules.find((r) => r && r.id === ruleId) || nextRules[idx];
+      return { ok: true, rule: updated, rules: nextRules };
     });
   }
 
@@ -1037,9 +1171,11 @@ export function createManagedDocStore(options = {}) {
       if (idx < 0) return { ok: false, reason: 'injection-not-found' };
       const t = now();
       const nextInjections = state.injections.map((inj, i) => (i === idx ? { ...inj, muted: Boolean(muted), updatedAt: t } : inj));
-      await writeAtomicJson(p.injections, { version: DOCS_SCHEMA_VERSION, items: nextInjections });
       const meta = { ...state.meta, updatedAt: t };
-      await writeAtomicJson(p.meta, meta);
+      await writeCommittedBundle(p, {
+        injections: { version: DOCS_SCHEMA_VERSION, items: nextInjections },
+        meta,
+      });
       indexEntry(pid, p.dirName, meta, state.doc, state.rules);
       return { ok: true, injection: nextInjections[idx] };
     });
@@ -1054,13 +1190,27 @@ export function createManagedDocStore(options = {}) {
       const text = (typeof explicitText === 'string' && explicitText.trim() ? explicitText.trim() : String(inj.body || inj.summary || inj.reason || '')).trim();
       if (!text) return { ok: false, reason: 'empty-rule-text' };
       const t = now();
-      const rule = normalizeRule({ text, active: true, createdAt: t });
-      const nextRules = [...state.rules, { ...rule, source: 'promoted', sourceInjectionId: inj.id }].slice(-DOCS_RULES_LIMIT);
+      const baseRule = normalizeRule({ text, active: true, createdAt: t, updatedAt: t, source: 'promoted', sourceInjectionId: inj.id });
+      const existingIdx = state.rules.findIndex((r) => r && r.id === baseRule.id);
+      let nextRules;
+      if (existingIdx >= 0) {
+        nextRules = state.rules.map((r, i) => (
+          i === existingIdx
+            ? { ...r, active: true, updatedAt: t, source: r.source || 'promoted', sourceInjectionId: r.sourceInjectionId || inj.id }
+            : r
+        ));
+      } else {
+        nextRules = [...state.rules, baseRule].slice(-DOCS_RULES_LIMIT);
+      }
+      nextRules = dedupeRulesById(nextRules);
+      const rule = nextRules.find((r) => r.id === baseRule.id) || baseRule;
       const nextInjections = state.injections.map((item, i) => (i === idx ? { ...item, promotedRuleId: rule.id } : item));
-      await writeAtomicJson(p.rules, { version: DOCS_SCHEMA_VERSION, items: nextRules });
-      await writeAtomicJson(p.injections, { version: DOCS_SCHEMA_VERSION, items: nextInjections });
       const meta = { ...state.meta, updatedAt: t };
-      await writeAtomicJson(p.meta, meta);
+      await writeCommittedBundle(p, {
+        rules: { version: DOCS_SCHEMA_VERSION, items: nextRules },
+        injections: { version: DOCS_SCHEMA_VERSION, items: nextInjections },
+        meta,
+      });
       indexEntry(pid, p.dirName, meta, state.doc, nextRules);
       return { ok: true, rule, injection: nextInjections[idx] };
     });
@@ -1079,6 +1229,7 @@ export function createManagedDocStore(options = {}) {
       let nextDoc = state.doc;
       let nextEdits = state.edits;
       let progressUpdated = false;
+      const bundle = {};
       if (backfillItems.length > 0 && !h.synced) {
         const beforeSeg = readDocSegment(state.doc, 'progress');
         const nextProgress = [...state.doc.progress];
@@ -1097,7 +1248,7 @@ export function createManagedDocStore(options = {}) {
             addedLines.push(it.text.trim());
           }
         }
-        nextDoc = normalizeManagedDoc({ ...state.doc, progress: nextProgress });
+        nextDoc = docWithExpectedPass({ ...state.doc, progress: nextProgress }, readExpectedPassCount(state.doc, state.meta));
         const afterSeg = readDocSegment(nextDoc, 'progress');
         const entry = createEditEntry({
           targetFile: 'doc.json',
@@ -1116,18 +1267,19 @@ export function createManagedDocStore(options = {}) {
         if (entry.baseHash !== entry.afterHash) {
           progressUpdated = true;
           nextEdits = [...state.edits, entry].slice(-DOCS_EDITS_LIMIT);
-          await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
+          bundle.edits = { version: DOCS_SCHEMA_VERSION, items: nextEdits };
         }
-        await writeAtomicJson(p.doc, nextDoc);
+        bundle.doc = nextDoc;
       }
       const nextHandoffs = state.handoffs.map((item, i) => (i === idx ? { ...item, synced: true, syncedAt: t } : item));
-      await writeAtomicJson(p.handoffs, { version: DOCS_SCHEMA_VERSION, items: nextHandoffs });
       const meta = {
         ...state.meta,
         progressUpdatedAt: progressUpdated ? t : state.meta.progressUpdatedAt,
         updatedAt: t,
       };
-      await writeAtomicJson(p.meta, meta);
+      bundle.handoffs = { version: DOCS_SCHEMA_VERSION, items: nextHandoffs };
+      bundle.meta = meta;
+      await writeCommittedBundle(p, bundle);
       indexEntry(pid, p.dirName, meta, nextDoc, state.rules);
       return { ok: true, handoff: nextHandoffs[idx], doc: nextDoc };
     });
@@ -1225,7 +1377,7 @@ export function createManagedDocStore(options = {}) {
             .sort((a, b) => (a.at || 0) - (b.at || 0))
             .slice(-DOCS_EDITS_LIMIT);
           const mergedHandoffs = mergeDocItems(oldState.handoffs, curState.handoffs).slice(-DOCS_HANDOFFS_LIMIT);
-          const mergedRules = mergeDocItems(curState.rules, oldState.rules).slice(-DOCS_RULES_LIMIT);
+          const mergedRules = dedupeRulesById(mergeDocItems(curState.rules, oldState.rules)).slice(-DOCS_RULES_LIMIT);
           const mergedInjections = mergeDocItems(oldState.injections, curState.injections).slice(-DOCS_INJECTIONS_LIMIT);
           const mergedAliases = normalizeAliases(
             [...curState.meta.aliases, ...oldState.meta.aliases, oldId, ...candidateAliases],
@@ -1267,15 +1419,26 @@ export function createManagedDocStore(options = {}) {
           });
 
           const checkMeta = await readJsonOrNull(newPaths.meta);
-          const checkDoc = await readJsonOrNull(newPaths.doc);
+          const checkDocRaw = await readJsonOrNull(newPaths.doc);
+          const checkDoc = normalizeManagedDoc(checkDocRaw);
+          const checkEdits = normalizeListDoc(await readJsonOrNull(newPaths.edits), null, DOCS_EDITS_LIMIT);
+          const checkExpected = readExpectedPassCount(checkDoc, checkMeta);
           verified = Boolean(
             checkMeta && checkMeta.projectId === pid
-            && checkDoc
+            && checkMeta.autonomy === mergedMeta.autonomy
+            && checkExpected === mergedMeta.expectedPassCount
+            && checkDocRaw
             && (checkDoc.spec?.length || 0) >= mergedDoc.spec.length
+            && (checkDoc.context?.length || 0) >= mergedDoc.context.length
             && (checkDoc.decision?.length || 0) >= mergedDoc.decision.length
-            && (checkDoc.progress?.length || 0) >= mergedDoc.progress.length,
+            && (checkDoc.progress?.length || 0) >= mergedDoc.progress.length
+            && checkEdits.length >= mergedEdits.length,
           );
           if (verified) {
+            await writeAtomicJson(oldPaths.migrated, { version: DOCS_SCHEMA_VERSION, migratedTo: pid, at: t });
+            for (const fKey of ['meta', 'doc', 'edits', 'handoffs', 'rules', 'injections', 'tx']) {
+              await removeStoragePath(root, oldPaths[fKey]).catch(() => {});
+            }
             cache.delete(oldId);
             indexEntry(pid, newPaths.dirName, mergedMeta, mergedDoc, mergedRules);
             migrated.push(oldId);
@@ -1294,6 +1457,7 @@ export function createManagedDocStore(options = {}) {
   return {
     root: docsRoot,
     preloadAll,
+    isPreloaded: () => preloaded,
     findProjectId,
     isManaged,
     getSnapshot,

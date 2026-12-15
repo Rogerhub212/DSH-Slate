@@ -1794,10 +1794,22 @@ export function createReminderEngine(deps) {
       const reinject = [];
       const mine = [];
       let other = false;
-      for (const m of list) {
+      let lastStepBoundary = -1;
+      for (let i = list.length - 1; i >= 0; i -= 1) {
+        const m = list[i];
+        const isNotice = m?.source && typeof m.source === 'object' && m.source.form === 'notice';
+        if (m && !isNotice && (m.role === 'assistant' || m.role === 'user')) {
+          lastStepBoundary = i;
+          break;
+        }
+      }
+      for (const m of list.slice(lastStepBoundary + 1)) {
         const owner = noticeOwner(m);
-        if (owner === 'slate') mine.push(m);
-        else if (owner === 'other') other = true;
+        if (owner === 'slate') {
+          if (m?.source?.purpose !== 'handoff') mine.push(m);
+        } else if (owner === 'other') {
+          other = true;
+        }
       }
       const entryOf = (m) => pendingOf(sid).find((e) => e.id === m.id) || null;
       // rule 10: queued ones whose cause cleared before they were claimed are dropped.

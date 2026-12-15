@@ -97,14 +97,30 @@ export function checkRemindGates(files) {
     }
     if (isWriteTools) {
       const regCalls = (code.match(/\btools\.register\s*\(/g) || []).length;
-      const looped = /\.(?:map|forEach)\s*\([\s\S]*?tools\.register\s*\(|for\s*\([\s\S]*?tools\.register\s*\(/.test(code);
-      if (regCalls > 2 || (looped && regCalls > 1)) {
-        out.push(`X2 ${rel}: excess tools.register calls (${regCalls})`);
-      }
-      const toolNames = [...code.matchAll(/\bname\s*:\s*['"`]([^'"`]+)['"`]/g)].map((m) => m[1]);
-      if (toolNames.length > 2 || toolNames.some((n) => n !== 'slate_propose' && n !== 'slate_record')) {
-        out.push(`X2 ${rel}: unexpected tool registrations (${toolNames.join(', ')})`);
-      }
+      const sliceBalanced = (openIdx, openCh, closeCh) => {
+        if (openIdx < 0 || code[openIdx] !== openCh) return null;
+        let depth = 0;
+        let quote = null;
+        for (let i = openIdx; i < code.length; i += 1) {
+          const ch = code[i];
+          if (quote) {
+            if (ch === '\\') { i += 1; continue; }
+            if (ch === quote) quote = null;
+            continue;
+          }
+          if (ch === '\'' || ch === '"' || ch === '`') {
+            quote = ch;
+            continue;
+          }
+          if (ch === openCh) depth += 1;
+          else if (ch === closeCh) {
+            depth -= 1;
+            if (depth === 0) return { body: code.slice(openIdx, i + 1), end: i + 1 };
+          }
+        }
+        return null;
+      };
+      let looped = false;
       const countArrayTopLevel = (arrOpenIdx) => {
         if (arrOpenIdx < 0 || code[arrOpenIdx] !== '[') return null;
         let depthParen = 0;
@@ -149,15 +165,10 @@ export function checkRemindGates(files) {
         }
         return null;
       };
-      const loopVars = [
-        ...code.matchAll(/([A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*(?:map|forEach)\s*\([^\n;{}]*=>[^\n;]*tools\.register\s*\(/g),
-        ...code.matchAll(/([A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*(?:map|forEach)\s*\(\s*function[\s\S]*?tools\.register\s*\(/g),
-        ...code.matchAll(/for\s*\(\s*(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s+of\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\)[\s\S]*?tools\.register\s*\(/g),
-      ].map((m) => m[1]);
-      for (const varName of new Set(loopVars)) {
-        if (new RegExp(`\\b${varName}\\s*\\.\\s*(?:push|unshift|concat)\\s*\\(`).test(code)) {
+      const checkArrayVarStatic = (varName) => {
+        if (new RegExp(`\\b${varName}\\s*\\.\\s*(?:push|unshift|concat|splice)\\s*\\(`).test(code)) {
           out.push(`X2 ${rel}: dynamic tool array mutation on ${varName}`);
-          continue;
+          return;
         }
         const decl = new RegExp(`\\b(?:const|let|var)\\s+${varName}\\s*=\\s*\\[`, 'g').exec(code);
         let parsed = decl ? countArrayTopLevel(decl.index + decl[0].length - 1) : null;
@@ -169,9 +180,76 @@ export function checkRemindGates(files) {
             if (retMatch) parsed = countArrayTopLevel(retMatch.index + retMatch[0].length - 1);
           }
         }
-        if (parsed && (parsed.hasSpread || parsed.elements > 2)) {
+        if (!parsed) {
+          out.push(`X2 ${rel}: unresolved dynamic tool loop over ${varName}`);
+        } else if (parsed.hasSpread || parsed.elements > 2) {
           out.push(`X2 ${rel}: excess tool registrations in ${varName} (${parsed.elements})`);
         }
+      };
+
+      const checkedVars = new Set();
+      for (const m of code.matchAll(/\.\s*(?:map|forEach)\s*\(/g)) {
+        const paren = sliceBalanced(m.index + m[0].length - 1, '(', ')');
+        if (!paren || !/\btools\.register\s*\(/.test(paren.body)) continue;
+        looped = true;
+        const prefixSlice = code.slice(0, m.index).trimEnd();
+        if (prefixSlice.endsWith(']')) {
+          let open = -1;
+          let depth = 0;
+          for (let j = prefixSlice.length - 1; j >= 0; j -= 1) {
+            if (prefixSlice[j] === ']') depth += 1;
+            else if (prefixSlice[j] === '[') {
+              depth -= 1;
+              if (depth === 0) { open = j; break; }
+            }
+          }
+          const parsed = open >= 0 ? countArrayTopLevel(open) : null;
+          if (!parsed || parsed.hasSpread || parsed.elements > 2) {
+            out.push(`X2 ${rel}: excess tool registrations in inline array (${parsed?.elements ?? '?'})`);
+          }
+          continue;
+        }
+        const varMatch = prefixSlice.match(/([A-Za-z_$][A-Za-z0-9_$]*)$/);
+        if (!varMatch) {
+          out.push(`X2 ${rel}: dynamic tool registration loop`);
+          continue;
+        }
+        if (!checkedVars.has(varMatch[1])) {
+          checkedVars.add(varMatch[1]);
+          checkArrayVarStatic(varMatch[1]);
+        }
+      }
+      for (const m of code.matchAll(/\bfor\s*\(/g)) {
+        const header = sliceBalanced(m.index + m[0].length - 1, '(', ')');
+        if (!header) continue;
+        let idx = header.end;
+        while (idx < code.length && /\s/.test(code[idx])) idx += 1;
+        let body = '';
+        if (code[idx] === '{') {
+          body = sliceBalanced(idx, '{', '}')?.body || '';
+        } else {
+          const endSemi = code.indexOf(';', idx);
+          body = endSemi >= 0 ? code.slice(idx, endSemi + 1) : code.slice(idx);
+        }
+        if (!/\btools\.register\s*\(/.test(body)) continue;
+        looped = true;
+        const ofMatch = header.body.match(/^\(\s*(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s+of\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\)$/);
+        if (!ofMatch) {
+          out.push(`X2 ${rel}: dynamic for-loop tool registration`);
+          continue;
+        }
+        if (!checkedVars.has(ofMatch[1])) {
+          checkedVars.add(ofMatch[1]);
+          checkArrayVarStatic(ofMatch[1]);
+        }
+      }
+
+      if (regCalls > 2 || (looped && regCalls > 1)) {
+        out.push(`X2 ${rel}: excess tools.register calls (${regCalls})`);
+      }
+      const toolNames = [...code.matchAll(/\bname\s*:\s*['"`]([^'"`]+)['"`]/g)].map((m) => m[1]);
+      if (toolNames.length > 2 || toolNames.some((n) => n !== 'slate_propose' && n !== 'slate_record')) {
+        out.push(`X2 ${rel}: unexpected tool registrations (${toolNames.join(', ')})`);
       }
     }
     // X22: out-of-session LLM calls only in src/learn/llm.js, with purpose and without sessionId.

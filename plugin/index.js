@@ -612,6 +612,7 @@ export function createSlateEngine(ctx, options) {
         index,
         projects,
         getSettings,
+        isReady: () => preloaded || managedStore.isPreloaded?.(),
         now,
         onHandoff: (brief) => {
           if (disposed) return;
@@ -638,7 +639,11 @@ export function createSlateEngine(ctx, options) {
           hub?.markDirty();
         },
       });
-      const off = mountReminderHooks(hookCtx, reminders, deliverer, { handoffPlanner });
+      const off = mountReminderHooks(hookCtx, reminders, deliverer, {
+        handoffPlanner,
+        isReady: () => preloaded || managedStore.isPreloaded?.(),
+        ensureReady: () => preloadPromise,
+      });
       hooksMounted = true;
       hub.markDirty();
       return () => {

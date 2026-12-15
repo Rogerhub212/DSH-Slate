@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,6 +13,7 @@ import { createUserMessageCache } from '../src/docs/user-messages.js';
 import { mountWriteTools, SLATE_TOOL_NAMES } from '../src/docs/write-tools.js';
 import { buildHandoffBrief, createHandoffPlanner, HANDOFF_MAX_CHARS } from '../src/handoff/brief.js';
 import { mountReminderHooks } from '../src/remind/deliver.js';
+import { createReminderEngine } from '../src/remind/engine.js';
 import { createIdentityResolver } from '../src/identity.js';
 import { DEFAULT_SETTINGS, resolveSettings } from '../src/settings.js';
 import { createSessionIndex, createTracker } from '../src/tracker.js';
@@ -163,19 +164,22 @@ test('write-tools: static 2 tools, SPEC quote enforcement, test-count guard, sup
     assert.equal(okRec.expectedPassCount, 66);
 
     // 4. Decision add + supersede emits slate/decision-superseded via setImmediate (never slate/milestone-completed).
-    await propose.execute({
+    const addedDec = JSON.parse(await propose.execute({
       section: 'decision',
       action: 'add',
       id: 'dec-legacy-json',
       text: 'Old JSON storage choice',
       quote: 'Use PostgreSQL',
       userMessageId: 'um-spec-1',
-    }, exec);
+    }, exec));
+    assert.equal(addedDec.ok, true);
+    assert.notEqual(addedDec.itemId, 'dec-legacy-json', 'add generates host-controlled ID');
+    const decLegacyId = addedDec.itemId;
     // Unquoted supersede creating active replacement must be blocked (P1-3).
     const blockedSuper = JSON.parse(await propose.execute({
       section: 'decision',
       action: 'supersede',
-      id: 'dec-legacy-json',
+      id: decLegacyId,
       text: 'Superseded JSON choice',
       replacementSummary: 'Use PostgreSQL primary store',
     }, exec));
@@ -185,7 +189,7 @@ test('write-tools: static 2 tools, SPEC quote enforcement, test-count guard, sup
     const okSuper = JSON.parse(await propose.execute({
       section: 'decision',
       action: 'supersede',
-      id: 'dec-legacy-json',
+      id: decLegacyId,
       text: 'Superseded JSON choice',
       replacementSummary: 'Use PostgreSQL primary store',
       quote: 'Use PostgreSQL',
@@ -196,7 +200,7 @@ test('write-tools: static 2 tools, SPEC quote enforcement, test-count guard, sup
     await new Promise((r) => setImmediate(r));
     const supEv = emitted.find((e) => e.name === 'slate/decision-superseded');
     assert.equal(supEv?.payload?.version, 1);
-    assert.equal(supEv?.payload?.decisionId, 'dec-legacy-json');
+    assert.equal(supEv?.payload?.decisionId, decLegacyId);
     assert.equal(supEv?.payload?.oldSummary, 'Old JSON storage choice');
     assert.equal(supEv?.payload?.replacementSummary, 'Use PostgreSQL primary store');
     assert.equal(emitted.some((e) => e.name === 'slate/milestone-completed'), false);
@@ -488,11 +492,11 @@ test('review regressions P0-1/P1-3/P1-4/P1-5/P1-6/P1-7: locks, quotes, host evid
     assert.equal(snap0.doc.decision.length, 0);
     assert.equal(snap0.edits.length, 0);
 
-    // P1-2: Host-captured evidence ONLY (model args alone cannot satisfy completed or raise baseline); skipped tests pass!
+    // P1-1 (R3) & P1-2: Host-captured evidence ONLY (even when baseline is null, completed requires passing host test counts!)
     rec.evidence = [];
     const fakeNoHost = JSON.parse(await defRecord.execute({ text: 'Claim 66 without host run', evidence: '66/66 passed', completed: true }, exec));
-    assert.equal(fakeNoHost.ok, true, 'when baseline null, completed without host evidence records without raising baseline');
-    assert.equal(fakeNoHost.expectedPassCount, null, 'model args must never raise expectedPassCount');
+    assert.equal(fakeNoHost.blocked, true, 'when baseline null, completed without host test evidence must still be blocked');
+    assert.equal(fakeNoHost.reason, 'missing-passing-evidence');
 
     // Host records 50/50 passed -> sets baseline 50. Skipped test pass (50 passed, 53 total, exit 0) ALSO succeeds!
     rec.evidence = [{ id: 'ev-init', status: 'passed', exitCode: 0, counts: { passed: 50, total: 53 } }];
@@ -550,22 +554,23 @@ test('review regressions P0-1/P1-3/P1-4/P1-5/P1-6/P1-7: locks, quotes, host evid
     assert.equal((await managedStore.readProject(pid)).doc.contextMeta.expectedPassCount, 50);
 
     // P1-1: Updating an existing quoted decision without a fresh user quote MUST be rejected, leaving quote & text untouched!
-    await defPropose.execute({
+    const updAdded = JSON.parse(await defPropose.execute({
       section: 'decision',
       action: 'add',
-      id: 'dec-upd-check',
       text: 'Keep original quoted rule',
       quote: 'Switch storage to PostgreSQL only',
-    }, exec);
+    }, exec));
+    assert.equal(updAdded.ok, true);
+    const updTargetId = updAdded.itemId;
     const editsCountBefore = (await managedStore.readProject(pid)).edits.length;
     const updBlocked = JSON.parse(await defPropose.execute({
       section: 'decision',
       action: 'update',
-      id: 'dec-upd-check',
+      id: updTargetId,
       text: 'Model silently changed rule',
     }, exec));
     assert.equal(updBlocked.blocked, true);
-    const decAfterBlocked = (await managedStore.readProject(pid)).doc.decision.find((d) => d.id === 'dec-upd-check');
+    const decAfterBlocked = (await managedStore.readProject(pid)).doc.decision.find((d) => d.id === updTargetId);
     assert.equal(decAfterBlocked.text, 'Keep original quoted rule');
     assert.equal(decAfterBlocked.source, 'user-quote');
     assert.equal((await managedStore.readProject(pid)).edits.length, editsCountBefore);
@@ -617,13 +622,15 @@ test('review regressions P0-1/P1-3/P1-4/P1-5/P1-6/P1-7: locks, quotes, host evid
 
     // P1-5 & P1-7: Approval re-checks expectedPassCount and emits accurate supersede event (actual decisionId + replacementSummary).
     await managedStore.setAutonomy(pid, 'auto');
-    await defPropose.execute({
+    const addedReal = JSON.parse(await defPropose.execute({
       section: 'decision',
       action: 'add',
       id: 'dec-real-id',
       text: 'Initial SQLite choice',
       quote: 'Switch storage to PostgreSQL only',
-    }, exec);
+    }, exec));
+    assert.equal(addedReal.ok, true);
+    const realDecisionId = addedReal.itemId;
     await managedStore.setAutonomy(pid, 'confirm');
     rec.evidence = [{ id: 'ev-55', status: 'passed', exitCode: 0, counts: { passed: 55, total: 55 } }];
     const pendComplete = JSON.parse(await defRecord.execute({ text: 'Done 55', evidence: '55/55 passed', completed: true }, exec));
@@ -648,8 +655,8 @@ test('review regressions P0-1/P1-3/P1-4/P1-5/P1-6/P1-7: locks, quotes, host evid
     const approvedSuper = await eng.endpoints.approvePendingEdit({ projectId: pid, editId: pendSuper.editId });
     assert.equal(approvedSuper.ok, true);
     await new Promise((r) => setImmediate(r));
-    const apprEv = emitted.find((e) => e.name === 'slate/decision-superseded' && e.payload.decisionId === 'dec-real-id');
-    assert.ok(apprEv, 'approval path emits real decisionId dec-real-id');
+    const apprEv = emitted.find((e) => e.name === 'slate/decision-superseded' && e.payload.decisionId === realDecisionId);
+    assert.ok(apprEv, 'approval path emits real host decisionId');
     assert.equal(apprEv.payload.oldSummary, 'Initial SQLite choice');
     assert.equal(apprEv.payload.replacementSummary, 'PostgreSQL only store');
     eng.dispose();
@@ -1022,5 +1029,310 @@ test('round-2 regressions P1-5/P1-6/P1-7/P2-1/P2-4: alias migration settings, ti
     const updatedDec = (await tsEngine.managedStore.readProject(pidTs)).doc.decision.find((d) => d.id === 'dec-ts-1');
     assert.equal(tsEv.payload.at, new Date(updatedDec.supersededAt).toISOString());
     tsEngine.dispose();
+  });
+});
+
+test('round-3 regressions P0-1/P1-1..P1-9/P2-2..P2-5: tx recovery, evidence truth, disk schema, handoff readiness, step reinject, sanitization & undo', async () => {
+  await withTempDir(async (dir) => {
+    // P0-1 + P1-3 + P2-3: Multi-file tx.pending.json two-instance locked recovery & disk schema shape (context object).
+    const pidTx = 'ptx11112222333344';
+    const storeA = createManagedDocStore({ dshHome: dir, now: () => 1700500000000 });
+    await storeA.mutateDoc(pidTx, (doc) => {
+      doc.context.push({ id: 'ctx-1', text: 'Initial context', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 });
+    }, { targetPath: 'context', expectedPassCount: 42 });
+
+    const docsRoot = join(dir, 'storages', 'dsh-slate', 'v3', 'docs');
+    const docPathOnDisk = join(docsRoot, encodeURIComponent(pidTx), 'doc.json');
+    const rawDiskDoc = JSON.parse(readFileSync(docPathOnDisk, 'utf8'));
+    assert.equal(Array.isArray(rawDiskDoc.context), false, 'P1-3: disk doc.json stores context as spec object');
+    assert.equal(rawDiskDoc.context.expectedPassCount, 42);
+    assert.equal(rawDiskDoc.context.items[0].id, 'ctx-1');
+
+    // Also verify doc-level mutateDoc immediate undo works (P1-3 + undo hash stability).
+    const docEdit = await storeA.mutateDoc(pidTx, (doc) => {
+      doc.context.push({ id: 'ctx-2', text: 'Temporary context item', source: 'agent', status: 'active', createdAt: 2, updatedAt: 2 });
+    }, { targetPath: 'doc' });
+    assert.ok(docEdit.edit?.id);
+    const undoneDocEdit = await storeA.undoLastEdit(pidTx);
+    assert.equal(undoneDocEdit.ok, true, 'P1-3: doc-level edit undo succeeds immediately');
+    assert.equal((await storeA.readProject(pidTx)).doc.context.length, 1);
+
+    // Simulate crashed committed multi-file tx.pending.json and race two fresh instances reading/preloading under lock.
+    const txPath = join(docsRoot, encodeURIComponent(pidTx), 'tx.pending.json');
+    writeFileSync(txPath, JSON.stringify({
+      version: 1,
+      committed: true,
+      files: {
+        doc: {
+          version: 1,
+          spec: [],
+          context: { items: [{ id: 'ctx-recovered', text: 'Recovered context', source: 'user', status: 'active', createdAt: 3, updatedAt: 3 }], expectedPassCount: 77 },
+          decision: [],
+          progress: [],
+        },
+        meta: { projectId: pidTx, version: 1, managed: true, expectedPassCount: 77, updatedAt: 1700500001000 },
+      },
+    }));
+    const storeB1 = createManagedDocStore({ dshHome: dir, now: () => 1700500002000 });
+    const storeB2 = createManagedDocStore({ dshHome: dir, now: () => 1700500002000 });
+    const [snapB1, snapB2] = await Promise.all([
+      storeB1.readProject(pidTx),
+      storeB2.preloadAll().then(() => storeB2.readProject(pidTx)),
+    ]);
+    assert.equal(existsSync(txPath), false, 'P0-1: tx.pending.json removed after recovery');
+    assert.equal(snapB1.doc.context[0].id, 'ctx-recovered');
+    assert.equal(snapB2.doc.context[0].id, 'ctx-recovered');
+    assert.equal(snapB2.meta.expectedPassCount, 77);
+
+    // P2-3: syncBackfillHandoff uses bundled write; simulated tx.pending.json recovery keeps handoffs synced.
+    await storeB2.appendHandoff(pidTx, { id: 'ho-sync', sessionId: 's-sync', sessionTitle: 'sync', at: 10, backfilled: true, synced: false, items: [{ section: 'stage', text: 'Stage item' }] });
+    const syncRes = await storeB2.syncBackfillHandoff(pidTx, 'ho-sync');
+    assert.equal(syncRes.ok, true);
+    assert.equal((await storeB2.readProject(pidTx)).handoffs[0].synced, true);
+
+    // P1-4: Alias migration tombstone redirect + verification.
+    const aliasOld = 'alias_old_dir_1234';
+    const aliasNew = 'pcanonical_99990000';
+    const aliasStore = createManagedDocStore({ dshHome: dir, now: () => 1700500010000 });
+    await aliasStore.setAutonomy(aliasOld, 'confirm');
+    await aliasStore.mutateDoc(aliasOld, (doc) => {
+      doc.context.push({ id: 'ctx-alias', text: 'From old dir', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 });
+    }, { targetPath: 'context', expectedPassCount: 55 });
+    const mig = await aliasStore.migrateByAliases(aliasNew, [aliasOld]);
+    assert.deepEqual(mig.migrated, [aliasOld]);
+    assert.equal(existsSync(join(docsRoot, encodeURIComponent(aliasOld))), false);
+    assert.equal(existsSync(join(docsRoot, `${encodeURIComponent(aliasOld)}.migrated.json`)), true, 'P1-4: tombstone exists');
+    const viaOldLock = await aliasStore.readProject(aliasOld);
+    assert.equal(viaOldLock.doc.context[0].id, 'ctx-alias');
+    assert.equal(viaOldLock.meta.expectedPassCount, 55);
+
+    // P1-1 + P1-7 + P2-5: Write-tools tests w/o counts stop borrowing older test counts; lint keeps counts; agent-note source; ID checks.
+    const wtDir = join(dir, 'wt-test');
+    const wtRepo = makeFakeRepo(wtDir);
+    const identity = createIdentityResolver({ now: () => 1700500020000 });
+    const { projectId: wtPid } = await identity.resolveCwd(wtRepo);
+    const wtStore = createManagedDocStore({ dshHome: dir, now: () => 1700500020000 });
+    await wtStore.mutateDoc(wtPid, () => {}, { targetPath: 'context' });
+    const wtIndex = createSessionIndex();
+    const wtRec = wtIndex.ensure('sess-wt');
+    wtRec.projectId = wtPid;
+    wtRec.cwd = wtRepo;
+    const wtMsgs = createUserMessageCache({ dshHome: dir, now: () => 1700500020000 });
+    wtMsgs.record('sess-wt', { id: 'um-wt', seq: 1, at: 1000, text: 'Keep decision clean and verified' });
+    const wtTools = {};
+    mountWriteTools({ tools: { register(t) { wtTools[t.name] = t; return () => {}; } } }, {
+      managedStore: wtStore,
+      userMessageCache: wtMsgs,
+      identity,
+      index: wtIndex,
+      getSettings: () => ({ ...DEFAULT_SETTINGS }),
+      now: () => 1700500020000,
+    });
+    const wtExec = { agent: { id: 'sess-wt', session: { id: 'sess-wt', cwd: wtRepo } } };
+
+    // Passing test without counts stops borrowing older 88-pass evidence!
+    wtRec.evidence = [
+      { id: 'ev-old', command: 'npm test', status: 'passed', exitCode: 0, counts: { passed: 88, total: 88 } },
+      { id: 'ev-nocounts', command: 'npm test', status: 'passed', exitCode: 0 },
+    ];
+    const blockedNoCounts = JSON.parse(await wtTools.slate_record.execute({ text: 'Done after pass w/o counts', completed: true }, wtExec));
+    assert.equal(blockedNoCounts.blocked, true, 'P1-1: test pass without counts must stop borrowing older pass counts');
+    assert.equal(blockedNoCounts.reason, 'missing-passing-evidence');
+
+    // Non-test lint AFTER passing test keeps older test counts!
+    wtRec.evidence = [
+      { id: 'ev-test', command: 'npm test', status: 'passed', exitCode: 0, counts: { passed: 88, total: 88 } },
+      { id: 'ev-lint', command: 'npm run lint', status: 'passed', exitCode: 0 },
+    ];
+    const okAfterLint = JSON.parse(await wtTools.slate_record.execute({ text: 'Done after lint', completed: true }, wtExec));
+    assert.equal(okAfterLint.ok, true);
+    assert.equal(okAfterLint.expectedPassCount, 88);
+
+    // Non-completed record without host evidence uses agent-note source, never 'evidence'.
+    wtRec.evidence = [];
+    const noteOnly = JSON.parse(await wtTools.slate_record.execute({ text: 'WIP note', evidence: '99/99 fake passed', completed: false }, wtExec));
+    assert.equal(noteOnly.ok, true);
+    const wtState = await wtStore.readProject(wtPid);
+    assert.equal(wtState.doc.progress.at(-1).source, 'agent-note', 'P1-1: model evidence arg alone must not store source=evidence');
+
+    // P1-7 & P2-5: Invalid ID format rejected; add allocates host ID.
+    const badId = await wtTools.slate_propose.execute({ section: 'decision', action: 'update', id: '../evil', text: 'x', quote: 'Keep decision clean and verified' }, wtExec);
+    assert.match(badId, /invalid id format/);
+    const addRes = JSON.parse(await wtTools.slate_propose.execute({ section: 'decision', action: 'add', id: 'caller-supplied', text: 'Host chooses ID', quote: 'Keep decision clean and verified' }, wtExec));
+    assert.equal(addRes.ok, true);
+    assert.notEqual(addRes.itemId, 'caller-supplied');
+    assert.match(addRes.itemId, /^dec_[a-f0-9]{10}$/);
+
+    // P1-2 & P1-9: approvePendingEdit requires passing evidence under positive baseline AND immediate undo works after supersede approval!
+    await wtStore.setAutonomy(wtPid, 'confirm');
+    const pendBadRec = await wtStore.recordPendingEdit(wtPid, {
+      targetPath: 'progress',
+      op: 'record:complete',
+      hasPassingEvidence: false,
+      updater: (doc) => { doc.progress.push({ id: 'pr-x', text: 'Done', source: 'agent', status: 'active', createdAt: 1, updatedAt: 1 }); },
+    });
+    const rejNoEv = await wtStore.approvePendingEdit(wtPid, pendBadRec.edit.id);
+    assert.equal(rejNoEv.ok, false);
+    assert.equal(rejNoEv.reason, 'missing-passing-evidence');
+
+    // Supersede decision under confirm autonomy -> approve -> immediately undo!
+    const supPend = JSON.parse(await wtTools.slate_propose.execute({
+      section: 'decision',
+      action: 'supersede',
+      id: addRes.itemId,
+      text: 'Replace initial decision',
+      replacementSummary: 'Replacement verified decision',
+      quote: 'Keep decision clean and verified',
+    }, wtExec));
+    assert.equal(supPend.status, 'pending');
+    const apprSup = await wtStore.approvePendingEdit(wtPid, supPend.editId);
+    assert.equal(apprSup.ok, true);
+    const undoApprSup = await wtStore.undoLastEdit(wtPid, { editId: supPend.editId });
+    assert.equal(undoApprSup.ok, true, 'P1-9: immediate undo succeeds after approvePendingEdit');
+    const postUndoState = await wtStore.readProject(wtPid);
+    assert.equal(postUndoState.doc.decision.find((d) => d.id === addRes.itemId)?.status, 'active');
+
+    // P2-4: Duplicate promoteInjectionToRule & toggleRule off stays inactive across fresh reload!
+    await wtStore.appendInjection(wtPid, { id: 'inj-dup', kind: 'handoff', summary: 'No raw eval', body: 'Never use eval', reason: 'rule', muted: false, at: 10 });
+    const pr1 = await wtStore.promoteInjectionToRule(wtPid, 'inj-dup', 'Never use eval');
+    const pr2 = await wtStore.promoteInjectionToRule(wtPid, 'inj-dup', 'Never use eval');
+    assert.equal(pr1.rule.id, pr2.rule.id);
+    await wtStore.toggleRule(wtPid, pr1.rule.id, false);
+    const storeReloaded = createManagedDocStore({ dshHome: dir });
+    const reloaded = await storeReloaded.readProject(wtPid);
+    assert.equal(reloaded.rules.filter((r) => r.id === pr1.rule.id).length, 1);
+    assert.equal(reloaded.rules.find((r) => r.id === pr1.rule.id).active, false);
+
+    // P1-5 & P2-2: Failed test + newer passing lint preserves failed test in backfill; isolated triggers!
+    const nowMs = 1700600000000;
+    const pidBf = 'pbf11112222333344';
+    const bfStore = createManagedDocStore({ dshHome: dir, now: () => nowMs - 1000 });
+    await bfStore.mutateDoc(pidBf, (doc) => {
+      doc.progress.push({ id: 'pr-now', text: 'Fresh stage', source: 'user', status: 'active', createdAt: nowMs - 1000, updatedAt: nowMs - 1000 });
+    }, { targetPath: 'progress' });
+    const bfIdx = createSessionIndex({ onChange: () => {} });
+    const bfSess = bfIdx.ensure('s-bf-cur');
+    bfSess.projectId = pidBf;
+    bfSess.turn = 1;
+    const bfPeer = bfIdx.ensure('s-bf-peer');
+    bfPeer.projectId = pidBf;
+    bfPeer.evidence = [
+      { id: 'ev-fail-test', command: 'npm test', status: 'failed', exitCode: 1, summary: 'npm test failed 2', at: nowMs - 500 },
+      { id: 'ev-pass-lint', command: 'npm run lint', status: 'passed', exitCode: 0, summary: 'eslint clean', at: nowMs - 100 },
+    ];
+    const bfRes = buildHandoffBrief({ sessionId: 's-bf-cur', managedStore: bfStore, index: bfIdx, nowMs });
+    assert.ok(bfRes.text.includes('npm test failed 2') && bfRes.text.includes('exit 1'), 'P1-5: failed test not masked by later passing lint');
+
+    // P2-2: Isolated triggers (1: fresh with no captures -> no backfill; 2: >24h only; 3: new-commit-only).
+    const pidIso = 'piso1111222233334';
+    const isoStoreFresh = createManagedDocStore({ dshHome: dir, now: () => nowMs - 3600 * 1000 });
+    await isoStoreFresh.mutateDoc(pidIso, (doc) => {
+      doc.progress.push({ id: 'pr-iso', text: 'Recent clean stage', source: 'user', status: 'active', createdAt: nowMs - 3600 * 1000, updatedAt: nowMs - 3600 * 1000 });
+    }, { targetPath: 'progress' });
+    const isoIdx = createSessionIndex({ onChange: () => {} });
+    isoIdx.ensure('s-iso').projectId = pidIso;
+    const isoProjects = new Map([[pidIso, { name: 'IsoName', kind: 'git', lastCommit: { at: nowMs - 7200 * 1000, subject: 'older commit' } }]]);
+    const noBf = buildHandoffBrief({ sessionId: 's-iso', managedStore: isoStoreFresh, index: isoIdx, projects: isoProjects, nowMs });
+    assert.equal(noBf.backfilled, false, 'P2-2: <24h with only older commit does not backfill');
+    isoProjects.get(pidIso).lastCommit = { at: nowMs - 100, subject: 'newer commit triggers backfill' };
+    const commitBf = buildHandoffBrief({ sessionId: 's-iso', managedStore: isoStoreFresh, index: isoIdx, projects: isoProjects, nowMs });
+    assert.equal(commitBf.backfilled, true, 'P2-2: new-commit-only triggers backfill');
+
+    // >24h only trigger (older commit becomes eligible once progress >24h stale).
+    isoProjects.get(pidIso).lastCommit = { at: nowMs - 7200 * 1000, subject: 'commit before 24h boundary' };
+    const stale24hBf = buildHandoffBrief({
+      sessionId: 's-iso',
+      managedStore: isoStoreFresh,
+      index: isoIdx,
+      projects: isoProjects,
+      nowMs: nowMs + 25 * 3600 * 1000,
+    });
+    assert.equal(stale24hBf.backfilled, true, 'P2-2: >24h stale only triggers backfill');
+
+    // P1-8: Real createReminderEngine().planStep() ignores historical notices/handoffs after assistant reply!
+    const remIdx = createSessionIndex({ onChange: () => {} });
+    remIdx.ensure('s-rem').projectId = pidIso;
+    remIdx.get('s-rem').turnOpen = true;
+    const remEngine = createReminderEngine({
+      index: remIdx,
+      dshHome: dir,
+      getSettings: () => ({ ...DEFAULT_SETTINGS, remind: { enabled: true, level: 'balanced' } }),
+    });
+    const planOut = remEngine.planStep('s-rem', null, [
+      { role: 'user', content: 'hi' },
+      { role: 'user', content: 'strata notice', source: { kind: 'strata', form: 'notice' } },
+      { role: 'assistant', content: 'working' },
+      { role: 'user', id: 'ho_hist', content: 'handoff', source: { kind: 'dsh-slate', form: 'notice', purpose: 'handoff' } },
+      { role: 'assistant', content: 'done' },
+    ]);
+    assert.deepEqual(planOut.reinject, [], 'P1-8: never reinjects historical handoff after assistant step');
+
+    // P1-6: Cold-start pre-step awaits ensureReady() before calling handoffPlanner!
+    let resolveReady;
+    const readyGate = new Promise((r) => { resolveReady = r; });
+    let isPreloaded = false;
+    const coldHooks = new Map();
+    const coldPlanner = createHandoffPlanner({
+      managedStore: isoStoreFresh,
+      index: isoIdx,
+      projects: isoProjects,
+      getSettings: () => ({ ...DEFAULT_SETTINGS }),
+      isReady: () => isPreloaded,
+      now: () => nowMs,
+    });
+    assert.equal(coldPlanner('s-iso', { deriveMessages: () => [{ role: 'user', content: 'Go' }] }, []), null);
+    mountReminderHooks(
+      { on: (n, fn) => { coldHooks.set(n, fn); return () => {}; } },
+      { planStep: () => ({ messages: null, reinject: [] }) },
+      null,
+      {
+        handoffPlanner: coldPlanner,
+        isReady: () => isPreloaded,
+        ensureReady: () => readyGate,
+      },
+    );
+    const coldPreStep = coldHooks.get('agent/pre-step');
+    const stepPromise = coldPreStep(
+      { agent: { id: 's-iso', session: { id: 's-iso', deriveMessages: () => [{ role: 'user', content: 'Go' }] } } },
+      async () => ({ kind: 'enter', messages: [{ role: 'user', content: 'Go' }] }),
+    );
+    isPreloaded = true;
+    resolveReady();
+    const coldDecision = await stepPromise;
+    assert.equal(coldDecision.messages.some((m) => m.source?.purpose === 'handoff'), true, 'P1-6: waits for ensureReady and delivers turn-1 handoff');
+
+    // P1-7: getOverlayState strict whitelist strips unwhitelisted fields & scrubs private project name!
+    const privEngine = createSlateEngine({ get: () => undefined }, { dshHome: dir, now: () => nowMs, setTimer: () => null });
+    await privEngine.managedStore.preloadAll();
+    const pidPriv = 'p1234567890abcdef';
+    privEngine.projects.set(pidPriv, { name: 'TopSecretAlpha', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    await privEngine.managedStore.mutateDoc(pidPriv, (doc) => {
+      doc.decision.push({
+        id: 'dec-priv',
+        text: 'Decision inside TopSecretAlpha repo',
+        source: 'user-quote',
+        status: 'active',
+        createdAt: 1,
+        updatedAt: 1,
+        __secretExtra: 'MUST_NOT_LEAK',
+      });
+    }, { targetPath: 'decision' });
+    await privEngine.managedStore.appendHandoff(pidPriv, {
+      id: 'ho-priv',
+      sessionId: 's-priv',
+      sessionTitle: 'Fix bug in TopSecretAlpha',
+      at: nowMs,
+      backfilled: false,
+      synced: false,
+      items: [],
+      __rawHiddenField: 'HIDDEN',
+    });
+    const ov = await privEngine.endpoints.getOverlayState({ projectId: pidPriv });
+    const ovStr = JSON.stringify(ov);
+    assert.equal(ovStr.includes('TopSecretAlpha'), false, 'P1-7: private project name scrubbed in overlay state');
+    assert.equal(ovStr.includes('__secretExtra'), false, 'P1-7: unwhitelisted doc item fields stripped');
+    assert.equal(ovStr.includes('MUST_NOT_LEAK'), false);
+    assert.equal(ovStr.includes('__rawHiddenField'), false, 'P1-7: unwhitelisted handoff fields stripped');
+    privEngine.dispose();
   });
 });

@@ -15,6 +15,22 @@ import { NOTICE_FORM, NOTICE_SOURCE_KIND } from '../remind/text.js';
 export const HANDOFF_MAX_CHARS = 800;
 export const BACKFILL_STALE_MS = 24 * 3600 * 1000;
 const ATTEMPTED_SESSION_CAP = 500;
+const TEST_CMD_RE = /\b(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+test)\b|\b(?:node\s+--test|vitest|jest|pytest|cargo\s+test|go\s+test|ctest|phpunit|rspec|mocha|ava|tap|unittest|tox|nox|mvn\s+test|gradle\s+test|dotnet\s+test|flutter\s+test|swift\s+test)\b/i;
+
+function scrubPrivateNames(text, privateNames = []) {
+  let out = String(text ?? '');
+  if (!out || !Array.isArray(privateNames) || privateNames.length === 0) return out;
+  const names = [...new Set(privateNames.map((n) => (typeof n === 'string' ? n.trim() : '')).filter((n) => n.length >= 2))]
+    .sort((a, b) => b.length - a.length);
+  for (const name of names) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const pattern = /^[A-Za-z0-9_-]+$/.test(name)
+      ? new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'gi')
+      : new RegExp(escaped, 'gi');
+    out = out.replace(pattern, '[project]');
+  }
+  return out;
+}
 
 export const HANDOFF_DECLARATION = Object.freeze({
   zh: '【Slate 自动交接，不是用户发的】',
@@ -103,7 +119,22 @@ function formatEvidenceOutcome(ev) {
   return 'status unknown';
 }
 
-function collectBackfill({ projectId, sessionId, index, projects }) {
+function isTestEvidence(ev) {
+  if (!ev || typeof ev !== 'object') return false;
+  if (ev.counts && (Number.isInteger(ev.counts.passed) || Number.isInteger(ev.counts.failed))) return true;
+  if (TEST_CMD_RE.test(String(ev.command || ''))) return true;
+  return false;
+}
+
+function isFailedEvidence(ev) {
+  if (!ev || typeof ev !== 'object') return false;
+  if (ev.status === 'failed') return true;
+  if (typeof ev.exitCode === 'number' && Number.isFinite(ev.exitCode) && ev.exitCode !== 0) return true;
+  if (Number.isInteger(ev.counts?.failed) && ev.counts.failed > 0) return true;
+  return false;
+}
+
+function collectBackfill({ projectId, sessionId, index, projects, privateNames = [] }) {
   if (!projectId || projectId === UNASSIGNED_ID || !index) return [];
   const currentRec = sessionId ? index.get(sessionId) : null;
   const peers = [...index.values()]
@@ -111,35 +142,50 @@ function collectBackfill({ projectId, sessionId, index, projects }) {
     .sort((a, b) => (b.lastEventAt || b.updatedAt || 0) - (a.lastEventAt || a.updatedAt || 0));
 
   const out = [];
-  let bestEvidence = null;
+  let bestTest = null;
+  let bestCheck = null;
   for (const peer of peers) {
     const peerAt = peer.lastEventAt || peer.updatedAt || 0;
-    const title = sanitizeExportText(peer.eventTitle || peer.listTitle || peer.firstUserText || peer.id, 40);
+    const rawTitle = sanitizeExportText(peer.eventTitle || peer.listTitle || peer.firstUserText || peer.id, 40);
+    const title = scrubPrivateNames(rawTitle, privateNames);
     const evList = Array.isArray(peer.evidence) ? peer.evidence : [];
     for (const ev of evList) {
       if (!ev || typeof ev !== 'object' || ev.interesting === false) continue;
       const evAt = (typeof ev.at === 'number' && Number.isFinite(ev.at) && ev.at > 0) ? ev.at : peerAt;
-      const evSummary = sanitizeExportText(ev.summary || ev.command || '', 110);
+      const evSummary = scrubPrivateNames(sanitizeExportText(ev.summary || ev.command || '', 110), privateNames);
       if (!evSummary) continue;
-      if (!bestEvidence || evAt > bestEvidence.at) {
-        bestEvidence = {
-          kind: 'evidence',
-          at: evAt,
-          text: `${title}: ${evSummary} (${formatEvidenceOutcome(ev)})`,
-          sourceTag: 'recent-capture',
-        };
+      const entry = {
+        kind: 'evidence',
+        at: evAt,
+        failed: isFailedEvidence(ev),
+        text: `${title}: ${evSummary} (${formatEvidenceOutcome(ev)})`,
+        sourceTag: 'recent-capture',
+      };
+      if (isTestEvidence(ev)) {
+        if (!bestTest || evAt > bestTest.at) bestTest = entry;
+      } else if (!bestCheck || evAt > bestCheck.at) {
+        bestCheck = entry;
       }
     }
   }
+  const bestEvidence = bestTest || bestCheck;
   if (bestEvidence) {
     out.push(bestEvidence);
+    if (bestTest && bestCheck?.failed && bestCheck.at > bestTest.at) {
+      out.push({
+        kind: 'issue',
+        at: bestCheck.at,
+        text: bestCheck.text,
+        sourceTag: bestCheck.sourceTag,
+      });
+    }
   }
 
   for (const peer of peers.slice(0, 3)) {
     const peerAt = peer.lastEventAt || peer.updatedAt || 0;
-    const title = sanitizeExportText(peer.eventTitle || peer.listTitle || peer.firstUserText || peer.id, 40);
+    const title = scrubPrivateNames(sanitizeExportText(peer.eventTitle || peer.listTitle || peer.firstUserText || peer.id, 40), privateNames);
     if (!bestEvidence && peer.progress) {
-      const prog = sanitizeExportText(peer.progress, 120);
+      const prog = scrubPrivateNames(sanitizeExportText(peer.progress, 120), privateNames);
       if (prog) {
         out.push({
           kind: 'progress',
@@ -166,7 +212,7 @@ function collectBackfill({ projectId, sessionId, index, projects }) {
     }
   }
   if (bestCommit && Number.isFinite(bestCommit.at) && bestCommit.at > 0) {
-    const subj = sanitizeExportText(bestCommit.subject || '', 90);
+    const subj = scrubPrivateNames(sanitizeExportText(bestCommit.subject || '', 90), privateNames);
     out.push({
       kind: 'commit',
       at: bestCommit.at,
@@ -212,8 +258,12 @@ export function buildHandoffBrief({
   }
   const doc = snap?.doc || { spec: [], context: [], decision: [], progress: [] };
   const rules = Array.isArray(snap?.rules) ? snap.rules.filter((r) => r && r.active !== false) : [];
+  const privateNames = [
+    snap?.meta?.name,
+    projects?.get?.(projectId)?.name,
+  ].filter(Boolean);
 
-  const backfill = collectBackfill({ projectId, sessionId, index, projects });
+  const backfill = collectBackfill({ projectId, sessionId, index, projects, privateNames });
   const dismissals = snap?.meta?.conflictDismissals || [];
   const conflicts = detectParallelFileConflicts(projectId, index, nowMs)
     .filter((c) => !isConflictDismissed(c, dismissals));
@@ -327,14 +377,15 @@ export function buildHandoffBrief({
   const lines = [header];
   const includedItems = [];
   for (const it of items) {
-    const line = `- [${labels[it.section]}] ${it.text} (${it.sourceTag})`;
+    const cleanItemText = scrubPrivateNames(it.text, privateNames);
+    const line = `- [${labels[it.section]}] ${cleanItemText} (${it.sourceTag})`;
     const candidate = `${lines.join('\n')}\n${line}`;
     if (Array.from(candidate).length > effectiveMax) continue;
     lines.push(line);
-    includedItems.push(it);
+    includedItems.push({ ...it, text: cleanItemText });
   }
   if (includedItems.length === 0) {
-    const first = items[0];
+    const first = { ...items[0], text: scrubPrivateNames(items[0].text, privateNames) };
     const avail = effectiveMax - Array.from(header).length - 1;
     if (avail < 12) return null;
     const prefix = `- [${labels[first.section]}] `;
@@ -351,10 +402,13 @@ export function buildHandoffBrief({
       includedItems.push({ ...first, text: sentText });
     }
   }
-  const text = clampChars(lines.join('\n'), effectiveMax);
+  const text = clampChars(scrubPrivateNames(lines.join('\n'), privateNames), effectiveMax);
   const backfilled = includedItems.some((i) => i.isBackfill);
   const id = `ho_${createHash('sha256').update(`${projectId}:${sessionId}:${nowMs}`).digest('hex').slice(0, 12)}`;
-  const sessionTitle = sanitizeExportText(rec?.eventTitle || rec?.listTitle || rec?.firstUserText || sessionId, 60);
+  const sessionTitle = scrubPrivateNames(
+    sanitizeExportText(rec?.eventTitle || rec?.listTitle || rec?.firstUserText || sessionId, 60),
+    privateNames,
+  );
 
   return {
     id,
@@ -405,6 +459,7 @@ export function createHandoffPlanner(deps) {
   const { managedStore, identity, index, projects = null, getSettings } = deps;
   const now = typeof deps.now === 'function' ? deps.now : Date.now;
   const onHandoff = typeof deps.onHandoff === 'function' ? deps.onHandoff : null;
+  const isReady = typeof deps.isReady === 'function' ? deps.isReady : () => true;
   /** Session ids already settled so later steps cost O(1). */
   const settled = new Set();
   /** Session ids that began turn 1 and yielded for another plugin notice; retried on same user turn. */
@@ -420,6 +475,7 @@ export function createHandoffPlanner(deps) {
 
   return function planStepHandoff(sid, session, messages, stepOpts = {}) {
     if (!sid || settled.has(sid)) return null;
+    if (!isReady()) return null;
     if (getSettings?.()?.handoffEnabled === false) return null;
     const rec = index ? index.get(sid) : null;
     const list = Array.isArray(messages) ? messages : [];

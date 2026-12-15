@@ -392,6 +392,13 @@ export function mountReminderHooks(ctx, engine, deliverer, opts = {}) {
       const hasSlateNotice = currentStepNotices.some((m) => m?.source?.kind === 'dsh-slate' && m?.source?.form === 'notice');
       const remainingChars = deliverer?.notePreStep ? deliverer.notePreStep(sid, activeList) : TURN_NOTICE_MAX_CHARS;
       if (typeof opts?.handoffPlanner === 'function') {
+        if (typeof opts?.ensureReady === 'function' && (typeof opts?.isReady !== 'function' || !opts.isReady())) {
+          try {
+            await opts.ensureReady();
+          } catch {
+            // Best-effort preload wait; planner decides readiness next.
+          }
+        }
         const handoffNotice = opts.handoffPlanner(sid, agent?.session || null, activeList, {
           maxChars: remainingChars,
           hasOtherNotice,

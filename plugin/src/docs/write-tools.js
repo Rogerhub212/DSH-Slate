@@ -17,6 +17,10 @@ import { readDocSegment } from './undo.js';
 export const SLATE_TOOL_NAMES = Object.freeze(['slate_propose', 'slate_record']);
 const PROPOSE_SECTIONS = new Set(['spec', 'context', 'decision']);
 const PROPOSE_ACTIONS = new Set(['add', 'update', 'supersede']);
+const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+const TEST_CMD_RE = /\b(?:npm|pnpm|yarn|bun)\s+(?:test|run\s+test)\b|\b(?:node\s+--test|vitest|jest|pytest|cargo\s+test|go\s+test|ctest|phpunit|rspec|mocha|ava|tap|unittest|tox|nox|mvn\s+test|gradle\s+test|dotnet\s+test|flutter\s+test|swift\s+test)\b/i;
+
+let idSeq = 0;
 
 const textOutput = {
   schema: { type: 'string' },
@@ -26,7 +30,17 @@ const textOutput = {
 };
 
 function makeItemId(prefix, seed) {
-  return `${prefix}_${createHash('sha256').update(seed).digest('hex').slice(0, 10)}`;
+  idSeq = (idSeq + 1) % 1000000;
+  return `${prefix}_${createHash('sha256').update(`${seed}#${idSeq}`).digest('hex').slice(0, 10)}`;
+}
+
+function allocateUniqueId(prefix, seed, list) {
+  const existing = new Set((Array.isArray(list) ? list : []).map((it) => it?.id).filter(Boolean));
+  let candidate = makeItemId(prefix, seed);
+  while (existing.has(candidate)) {
+    candidate = makeItemId(prefix, seed);
+  }
+  return candidate;
 }
 
 function explicitFailCountFromSummary(summary) {
@@ -47,14 +61,30 @@ function hostTestEvidence(rec) {
       ? ev.counts.failed
       : explicitFailCountFromSummary(ev.summary);
     const failedStatus = ev.status === 'failed' || (hasExplicitExit && ev.exitCode !== 0) || explicitFail > 0;
-    if (!hasCounts && !failedStatus) continue;
-    const passed = hasCounts ? ev.counts.passed : null;
-    const total = hasCounts && Number.isInteger(ev.counts.total) ? ev.counts.total : passed;
-    const exitCode = hasExplicitExit ? ev.exitCode : (failedStatus ? 1 : 0);
-    // Preserve skipped-test passes where total > passed while status is passed & exitCode is 0.
-    const failed = failedStatus ? Math.max(1, explicitFail) : 0;
-    const status = failedStatus ? 'failed' : (passed !== null ? 'passed' : 'unknown');
-    return { passed, total, failed, exitCode, status, source: 'session-evidence' };
+    if (failedStatus) {
+      const passed = hasCounts ? ev.counts.passed : null;
+      const total = hasCounts && Number.isInteger(ev.counts.total) ? ev.counts.total : passed;
+      const exitCode = hasExplicitExit ? ev.exitCode : 1;
+      const failed = Math.max(1, explicitFail);
+      return { passed, total, failed, exitCode, status: 'failed', source: 'session-evidence' };
+    }
+    if (hasCounts) {
+      const passed = ev.counts.passed;
+      const total = Number.isInteger(ev.counts.total) ? ev.counts.total : passed;
+      const exitCode = hasExplicitExit ? ev.exitCode : 0;
+      return { passed, total, failed: 0, exitCode, status: 'passed', source: 'session-evidence' };
+    }
+    const isTestWithoutCounts = !ev.command || TEST_CMD_RE.test(String(ev.command));
+    if (isTestWithoutCounts && (ev.status === 'passed' || (hasExplicitExit && ev.exitCode === 0))) {
+      return {
+        passed: null,
+        total: null,
+        failed: 0,
+        exitCode: hasExplicitExit ? ev.exitCode : 0,
+        status: 'passed-no-counts',
+        source: 'session-evidence',
+      };
+    }
   }
   return null;
 }
@@ -133,6 +163,9 @@ export function createWriteTools(deps) {
     const { projectId, aliases, name, sessionId, rec } = target;
 
     const explicitId = typeof args?.id === 'string' && args.id.trim() ? args.id.trim() : '';
+    if (explicitId && !SAFE_ID_RE.test(explicitId)) {
+      return 'slate_propose rejected: invalid id format.';
+    }
     if (action === 'update' && !explicitId) {
       return `slate_propose failed: id is required for ${section} update.`;
     }
@@ -184,19 +217,30 @@ export function createWriteTools(deps) {
 
       const list = Array.isArray(doc[section]) ? doc[section] : [];
       const beforeSeg = readDocSegment(doc, section);
-      let itemId = explicitId || makeItemId(
-        section === 'decision' ? 'dec' : (section === 'spec' ? 'sp' : 'ctx'),
-        `${projectId}:${section}:${cleanText}:${t}`,
-      );
+      const idPrefix = section === 'decision' ? 'dec' : (section === 'spec' ? 'sp' : 'ctx');
+      let itemId = allocateUniqueId(idPrefix, `${projectId}:${section}:${cleanText}:${t}`, list);
       let supersededOldSummary = '';
       let supersededEvent = null;
       let delLines = [];
       let addLines = [];
 
       if (action === 'supersede') {
-        const idx = explicitId
-          ? list.findIndex((it) => it && it.id === explicitId)
-          : list.findLastIndex((it) => it && it.status !== 'superseded');
+        let idx = -1;
+        if (explicitId) {
+          const matches = [];
+          for (let i = 0; i < list.length; i += 1) {
+            if (list[i] && list[i].id === explicitId) matches.push(i);
+          }
+          if (matches.length > 1) {
+            return {
+              ok: false,
+              errorText: `slate_propose failed: ambiguous duplicate id ${explicitId} in ${section} for supersede.`,
+            };
+          }
+          idx = matches.length === 1 ? matches[0] : -1;
+        } else {
+          idx = list.findLastIndex((it) => it && it.status !== 'superseded');
+        }
         if (idx < 0) {
           return {
             ok: false,
@@ -209,7 +253,7 @@ export function createWriteTools(deps) {
         supersededOldSummary = targetItem.text;
         const willCreateReplacement = Boolean(replacementSummary && replacementSummary !== targetItem.text);
         const repId = willCreateReplacement
-          ? makeItemId('dec', `${projectId}:rep:${replacementSummary}:${t}`)
+          ? allocateUniqueId('dec', `${projectId}:rep:${replacementSummary}:${t}`, list)
           : null;
         list[idx] = {
           ...targetItem,
@@ -243,13 +287,20 @@ export function createWriteTools(deps) {
           };
         }
       } else if (action === 'update') {
-        const idx = list.findIndex((it) => it && it.id === explicitId);
-        if (idx < 0) {
+        const matches = [];
+        for (let i = 0; i < list.length; i += 1) {
+          if (list[i] && list[i].id === explicitId) matches.push(i);
+        }
+        if (matches.length !== 1) {
           return {
             ok: false,
-            errorText: `slate_propose failed: target item ${explicitId} not found in ${section} for update.`,
+            errorText: matches.length > 1
+              ? `slate_propose failed: ambiguous duplicate id ${explicitId} in ${section} for update.`
+              : `slate_propose failed: target item ${explicitId} not found in ${section} for update.`,
           };
         }
+        const idx = matches[0];
+        itemId = list[idx].id;
         delLines = [sanitizeExportText(list[idx].text, 200)];
         const prevItem = list[idx];
         const nextItem = {
@@ -385,8 +436,8 @@ export function createWriteTools(deps) {
 
     const tx = await managedStore.transactDocEdit(projectId, ({ doc, meta, expectedPassCount, now: t }) => {
       if (completed) {
-        if (counts && (!isCleanPassCounts(counts))) {
-          if (expectedPassCount !== null && expectedPassCount > 0 && Number.isInteger(counts.passed) && counts.passed < expectedPassCount) {
+        if (!isCleanPassCounts(counts)) {
+          if (counts && Number.isInteger(counts.passed) && expectedPassCount !== null && expectedPassCount > 0 && counts.passed < expectedPassCount) {
             return {
               ok: false,
               blocked: true,
@@ -394,49 +445,55 @@ export function createWriteTools(deps) {
               expectedPassCount,
               observedPassed: counts.passed,
               message: `Blocked completion record: observed ${counts.passed} passing tests, below expected count ${expectedPassCount}. Run full verification before marking complete.`,
+            };
+          }
+          if (counts && (counts.status === 'failed' || (counts.failed ?? 0) > 0 || (counts.exitCode ?? 0) !== 0)) {
+            return {
+              ok: false,
+              blocked: true,
+              reason: 'tests-failing',
+              ...(expectedPassCount !== null ? { expectedPassCount } : {}),
+              ...(Number.isInteger(counts.passed) ? { observedPassed: counts.passed } : {}),
+              message: `Blocked completion record: verification still shows failing run (exit ${counts.exitCode ?? 1}, failed ${counts.failed ?? 1}).`,
             };
           }
           return {
             ok: false,
             blocked: true,
-            reason: 'tests-failing',
+            reason: 'missing-passing-evidence',
             ...(expectedPassCount !== null ? { expectedPassCount } : {}),
-            ...(Number.isInteger(counts.passed) ? { observedPassed: counts.passed } : {}),
-            message: `Blocked completion record: verification still shows failing run (exit ${counts.exitCode ?? 1}, failed ${counts.failed ?? 1}).`,
+            message: expectedPassCount !== null && expectedPassCount > 0
+              ? `Blocked completion record: no clean passing verification run matching expected ${expectedPassCount} passes.`
+              : 'Blocked completion record: no clean passing host test evidence with pass counts recorded in this session.',
           };
         }
-        if (expectedPassCount !== null && expectedPassCount > 0) {
-          if (!counts || !Number.isInteger(counts.passed)) {
-            return {
-              ok: false,
-              blocked: true,
-              reason: 'missing-passing-evidence',
-              expectedPassCount,
-              message: `Blocked completion record: no clean passing verification run matching expected ${expectedPassCount} passes.`,
-            };
-          }
-          if (counts.passed < expectedPassCount) {
-            return {
-              ok: false,
-              blocked: true,
-              reason: 'test-count-regressed',
-              expectedPassCount,
-              observedPassed: counts.passed,
-              message: `Blocked completion record: observed ${counts.passed} passing tests, below expected count ${expectedPassCount}. Run full verification before marking complete.`,
-            };
-          }
+        if (expectedPassCount !== null && expectedPassCount > 0 && counts.passed < expectedPassCount) {
+          return {
+            ok: false,
+            blocked: true,
+            reason: 'test-count-regressed',
+            expectedPassCount,
+            observedPassed: counts.passed,
+            message: `Blocked completion record: observed ${counts.passed} passing tests, below expected count ${expectedPassCount}. Run full verification before marking complete.`,
+          };
         }
       }
 
-      const itemId = makeItemId('pr', `${projectId}:progress:${cleanText}:${t}`);
+      const itemId = allocateUniqueId('pr', `${projectId}:progress:${cleanText}:${t}`, doc.progress);
       const nextExpected = isCleanPassCounts(counts)
         ? Math.max(expectedPassCount || 0, counts.passed)
         : expectedPassCount;
       const entryText = cleanEvidence ? `${cleanText} (${cleanEvidence})` : cleanText;
+      const recordSource = counts && counts.source === 'session-evidence'
+        ? 'evidence'
+        : (cleanEvidence ? 'agent-note' : 'agent');
+      const sourceRef = counts && counts.source === 'session-evidence'
+        ? (cleanEvidence || `host-tests:${counts.status}:${counts.passed ?? 'n/a'}`)
+        : (cleanEvidence || sessionId || '');
       doc.progress.push({
         id: itemId,
         text: entryText,
-        source: cleanEvidence ? 'evidence' : 'agent',
+        source: recordSource,
         status: 'active',
         createdAt: t,
         updatedAt: t,
@@ -450,8 +507,8 @@ export function createWriteTools(deps) {
         op: completed ? 'record:complete' : 'record:progress',
         sessionId,
         source: 'agent',
-        sourceKind: cleanEvidence ? 'evidence' : 'agent',
-        sourceRef: cleanEvidence || sessionId || '',
+        sourceKind: recordSource,
+        sourceRef,
         summary: sanitizeExportText(cleanText, 100),
         note: cleanText,
         delLines: [],

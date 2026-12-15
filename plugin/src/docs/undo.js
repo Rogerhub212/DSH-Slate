@@ -291,3 +291,27 @@ export function applyApproveEdit(currentDoc, edit) {
     : applied;
   return { ok: true, doc: nextDoc };
 }
+
+/**
+ * Recompute `after` and `afterHash` from the final approved `finalDoc` (preserving `before` and `baseHash`)
+ * so immediate undo after approval always matches updated timestamps and baseline fields.
+ */
+export function refreshApprovedEdit(edit, finalDoc, approvedAt, extra = {}) {
+  const afterSeg = readDocSegment(finalDoc, edit.targetPath);
+  const afterEpc = readDocExpectedPass(finalDoc);
+  const hadEpcDelta = ('beforeExpectedPassCount' in edit || 'afterExpectedPassCount' in edit)
+    && (edit.beforeExpectedPassCount ?? null) !== afterEpc;
+  const beforeEpc = 'beforeExpectedPassCount' in edit ? (edit.beforeExpectedPassCount ?? null) : null;
+  const hasEpcDelta = hadEpcDelta || (('beforeExpectedPassCount' in edit) && beforeEpc !== afterEpc);
+  return {
+    ...edit,
+    ...extra,
+    after: cloneJson(afterSeg),
+    afterHash: hasEpcDelta
+      ? hashDocSegment({ segment: afterSeg, expectedPassCount: afterEpc })
+      : hashDocSegment(afterSeg),
+    ...(hasEpcDelta ? { beforeExpectedPassCount: beforeEpc, afterExpectedPassCount: afterEpc } : {}),
+    status: 'applied',
+    approvedAt,
+  };
+}
