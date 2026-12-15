@@ -1823,5 +1823,40 @@ test('round-5 regressions P1-1/P1-2/P1-4/P1-5/P2-2/P2-4: preload lock resilience
     await confEng.endpoints.resolveFileConflict({ projectId: pidConf, conflictId: ovConf.conflicts[0].conflictId, action: 'ack' });
     assert.equal((await confEng.endpoints.getOverlayState({ projectId: pidConf })).conflicts.length, 1);
     confEng.dispose();
+
+    // Round-6: Package-manager delegated playwright/cypress/nx/turbo classification consistency!
+    for (const pmTest of [
+      'pnpm playwright test',
+      'yarn playwright test',
+      'pnpm exec playwright test',
+      'npx playwright test',
+      'pnpm --filter web playwright test --grep auth',
+      'yarn cypress run',
+      'pnpm cypress open',
+      'pnpm nx test app',
+      'yarn turbo run test',
+    ]) {
+      assert.equal(classifyCheckKind(pmTest), 'test', `R6: classifyCheckKind(${pmTest}) === 'test'`);
+      r5Rec.evidence = [
+        { id: 'ev-88', command: 'npm test', status: 'passed', exitCode: 0, counts: { passed: 88, total: 88 }, at: nowMs - 1000 },
+        { id: 'ev-pm', command: pmTest, status: 'passed', exitCode: 0, at: nowMs - 100 },
+      ];
+      const blockedPm = JSON.parse(await r5Tools.slate_record.execute({ text: `Complete ${pmTest}`, completed: true }, r5Exec));
+      assert.equal(blockedPm.blocked, true, `R6: ${pmTest} without counts stops borrowing 88`);
+
+      const bfIdx = createSessionIndex();
+      bfIdx.ensure('s-r6-cur').projectId = r5Pid;
+      const bfPeer = bfIdx.ensure('s-r6-peer');
+      bfPeer.projectId = r5Pid;
+      bfPeer.evidence = [
+        { id: 'ev-f', command: pmTest, status: 'failed', exitCode: 1, summary: `${pmTest} failed`, at: nowMs - 500 },
+        { id: 'ev-l', command: 'npm run lint', status: 'passed', exitCode: 0, summary: 'lint passed', at: nowMs - 100 },
+      ];
+      const bf = buildHandoffBrief({ sessionId: 's-r6-cur', managedStore: r5Store, index: bfIdx, nowMs });
+      assert.equal(bf.text.includes(`${pmTest} failed`), true, `R6: ${pmTest} failure not masked by passing lint`);
+    }
+    for (const nonTest of ['pnpm playwright install', 'yarn playwright install', 'yarn cypress install']) {
+      assert.equal(classifyCheckKind(nonTest), '', `R6: ${nonTest} is not a test or check`);
+    }
   });
 });

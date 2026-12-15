@@ -637,6 +637,19 @@ function collectPositionalArgs(args, flagsWithValue) {
   return positionals;
 }
 
+function firstPositionalIndex(args, flagsWithValue) {
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === '--') return i + 1 < args.length ? i + 1 : -1;
+    if (arg.startsWith('-')) {
+      if (flagsWithValue.has(arg)) i += 1;
+      continue;
+    }
+    return i;
+  }
+  return -1;
+}
+
 function isInterestingSegment(segment, depth) {
   const rawTokens = tokenizeSegment(segment);
   const tokens = unwrapCommandTokens(rawTokens);
@@ -647,6 +660,25 @@ function isInterestingSegment(segment, depth) {
   const args = tokens.slice(1);
 
   if (!exe || INSPECTION_COMMANDS.has(exe)) return false;
+
+  if (exe === 'playwright') {
+    const pos = collectPositionalArgs(args, new Set(['-c', '--config', '--project', '--reporter', '--output', '-g', '--grep']));
+    const sub = (pos[0] || '').toLowerCase();
+    if (sub === 'install' || sub === 'install-deps' || sub === 'codegen' || sub === 'open' || sub === 'show-report' || sub === 'screenshot' || sub === 'pdf') {
+      return false;
+    }
+    return true;
+  }
+
+  if (exe === 'cypress') {
+    const pos = collectPositionalArgs(args, new Set(['-c', '--config', '--config-file', '-b', '--browser', '-e', '--env', '-s', '--spec']));
+    const sub = (pos[0] || '').toLowerCase();
+    if (sub === 'install' || sub === 'cache' || sub === 'version' || sub === 'info') {
+      return false;
+    }
+    return true;
+  }
+
   if (DIRECT_INTERESTING_EXES.has(exe)) return true;
 
   if (exe === 'prettier' || exe === 'oxfmt') {
@@ -695,13 +727,15 @@ function isInterestingSegment(segment, depth) {
   }
 
   if (exe === 'npm' || exe === 'pnpm' || exe === 'yarn' || exe === 'bun') {
-    const pos = collectPositionalArgs(
-      args,
-      new Set(['-C', '--cwd', '--prefix', '--filter', '-F', '--workspace', '-w', '--dir', '--loglevel'])
-    );
+    const pmFlags = new Set(['-C', '--cwd', '--prefix', '--filter', '-F', '--workspace', '-w', '--dir', '--loglevel']);
+    const pos = collectPositionalArgs(args, pmFlags);
     const sub = (pos[0] || '').toLowerCase();
     const next = (pos[1] || '').toLowerCase();
     if (!sub) return false;
+    if (sub === 'playwright' || sub === 'cypress') {
+      const subIdx = firstPositionalIndex(args, pmFlags);
+      if (subIdx >= 0) return shellCheckTier(args.slice(subIdx).join(' '), depth + 1) === 'A';
+    }
     if (sub === 'run' || sub === 'run-script') {
       return Boolean(next) && (INTERESTING_SCRIPT_RE.test(next) || DIRECT_INTERESTING_EXES.has(next));
     }
@@ -907,9 +941,8 @@ export function shellCheckTier(command, _depth = 0) {
   return tier;
 }
 
-function segmentCheckKind(segment, depth) {
-  const tokens = unwrapCommandTokens(tokenizeSegment(segment));
-  if (tokens.length === 0) return '';
+function classifyCommandTokens(tokens, depth, segment = '') {
+  if (!Array.isArray(tokens) || tokens.length === 0 || depth > 4) return '';
   const rawExe = tokens[0];
   const exe = normalizeExeName(rawExe);
   const args = tokens.slice(1);
@@ -928,9 +961,10 @@ function segmentCheckKind(segment, depth) {
   if (exe === 'cypress') {
     const pos = collectPositionalArgs(args, new Set(['-c', '--config', '--config-file', '-b', '--browser', '-e', '--env', '-s', '--spec']));
     const sub = (pos[0] || '').toLowerCase();
-    if (sub === 'install' || sub === 'verify' || sub === 'cache' || sub === 'version' || sub === 'info') {
-      return sub === 'verify' ? 'check' : '';
+    if (sub === 'install' || sub === 'cache' || sub === 'version' || sub === 'info') {
+      return '';
     }
+    if (sub === 'verify') return 'check';
     if (sub === 'run' || sub === 'open') return 'test';
     return 'check';
   }
@@ -956,29 +990,45 @@ function segmentCheckKind(segment, depth) {
     return 'check';
   }
 
-  if (DIRECT_INTERESTING_EXES.has(exe)) return 'check';
-
   if (exe === 'npm' || exe === 'pnpm' || exe === 'yarn' || exe === 'bun') {
-    const pos = collectPositionalArgs(
-      args,
-      new Set(['-C', '--cwd', '--prefix', '--filter', '-F', '--workspace', '-w', '--dir', '--loglevel'])
-    );
+    const pmFlags = new Set(['-C', '--cwd', '--prefix', '--filter', '-F', '--workspace', '-w', '--dir', '--loglevel']);
+    const pos = collectPositionalArgs(args, pmFlags);
     const sub = (pos[0] || '').toLowerCase();
     const next = (pos[1] || '').toLowerCase();
     if (!sub) return '';
+    if (sub === 'exec' || sub === 'dlx') {
+      const afterExec = firstPositionalIndex(args, pmFlags);
+      if (afterExec >= 0) {
+        const restAfterExec = firstPositionalIndex(args.slice(afterExec + 1), pmFlags);
+        if (restAfterExec >= 0) {
+          return classifyCommandTokens(args.slice(afterExec + 1 + restAfterExec), depth + 1);
+        }
+      }
+      return '';
+    }
+    if (['playwright', 'cypress', 'nx', 'turbo', 'node', 'python', 'python3', 'py'].includes(sub)
+      || DIRECT_TEST_EXES.has(sub)
+      || DIRECT_INTERESTING_EXES.has(sub)) {
+      const subIdx = firstPositionalIndex(args, pmFlags);
+      if (subIdx >= 0) {
+        return classifyCommandTokens(args.slice(subIdx), depth + 1);
+      }
+    }
     if (sub === 'run' || sub === 'run-script') {
       if (!next) return '';
       if (TEST_SCRIPT_RE.test(next) || DIRECT_TEST_EXES.has(next)) return 'test';
       return (INTERESTING_SCRIPT_RE.test(next) || DIRECT_INTERESTING_EXES.has(next)) ? 'check' : '';
     }
-    if (sub === 'test' || sub === 't' || sub === 'tst' || sub === 'e2e' || DIRECT_TEST_EXES.has(sub)) return 'test';
-    if (JS_PM_SUBCOMMANDS.has(sub) || DIRECT_INTERESTING_EXES.has(sub)) return 'check';
+    if (sub === 'test' || sub === 't' || sub === 'tst' || sub === 'e2e') return 'test';
+    if (JS_PM_SUBCOMMANDS.has(sub)) return 'check';
     if (exe !== 'npm') {
       if (TEST_SCRIPT_RE.test(sub)) return 'test';
       if (INTERESTING_SCRIPT_RE.test(sub)) return 'check';
     }
     return '';
   }
+
+  if (DIRECT_INTERESTING_EXES.has(exe)) return 'check';
 
   if (exe === 'node') {
     if (args.some((a) => a === '--test')) return 'test';
@@ -1063,25 +1113,25 @@ function segmentCheckKind(segment, depth) {
     const pos = collectPositionalArgs(args, new Set(['-d', '--working-dir', '-n', '--namespace', '--kubeconfig', '--kube-context']));
     const sub = (pos[0] || '').toLowerCase();
     if (sub === 'test') return 'test';
-    if (segmentTier(segment, depth)) return 'check';
+    if (segment && segmentTier(segment, depth)) return 'check';
     return '';
   }
 
   if (exe === 'mvn' || exe === 'mvnw') {
     const pos = collectPositionalArgs(args, new Set(['-f', '-pl', '-P', '-s', '-T']));
     if (pos.some((g) => /(?:^|:)(?:test|integration-test)$/i.test(g))) return 'test';
-    return segmentTier(segment, depth) ? 'check' : '';
+    return (segment && segmentTier(segment, depth)) ? 'check' : '';
   }
 
   if (exe === 'gradle' || exe === 'gradlew') {
     const pos = collectPositionalArgs(args, new Set(['-p', '-b', '-c', '-I', '--project-dir']));
     if (pos.some((t) => TEST_SCRIPT_RE.test(t.includes(':') ? t.slice(t.lastIndexOf(':') + 1) : t))) return 'test';
-    return segmentTier(segment, depth) ? 'check' : '';
+    return (segment && segmentTier(segment, depth)) ? 'check' : '';
   }
 
   if (exe === 'xcodebuild') {
     if (args.some((a) => /^(?:test|test-without-building)$/i.test(a))) return 'test';
-    return segmentTier(segment, depth) ? 'check' : '';
+    return (segment && segmentTier(segment, depth)) ? 'check' : '';
   }
 
   if (exe === 'rake') {
@@ -1110,7 +1160,12 @@ function segmentCheckKind(segment, depth) {
     return pathTier(rawExe) ? 'check' : '';
   }
 
-  return segmentTier(segment, depth) ? 'check' : '';
+  return (segment && segmentTier(segment, depth)) ? 'check' : '';
+}
+
+function segmentCheckKind(segment, depth) {
+  const tokens = unwrapCommandTokens(tokenizeSegment(segment));
+  return classifyCommandTokens(tokens, depth, segment);
 }
 
 /**
