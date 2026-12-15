@@ -90,7 +90,10 @@ function hostTestEvidence(rec) {
         evidenceId: typeof ev.id === 'string' ? ev.id : '',
       };
     }
-    const isTestWithoutCounts = !ev.command || classifyCheckKind(String(ev.command)) === 'test';
+    const checkKind = (ev.checkKind === 'test' || ev.checkKind === 'check')
+      ? ev.checkKind
+      : classifyCheckKind(String(ev.command || ''));
+    const isTestWithoutCounts = !ev.command || checkKind === 'test';
     if (isTestWithoutCounts && (ev.status === 'passed' || (hasExplicitExit && ev.exitCode === 0))) {
       return {
         passed: null,

@@ -1779,15 +1779,24 @@ export function createEngineEndpoints(engine) {
       }
       const privateNames = privateNamesForProject(projectId);
       const activeList = detectParallelFileConflicts(projectId, engine.index, now());
-      const active = conflictId
-        ? activeList.find((c) => c.conflictId === conflictId)
-        : activeList.find((c) => c.file === file || cleanOverlayText(c.file, 160, privateNames) === file);
+      let active = null;
+      if (conflictId) {
+        active = activeList.find((c) => c.conflictId === conflictId) || null;
+      } else {
+        const matches = activeList.filter(
+          (c) => c.rawPath === rawFile || c.file === file || cleanOverlayText(c.file, 160, privateNames) === file,
+        );
+        if (matches.length > 1) {
+          throw rpcError('slate/invalid-params', 'Ambiguous conflict match; pass conflictId');
+        }
+        active = matches[0] || null;
+      }
       if (!active) {
         throw rpcError('slate/invalid-params', 'Active file conflict not found');
       }
       const sessionIds = active.sessions.map((s) => s.sessionId);
       const latestConflictAt = active.sessions.reduce((m, s) => Math.max(m, s.at || 0), 0);
-      const meta = await engine.managedStore.recordConflictDismissal(projectId, active.file, action, {
+      const meta = await engine.managedStore.recordConflictDismissal(projectId, active.rawPath || active.file, action, {
         conflictId: active.conflictId,
         sessionIds,
         latestConflictAt,

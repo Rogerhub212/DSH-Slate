@@ -14,6 +14,7 @@ import { mountWriteTools, SLATE_TOOL_NAMES } from '../src/docs/write-tools.js';
 import { buildHandoffBrief, createHandoffPlanner, HANDOFF_MAX_CHARS } from '../src/handoff/brief.js';
 import { mountReminderHooks } from '../src/remind/deliver.js';
 import { createReminderEngine } from '../src/remind/engine.js';
+import { classifyCheckKind, createShellPairer } from '../src/observer.js';
 import { createIdentityResolver } from '../src/identity.js';
 import { DEFAULT_SETTINGS, resolveSettings } from '../src/settings.js';
 import { createSessionIndex, createTracker } from '../src/tracker.js';
@@ -1602,5 +1603,225 @@ test('round-4 regressions P1-1..P1-7/P2-2..P2-4: preload recovery failure, unifi
     await assert.rejects(() => wRpcEng.endpoints.resolveFileConflict({ projectId: pidW, conflictId: 'cf_nonexistent', action: 'ack' }), (e) => e.code === 'slate/invalid-params');
     sameEng.dispose();
     wRpcEng.dispose();
+  });
+});
+
+test('round-5 regressions P1-1/P1-2/P1-4/P1-5/P2-2/P2-4: preload lock resilience + post-recovery cache & handoff, python/task checkKind preservation, self/cyclic tombstones, long conflict paths & diff-time supersede undo', async () => {
+  await withTempDir(async (dir) => {
+    const docsRoot = join(dir, 'storages', 'dsh-slate', 'v3', 'docs');
+    const nowMs = 1700800000000;
+
+    // P1-1 + P2-2: Preload recovery fails on pidA (meta.json locked/dir conflict), succeeds on healthy pidB;
+    // then fault clears -> readProject(pidA) publishes full cache BEFORE clearing load failure -> SAME planner delivers handoff!
+    const pidA = 'pa00001111222233';
+    const pidB = 'pb00001111222233';
+    const seed = createManagedDocStore({ dshHome: dir, now: () => nowMs });
+    await seed.mutateDoc(pidA, (d) => {
+      d.context.push({ id: 'ctx-a', text: 'Project A context baseline 64', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 });
+      d.decision.push({ id: 'dec-a', text: 'Keep Slate store locked', source: 'user-quote', status: 'active', createdAt: 1, updatedAt: 1 });
+    }, { targetPath: 'doc', expectedPassCount: 64 });
+    await seed.mutateDoc(pidB, (d) => {
+      d.context.push({ id: 'ctx-b', text: 'Healthy Project B', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 });
+    }, { targetPath: 'context', expectedPassCount: 12 });
+
+    const dirA = join(docsRoot, encodeURIComponent(pidA));
+    writeFileSync(join(dirA, 'tx.pending.json'), JSON.stringify({
+      version: 1,
+      committed: true,
+      files: {
+        doc: {
+          version: 1,
+          spec: [],
+          context: { items: [{ id: 'ctx-99', text: 'Recovered A', source: 'user', status: 'active', createdAt: 2, updatedAt: 2 }], expectedPassCount: 99 },
+          decision: [{ id: 'dec-a', text: 'Keep Slate store locked', source: 'user-quote', status: 'active', createdAt: 1, updatedAt: 1 }],
+          progress: [],
+        },
+        meta: { projectId: pidA, version: 1, managed: true, expectedPassCount: 99, updatedAt: 2 },
+      },
+    }));
+    const metaDirBlock = join(dirA, 'meta.json');
+    rmSync(metaDirBlock, { force: true });
+    mkdirSync(metaDirBlock, { recursive: true });
+
+    const preloadStore = createManagedDocStore({ dshHome: dir, now: () => nowMs });
+    const count = await preloadStore.preloadAll();
+    assert.equal(count, 1, 'P1-1: healthy project B still loads even when project A fails');
+    assert.equal(preloadStore.isManaged(pidB), true);
+    assert.equal(preloadStore.hasLoadFailure(pidA), true);
+    assert.equal(preloadStore.isManaged(pidA), false);
+
+    // Also test stale/live lock timeout resilience in per-project preload (simulate locked meta.lock held? use lock file blocking -> skipped or recover readProject test).
+    const retryIdx = createSessionIndex();
+    retryIdx.ensure('s-retry-rec').projectId = pidA;
+    const samePlanner = createHandoffPlanner({
+      managedStore: preloadStore,
+      index: retryIdx,
+      getSettings: () => ({ ...DEFAULT_SETTINGS }),
+      now: () => nowMs,
+    });
+    assert.equal(samePlanner('s-retry-rec', { deriveMessages: () => [{ role: 'user', content: 'Go' }] }, []), null, 'skips during load failure without settling');
+
+    // Clear fault & call readProject -> MUST publish cache AND clear hasLoadFailure -> SAME planner now succeeds!
+    rmSync(metaDirBlock, { recursive: true, force: true });
+    const recoveredA = await preloadStore.readProject(pidA);
+    assert.equal(recoveredA.meta.expectedPassCount, 99);
+    assert.equal(preloadStore.hasLoadFailure(pidA), false);
+    assert.equal(preloadStore.isManaged(pidA), true, 'P1-1: readProject publishes cache before clearing failure flag');
+    const handoffAfterRec = samePlanner('s-retry-rec', { deriveMessages: () => [{ role: 'user', content: 'Go' }] }, []);
+    assert.ok(handoffAfterRec?.source?.purpose === 'handoff', 'P2-2: same planner delivers handoff once recovery completes');
+
+    // P2-2: Crash recovery interleaved with concurrent writer lock (`Promise.all` writer + reader/recover).
+    const pidConc = 'pc00001111222233';
+    const cSeed = createManagedDocStore({ dshHome: dir, now: () => nowMs });
+    await cSeed.mutateDoc(pidConc, (d) => {
+      d.context.push({ id: 'c-init', text: 'Init', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 });
+    }, { targetPath: 'context', expectedPassCount: 10 });
+    writeFileSync(join(docsRoot, encodeURIComponent(pidConc), 'tx.pending.json'), JSON.stringify({
+      version: 1,
+      committed: true,
+      files: {
+        doc: { version: 1, spec: [], context: { items: [{ id: 'c-tx', text: 'From tx', source: 'user', status: 'active', createdAt: 2, updatedAt: 2 }], expectedPassCount: 25 }, decision: [], progress: [] },
+        meta: { projectId: pidConc, version: 1, managed: true, expectedPassCount: 25, updatedAt: 2 },
+      },
+    }));
+    const rStore = createManagedDocStore({ dshHome: dir, now: () => nowMs + 10 });
+    const wStore = createManagedDocStore({ dshHome: dir, now: () => nowMs + 20 });
+    const [, wRes] = await Promise.all([
+      rStore.preloadAll(),
+      wStore.mutateDoc(pidConc, (d) => {
+        d.spec.push({ id: 'sp-conc-w', text: 'Concurrent spec after tx', source: 'user-quote', status: 'active', createdAt: 3, updatedAt: 3 });
+      }, { targetPath: 'spec' }),
+    ]);
+    assert.ok(wRes.doc.spec.some((s) => s.id === 'sp-conc-w'), 'P2-2: concurrent write succeeds alongside tx recovery');
+    const finalConc = await wStore.readProject(pidConc);
+    assert.equal(finalConc.doc.spec.some((s) => s.id === 'sp-conc-w'), true);
+    assert.equal(finalConc.doc.context[0].id, 'c-tx');
+
+    // P1-4: Self-referential and cyclic migration tombstones reject writes instead of falling back to retired dir!
+    const pidSelf = 'pself11112222333';
+    await seed.mutateDoc(pidSelf, (d) => { d.context.push({ id: 'cs', text: 'Before self', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 }); });
+    writeFileSync(join(docsRoot, `${encodeURIComponent(pidSelf)}.migrated.json`), JSON.stringify({ version: 1, migratedTo: pidSelf, at: nowMs }));
+    await assert.rejects(
+      () => preloadStore.mutateDoc(pidSelf, (d) => { d.context.push({ id: 'cs2', text: 'Illegal', source: 'user', status: 'active', createdAt: 2, updatedAt: 2 }); }),
+      (e) => e?.code === 'slate/migration-tombstone-unreadable',
+      'P1-4: self-referential tombstone blocks writes',
+    );
+    const pidCycA = 'pcyca11112222333';
+    const pidCycB = 'pcycb11112222333';
+    writeFileSync(join(docsRoot, `${encodeURIComponent(pidCycA)}.migrated.json`), JSON.stringify({ version: 1, migratedTo: pidCycB, at: nowMs }));
+    writeFileSync(join(docsRoot, `${encodeURIComponent(pidCycB)}.migrated.json`), JSON.stringify({ version: 1, migratedTo: pidCycA, at: nowMs }));
+    await assert.rejects(
+      () => preloadStore.mutateDoc(pidCycA, () => {}),
+      (e) => e?.code === 'slate/migration-tombstone-unreadable',
+      'P1-4: cyclic tombstone blocks writes',
+    );
+
+    // P1-2 + P1-5: python -m tox / nox / coverage run -m pytest, nx test, turbo run test vs playwright install, AND pairer checkKind preservation!
+    const repo = makeFakeRepo(join(dir, 'r5-repo'));
+    const identity = createIdentityResolver({ now: () => nowMs });
+    const { projectId: r5Pid } = await identity.resolveCwd(repo);
+    const r5Store = createManagedDocStore({ dshHome: dir, now: () => nowMs });
+    await r5Store.mutateDoc(r5Pid, (d) => {
+      d.context.push({ id: 'c-r5', text: 'R5 ctx', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 });
+    }, { targetPath: 'context' });
+    const r5Idx = createSessionIndex();
+    const r5Rec = r5Idx.ensure('s-r5');
+    r5Rec.projectId = r5Pid;
+    r5Rec.cwd = repo;
+    const r5Tools = {};
+    mountWriteTools({ tools: { register(t) { r5Tools[t.name] = t; return () => {}; } } }, {
+      managedStore: r5Store,
+      userMessageCache: createUserMessageCache({ dshHome: dir, now: () => nowMs }),
+      identity,
+      index: r5Idx,
+      getSettings: () => ({ ...DEFAULT_SETTINGS }),
+      now: () => nowMs,
+    });
+    const r5Exec = { agent: { id: 's-r5', session: { id: 's-r5', cwd: repo } } };
+
+    for (const testCmd of ['python -m tox', 'python -m nox', 'python -m coverage run -m pytest', 'nx test app', 'turbo run test']) {
+      assert.equal(classifyCheckKind(testCmd), 'test', `classifyCheckKind(${testCmd}) === 'test'`);
+      r5Rec.evidence = [
+        { id: 'ev-88', command: 'npm test', status: 'passed', exitCode: 0, counts: { passed: 88, total: 88 }, at: nowMs - 1000 },
+        { id: 'ev-nc', command: testCmd, status: 'passed', exitCode: 0, at: nowMs - 100 },
+      ];
+      const blocked = JSON.parse(await r5Tools.slate_record.execute({ text: `Complete after ${testCmd}`, completed: true }, r5Exec));
+      assert.equal(blocked.blocked, true, `P1-2: ${testCmd} w/o counts stops borrowing 88`);
+
+      const bfIdx = createSessionIndex();
+      bfIdx.ensure('s-r5-cur').projectId = r5Pid;
+      const bfPeer = bfIdx.ensure('s-r5-peer');
+      bfPeer.projectId = r5Pid;
+      bfPeer.evidence = [
+        { id: 'ev-f', command: testCmd, status: 'failed', exitCode: 1, summary: `${testCmd} failed`, at: nowMs - 500 },
+        { id: 'ev-pw', command: 'playwright install', status: 'passed', exitCode: 0, summary: 'browsers installed', at: nowMs - 100 },
+      ];
+      const bf = buildHandoffBrief({ sessionId: 's-r5-cur', managedStore: r5Store, index: bfIdx, nowMs });
+      assert.equal(bf.text.includes(`${testCmd} failed`), true, `P1-5: ${testCmd} failure not replaced by playwright install`);
+    }
+    assert.notEqual(classifyCheckKind('playwright install'), 'test', 'P1-5: playwright install is not a test');
+
+    const pairer = createShellPairer();
+    pairer.onCall('s-pair', { callId: 'c-1', name: 'bash', arguments: JSON.stringify({ command: 'python -m tox -- -q' }) });
+    const paired = pairer.onResult('s-pair', { message: { toolCallId: 'c-1', content: [{ type: 'text', text: 'ok\n[exit code: 0]' }] } });
+    assert.equal(paired.checkKind, 'test', 'P1-2: shell pairer preserves checkKind');
+
+    // P2-2: Different propose time vs approval time supersede undo!
+    let tDiff = nowMs + 10000;
+    const diffStore = createManagedDocStore({ dshHome: dir, now: () => (tDiff += 1000) });
+    const pidDiff = 'pdiff111122223333';
+    await diffStore.mutateDoc(pidDiff, (d) => {
+      d.decision.push({ id: 'dec-orig', text: 'Orig dec', source: 'user-quote', status: 'active', createdAt: 1, updatedAt: 1 });
+    }, { targetPath: 'decision' });
+    await diffStore.setAutonomy(pidDiff, 'confirm');
+    const propTime = tDiff;
+    const diffPend = await diffStore.transactDocEdit(pidDiff, ({ doc, now: txNow }) => {
+      doc.decision[0] = { ...doc.decision[0], status: 'superseded', supersededAt: txNow, updatedAt: txNow, supersededBy: 'dec-rep' };
+      doc.decision.push({ id: 'dec-rep', text: 'Rep dec', source: 'user-quote', status: 'active', createdAt: txNow, updatedAt: txNow });
+      return {
+        ok: true,
+        mode: 'pending',
+        targetPath: 'decision',
+        doc,
+        editMeta: {
+          op: 'supersede:decision',
+          supersededEvent: { projectId: pidDiff, decisionId: 'dec-orig', oldSummary: 'Orig dec', replacementSummary: 'Rep dec' },
+        },
+      };
+    });
+    tDiff += 60000; // distinct later approval clock!
+    const diffAppr = await diffStore.approvePendingEdit(pidDiff, diffPend.edit.id);
+    assert.equal(diffAppr.ok, true);
+    assert.ok(diffAppr.edit.approvedAt > propTime);
+    const diffUndone = await diffStore.undoLastEdit(pidDiff, { editId: diffPend.edit.id });
+    assert.equal(diffUndone.ok, true, 'P2-2: immediate undo succeeds when approve time > propose time');
+    assert.equal((await diffStore.readProject(pidDiff)).doc.decision.find((d) => d.id === 'dec-orig')?.status, 'active');
+
+    // P2-4: Two >160-char paths with identical prefix stay TWO separate conflicts; legacy ambiguous truncated display match fails!
+    const prefix = 'src/' + 'deep_nested_dir/'.repeat(11);
+    const pathA = `${prefix}alpha.js`;
+    const pathB = `${prefix}beta.js`;
+    assert.ok(prefix.length > 165);
+    const confEng = createSlateEngine({ get: () => undefined }, { dshHome: dir, now: () => nowMs, setTimer: () => null });
+    await confEng.managedStore.preloadAll();
+    const pidConf = 'pf0f0111122223333';
+    for (const sid of ['sc-1', 'sc-2']) {
+      const r = confEng.index.ensure(sid);
+      r.projectId = pidConf;
+      r.live = true;
+      r.changes = { top: [pathA, pathB] };
+    }
+    const ovConf = await confEng.endpoints.getOverlayState({ projectId: pidConf });
+    assert.equal(ovConf.conflicts.length, 2, 'P2-4: long paths differing after 125 chars remain distinct conflicts');
+    assert.notEqual(ovConf.conflicts[0].conflictId, ovConf.conflicts[1].conflictId);
+    // Notice truncated display `.file` matches BOTH `pathA` and `pathB`, so legacy `file` lookup rejects ambiguity!
+    await assert.rejects(
+      () => confEng.endpoints.resolveFileConflict({ projectId: pidConf, file: ovConf.conflicts[0].file, action: 'ack' }),
+      (e) => e?.code === 'slate/invalid-params' && /Ambiguous/i.test(e.message),
+      'P2-4: refuses ambiguous legacy file match',
+    );
+    await confEng.endpoints.resolveFileConflict({ projectId: pidConf, conflictId: ovConf.conflicts[0].conflictId, action: 'ack' });
+    assert.equal((await confEng.endpoints.getOverlayState({ projectId: pidConf })).conflicts.length, 1);
+    confEng.dispose();
   });
 });

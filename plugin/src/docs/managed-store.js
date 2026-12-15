@@ -386,6 +386,8 @@ export function createManagedDocStore(options = {}) {
     if (meta.docsPath) {
       docsPresence.set(projectId, { hasDocsSlate: true, docsPath: meta.docsPath, checkedAt: now() });
     }
+    // Clear load failure only AFTER full cache + alias index have been published.
+    failedLoadProjects.delete(projectId);
   }
 
   function withProjectQueue(projectId, fn) {
@@ -402,21 +404,30 @@ export function createManagedDocStore(options = {}) {
 
   async function resolveMigratedTargetId(projectId) {
     let cur = resolveId(projectId) || projectId;
+    const visited = new Set([cur]);
     for (let hop = 0; hop < 5; hop += 1) {
       const p = pathsFor(cur);
       const tomb = await readMigratedTombstone(p.migrated);
-      if (tomb && tomb.migratedTo.trim() !== cur) {
-        cur = tomb.migratedTo.trim();
-        continue;
+      if (!tomb) return cur;
+      const nextId = tomb.migratedTo.trim();
+      if (nextId === cur || visited.has(nextId)) {
+        throw createStoreError('slate/migration-tombstone-unreadable', `Cyclic or self-referential migration tombstone: ${p.migrated}`);
       }
-      break;
+      visited.add(nextId);
+      cur = nextId;
+    }
+    const tail = pathsFor(cur);
+    if (await readMigratedTombstone(tail.migrated)) {
+      throw createStoreError('slate/migration-tombstone-unreadable', `Migration tombstone hop limit exceeded at ${tail.migrated}`);
     }
     return cur;
   }
 
-  async function withProjectLock(projectId, fn, opts = {}) {
+  async function withProjectLock(projectId, fn, opts = {}, seenTargets = new Set()) {
     return withProjectQueue(projectId, async () => {
       const targetId = await resolveMigratedTargetId(projectId);
+      const nextSeen = new Set(seenTargets);
+      nextSeen.add(targetId);
       const p = pathsFor(targetId);
       if (opts.createDir !== false || existsSync(p.dir)) {
         await ensureStorageDir(root, p.dir);
@@ -424,8 +435,12 @@ export function createManagedDocStore(options = {}) {
         let forwardTo = null;
         try {
           const tomb = await readMigratedTombstone(p.migrated);
-          if (tomb && tomb.migratedTo.trim() !== targetId) {
-            forwardTo = tomb.migratedTo.trim();
+          if (tomb) {
+            const nextId = tomb.migratedTo.trim();
+            if (nextId === targetId || nextSeen.has(nextId) || nextSeen.size >= 5) {
+              throw createStoreError('slate/migration-tombstone-unreadable', `Cyclic or self-referential migration tombstone: ${p.migrated}`);
+            }
+            forwardTo = nextId;
           } else {
             return await fn(targetId, p);
           }
@@ -433,7 +448,7 @@ export function createManagedDocStore(options = {}) {
           await release();
         }
         if (forwardTo) {
-          return withProjectLock(forwardTo, fn, opts);
+          return withProjectLock(forwardTo, fn, opts, nextSeen);
         }
       }
       return fn(targetId, p, { exists: false });
@@ -482,7 +497,6 @@ export function createManagedDocStore(options = {}) {
     const handoffs = normalizeListDoc(await readJsonOrNull(p.handoffs), null, DOCS_HANDOFFS_LIMIT);
     const rules = dedupeRulesById(normalizeListDoc(await readJsonOrNull(p.rules), normalizeRule, DOCS_RULES_LIMIT));
     const injections = normalizeListDoc(await readJsonOrNull(p.injections), null, DOCS_INJECTIONS_LIMIT);
-    failedLoadProjects.delete(projectId);
     return { rawMetaExists: Boolean(rawMeta), meta, doc, edits, handoffs, rules, injections };
   }
 
@@ -511,8 +525,9 @@ export function createManagedDocStore(options = {}) {
         } catch {
           fallbackId = dirName;
         }
-        const release = await acquireFileLock(p.lock);
+        let release = null;
         try {
+          release = await acquireFileLock(p.lock);
           const tomb = await readMigratedTombstone(p.migrated);
           if (tomb) continue;
           await recoverPendingTx(p);
@@ -528,15 +543,14 @@ export function createManagedDocStore(options = {}) {
           const meta = normalizeMeta(rawMeta, pid, now());
           const doc = normalizeManagedDoc(rawDoc);
           const rules = dedupeRulesById(normalizeListDoc(await readJsonOrNull(p.rules), normalizeRule, DOCS_RULES_LIMIT));
-          failedLoadProjects.delete(fallbackId);
-          failedLoadProjects.delete(pid);
           indexEntry(pid, dirName, meta, doc, rules);
+          failedLoadProjects.delete(fallbackId);
           loaded += 1;
         } catch {
           // Do not publish half-recovered cache; preserve tx marker & mark project load-failed.
           failedLoadProjects.add(fallbackId);
         } finally {
-          await release();
+          if (release) await release();
         }
       }
       return loaded;
@@ -692,6 +706,11 @@ export function createManagedDocStore(options = {}) {
         };
       }
       const state = await readStateLocked(pid, p);
+      if (state.rawMetaExists || state.rules.length > 0 || state.meta.expectedPassCount !== null || DOC_SECTIONS.some((s) => state.doc[s]?.length > 0)) {
+        indexEntry(pid, p.dirName, state.meta, state.doc, state.rules);
+      } else {
+        failedLoadProjects.delete(pid);
+      }
       return {
         meta: state.meta,
         doc: state.doc,

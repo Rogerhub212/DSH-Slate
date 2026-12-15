@@ -174,6 +174,14 @@ export function checkRemindGates(files) {
           out.push(`X2 ${rel}: dynamic tool array mutation on ${varName}`);
           return;
         }
+        if (new RegExp(`=\\s*${varName}\\s*[;\\n,)]`).test(code)) {
+          out.push(`X2 ${rel}: aliased tool array ${varName}`);
+          return;
+        }
+        if (new RegExp(`[\\(,]\\s*${varName}\\b`).test(code)) {
+          out.push(`X2 ${rel}: tool array passed to helper ${varName}`);
+          return;
+        }
         const assignCount = (code.match(new RegExp(`(?:^|[^.\\w$])${varName}\\s*=[^=]`, 'gm')) || []).length;
         if (assignCount > 1) {
           out.push(`X2 ${rel}: multiple assignments to tool array ${varName}`);
@@ -203,14 +211,38 @@ export function checkRemindGates(files) {
         break;
       }
 
+      const wrapperHelpers = new Set();
+      for (const vm of code.matchAll(/\b(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*=([^;]+);/g)) {
+        if (/\btools\.register\b/.test(vm[2]) && !/\.\s*(?:map|forEach|flatMap|reduce|some|every)\s*\(/.test(vm[2])) {
+          wrapperHelpers.add(vm[1]);
+        }
+      }
+      for (const fm of code.matchAll(/\bfunction\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)) {
+        const name = fm[1];
+        if (name === 'mountWriteTools') continue;
+        const paren = sliceBalanced(fm.index + fm[0].length - 1, '(', ')');
+        if (!paren) continue;
+        let idx = paren.end;
+        while (idx < code.length && /\s/.test(code[idx])) idx += 1;
+        if (code[idx] !== '{') continue;
+        const body = sliceBalanced(idx, '{', '}')?.body || '';
+        if (/\btools\.register\b/.test(body)) wrapperHelpers.add(name);
+      }
+      const callsWrapper = (text) => {
+        for (const h of wrapperHelpers) {
+          if (new RegExp(`\\b${h}\\b`).test(text)) return true;
+        }
+        return false;
+      };
+
       const checkedVars = new Set();
       for (const m of code.matchAll(/\.\s*(?:map|forEach|flatMap|reduce|some|every)\s*\(/g)) {
         const paren = sliceBalanced(m.index + m[0].length - 1, '(', ')');
         if (!paren) continue;
-        const innerIdent = paren.body.match(/^\(\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*\)$/);
-        const indirectCallsRegister = innerIdent
-          && new RegExp(`function\\s+${innerIdent[1]}[\\s\\S]*?\\btools\\.register\\b|\\b(?:const|let|var)\\s+${innerIdent[1]}\\s*=[^;]*\\btools\\.register\\b`).test(code);
-        if (!/\btools\.register\s*\(/.test(paren.body) && !indirectCallsRegister) continue;
+        if (!/\btools\.register\s*\(/.test(paren.body) && !callsWrapper(paren.body)) continue;
+        if (callsWrapper(paren.body)) {
+          out.push(`X2 ${rel}: wrapped tools.register helper in loop`);
+        }
         looped = true;
         const prefixSlice = code.slice(0, m.index).trimEnd();
         if (prefixSlice.endsWith(']')) {
@@ -247,14 +279,14 @@ export function checkRemindGates(files) {
         const body = code[idx] === '{'
           ? (sliceBalanced(idx, '{', '}')?.body || '')
           : code.slice(idx, code.indexOf(';', idx) + 1 || idx);
-        if (/\btools\.register\b/.test(body)) {
+        if (/\btools\.register\b/.test(body) || callsWrapper(body)) {
           out.push(`X2 ${rel}: dynamic while tool registration loop`);
           break;
         }
       }
       for (const dm of code.matchAll(/\bdo\s*\{/g)) {
         const body = sliceBalanced(dm.index + dm[0].length - 1, '{', '}')?.body || '';
-        if (/\btools\.register\b/.test(body)) {
+        if (/\btools\.register\b/.test(body) || callsWrapper(body)) {
           out.push(`X2 ${rel}: dynamic do-while tool registration loop`);
           break;
         }
@@ -271,7 +303,10 @@ export function checkRemindGates(files) {
           const endSemi = code.indexOf(';', idx);
           body = endSemi >= 0 ? code.slice(idx, endSemi + 1) : code.slice(idx);
         }
-        if (!/\btools\.register\s*\(/.test(body)) continue;
+        if (!/\btools\.register\s*\(/.test(body) && !callsWrapper(body)) continue;
+        if (callsWrapper(body)) {
+          out.push(`X2 ${rel}: wrapped tools.register helper in for loop`);
+        }
         looped = true;
         const ofMatch = header.body.match(/^\(\s*(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s+of\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\)$/);
         if (!ofMatch) {

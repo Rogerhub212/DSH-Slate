@@ -52,6 +52,14 @@ test('X2: steer( and send(…next-turn) are caught anywhere; tools.register only
     /X2.*indirect tools\.register/,
   );
   assert.match(
+    probe("const tools = [a, b];\nconst alias = tools;\nalias.push(c);\ntools.map(t => ctx.tools.register(t));", WRITE_TOOLS_FILE).join(),
+    /X2.*aliased tool array/,
+  );
+  assert.match(
+    probe("const tools = [a, b, c];\nconst add = t => ctx.tools.register(t);\ntools.forEach(t => add(t));", WRITE_TOOLS_FILE).join(),
+    /X2.*wrapped tools\.register/,
+  );
+  assert.match(
     probe("on('agent/pre-step', f, true); on('agent/pre-step', g, true);", DELIVER_FILE).join(),
     /X2.*duplicate agent\/pre-step/,
   );

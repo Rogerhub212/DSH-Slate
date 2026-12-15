@@ -75,10 +75,10 @@ export function detectParallelFileConflicts(projectId, index, nowMs = Date.now()
     if (!recent) continue;
     const paths = Array.isArray(rec.changes?.top) ? rec.changes.top : [];
     for (const rawPath of paths) {
-      const cleanPath = sanitizeExportText(rawPath, 120);
-      if (!cleanPath) continue;
-      let list = fileOwners.get(cleanPath);
-      if (!list) fileOwners.set(cleanPath, (list = []));
+      const fullPath = String(rawPath ?? '').trim().replace(/\\/g, '/');
+      if (!fullPath) continue;
+      let list = fileOwners.get(fullPath);
+      if (!list) fileOwners.set(fullPath, (list = []));
       list.push({
         sessionId: rec.id,
         title: sanitizeExportText(rec.eventTitle || rec.listTitle || rec.projcacheTitle || rec.id, 48),
@@ -87,11 +87,12 @@ export function detectParallelFileConflicts(projectId, index, nowMs = Date.now()
     }
   }
   const conflicts = [];
-  for (const [file, sessions] of fileOwners.entries()) {
+  for (const [fullPath, sessions] of fileOwners.entries()) {
     if (sessions.length < 2) continue;
     sessions.sort((a, b) => b.at - a.at);
-    const conflictId = `cf_${createHash('sha256').update(file).digest('hex').slice(0, 12)}`;
-    conflicts.push({ conflictId, file, sessions });
+    const conflictId = `cf_${createHash('sha256').update(fullPath).digest('hex').slice(0, 12)}`;
+    const displayFile = sanitizeExportText(fullPath, 160);
+    conflicts.push({ conflictId, rawPath: fullPath, file: displayFile, sessions });
   }
   return conflicts;
 }
@@ -101,7 +102,7 @@ export function isConflictDismissed(conflict, dismissals) {
   const d = dismissals.find((item) => {
     if (!item) return false;
     if (item.conflictId && conflict.conflictId) return item.conflictId === conflict.conflictId;
-    return item.file === conflict.file;
+    return item.file === (conflict.rawPath || conflict.file);
   });
   if (!d) return false;
   const conflictSessions = (conflict.sessions || []).map((s) => s.sessionId).filter(Boolean);
@@ -127,6 +128,8 @@ function formatEvidenceOutcome(ev) {
 function isTestEvidence(ev) {
   if (!ev || typeof ev !== 'object') return false;
   if (ev.counts && (Number.isInteger(ev.counts.passed) || Number.isInteger(ev.counts.failed))) return true;
+  if (ev.checkKind === 'test') return true;
+  if (ev.checkKind === 'check') return false;
   if (classifyCheckKind(String(ev.command || '')) === 'test') return true;
   return false;
 }

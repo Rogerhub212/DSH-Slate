@@ -331,8 +331,6 @@ const DIRECT_TEST_EXES = new Set([
   'jasmine',
   'karma',
   'qunit',
-  'playwright',
-  'cypress',
   'phpunit',
   'rspec',
   'ctest',
@@ -351,6 +349,8 @@ const PYTHON_TEST_MODULES = new Set([
   'doctest',
   'nose',
   'nose2',
+  'tox',
+  'nox',
 ]);
 
 const TEST_SCRIPT_RE =
@@ -915,6 +915,47 @@ function segmentCheckKind(segment, depth) {
   const args = tokens.slice(1);
   if (!exe || INSPECTION_COMMANDS.has(exe)) return '';
   if (DIRECT_TEST_EXES.has(exe)) return 'test';
+
+  if (exe === 'playwright') {
+    const pos = collectPositionalArgs(args, new Set(['-c', '--config', '--project', '--reporter', '--output', '-g', '--grep']));
+    const sub = (pos[0] || '').toLowerCase();
+    if (sub === 'install' || sub === 'install-deps' || sub === 'codegen' || sub === 'open' || sub === 'show-report' || sub === 'screenshot' || sub === 'pdf') {
+      return '';
+    }
+    return sub === 'test' ? 'test' : 'check';
+  }
+
+  if (exe === 'cypress') {
+    const pos = collectPositionalArgs(args, new Set(['-c', '--config', '--config-file', '-b', '--browser', '-e', '--env', '-s', '--spec']));
+    const sub = (pos[0] || '').toLowerCase();
+    if (sub === 'install' || sub === 'verify' || sub === 'cache' || sub === 'version' || sub === 'info') {
+      return sub === 'verify' ? 'check' : '';
+    }
+    if (sub === 'run' || sub === 'open') return 'test';
+    return 'check';
+  }
+
+  if (exe === 'nx') {
+    const pos = collectPositionalArgs(args, new Set(['-c', '--configuration', '--projects', '--files', '--base', '--head']));
+    const sub = (pos[0] || '').toLowerCase();
+    if (sub === 'test' || sub === 'e2e' || TEST_SCRIPT_RE.test(sub)) return 'test';
+    if ((sub === 'run' || sub === 'run-many' || sub === 'affected') && pos.slice(1).some((p) => TEST_SCRIPT_RE.test(p))) {
+      return 'test';
+    }
+    const targetIdx = args.findIndex((a) => a === '-t' || a === '--target' || a === '--targets');
+    if (targetIdx >= 0 && args[targetIdx + 1] && TEST_SCRIPT_RE.test(args[targetIdx + 1])) return 'test';
+    if (args.some((a) => /^--targets?=/.test(a) && TEST_SCRIPT_RE.test(a.split('=')[1] || ''))) return 'test';
+    return 'check';
+  }
+
+  if (exe === 'turbo') {
+    const pos = collectPositionalArgs(args, new Set(['-F', '--filter', '-c', '--concurrency', '--env-mode', '--output-logs', '--summarize']));
+    const sub = (pos[0] || '').toLowerCase();
+    if (sub === 'test' || TEST_SCRIPT_RE.test(sub)) return 'test';
+    if (sub === 'run' && pos.slice(1).some((p) => TEST_SCRIPT_RE.test(p))) return 'test';
+    return 'check';
+  }
+
   if (DIRECT_INTERESTING_EXES.has(exe)) return 'check';
 
   if (exe === 'npm' || exe === 'pnpm' || exe === 'yarn' || exe === 'bun') {
@@ -959,6 +1000,17 @@ function segmentCheckKind(segment, depth) {
     if (mIndex >= 0 && args[mIndex + 1]) {
       const mod = args[mIndex + 1].toLowerCase().split('.')[0];
       if (PYTHON_TEST_MODULES.has(mod)) return 'test';
+      if (mod === 'coverage') {
+        const subArgs = args.slice(mIndex + 2);
+        const subModIdx = subArgs.indexOf('-m');
+        if (subModIdx >= 0 && subArgs[subModIdx + 1]) {
+          const subMod = subArgs[subModIdx + 1].toLowerCase().split('.')[0];
+          if (PYTHON_TEST_MODULES.has(subMod)) return 'test';
+        }
+        const subPos = collectPositionalArgs(subArgs, new Set(['--rcfile', '--source', '--include', '--omit']));
+        if (subPos.some((p) => TEST_PATH_RE.test(p))) return 'test';
+        return 'check';
+      }
       if (PYTHON_INTERESTING_MODULES.has(mod)) return 'check';
       if ((mod === 'black' || mod === 'isort') && args.includes('--check')) return 'check';
       return '';
@@ -1529,6 +1581,7 @@ export function createShellPairer(options = {}) {
       evidence: verdict !== null,
       interesting: Boolean(verdict?.interesting),
       ...(verdict?.tier ? { tier: verdict.tier } : {}),
+      checkKind: classifyCheckKind(command),
     };
   }
 
