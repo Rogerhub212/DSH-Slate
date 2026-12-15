@@ -231,11 +231,12 @@ test('DshSlate plugin registration provides slateContext v1 service safely', asy
 test('slateContext P1/P2 fixes: path sanitization, kinds/superseded priority, context-first promptTerms, and preload readiness', async () => {
   // 1. Path sanitization covers forward-slash Windows paths and single-segment ~/ paths.
   const home = homedir();
-  const sample = `win=C:/Users/alice/private/db.sqlite back=D:\\work\\key.txt tilde=~/secret.json direct=${join(home, 'env.local')}`;
+  const sample = `win=C:/Users/alice/private/db.sqlite back=D:\\work\\key.txt tilde=~/secret.json wtilde=~\\winsecret.json direct=${join(home, 'env.local')}`;
   const cleaned = sanitizeExportText(sample);
   assert.ok(!cleaned.includes('C:/Users/alice'), `forward-slash Windows path leaked: ${cleaned}`);
   assert.ok(!cleaned.includes('D:\\work'), `backslash Windows path leaked: ${cleaned}`);
   assert.ok(!cleaned.includes('~/secret.json'), `single-segment ~/ path leaked: ${cleaned}`);
+  assert.ok(!cleaned.includes('~\\winsecret.json'), `single-segment ~\\ path leaked: ${cleaned}`);
   assert.ok(!cleaned.includes('env.local'), `direct home file leaked: ${cleaned}`);
 
   await withTempDir(async (root) => {

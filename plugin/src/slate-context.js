@@ -23,7 +23,7 @@ export const PROMPT_TERMS_MAX_CHARS_CAP = 2400;
 const PATH_STOP = `\\s"'\`<>()\\[\\]{},;。，；、）（`;
 const LOCAL_PATH_PATTERNS = [
   new RegExp(`(?<![\\w.:/-])file://[^${PATH_STOP}]+`, 'gi'),
-  new RegExp(`(?<![\\w.:/-])~/[^${PATH_STOP}]+`, 'g'),
+  new RegExp(`(?<![\\w.:/-])~[\\\\/][^${PATH_STOP}]+`, 'g'),
   new RegExp(`(?<![\\w.:/~-])/[^${PATH_STOP}/]+/[^${PATH_STOP}]*`, 'g'),
   new RegExp(`(?<![\\w])[A-Za-z]:[\\\\/][^${PATH_STOP}]*`, 'g'),
   new RegExp(`(?<![\\w\\\\])\\\\\\\\[^${PATH_STOP}]+`, 'g'),
