@@ -165,7 +165,8 @@ test('built lib/client.js loads the shell, keeps dsh-app:/https subpath routing 
     const prevDocument = globalThis.document;
     const prevFetch = globalThis.fetch;
     const capturedUrls = [];
-    let injectedTabProps = null;
+    const registeredSlots = [];
+    let capturedDockProps = null;
 
     globalThis.location = { protocol, href: originHref };
     globalThis.window = { location: globalThis.location };
@@ -181,31 +182,62 @@ test('built lib/client.js loads the shell, keeps dsh-app:/https subpath routing 
       return { ok: true, json: async () => ({ ok: true, value: { revision: 1 } }) };
     };
 
+    const probeReactStub = {
+      ...reactStub,
+      Fragment: 'Fragment',
+      createElement: (type, props) => {
+        if (typeof type === 'function' && props?.feed && props?.api) {
+          capturedDockProps = props;
+        }
+        return null;
+      },
+    };
+    const probeExported = loadedModule.factory((mod) => {
+      if (mod === 'react') return probeReactStub;
+      throw new Error(`Unexpected require: ${mod}`);
+    });
+
     try {
       const mockCtx = {
         effect: (fn) => {
           try { fn(); } catch {}
         },
         get: () => null,
-        sidebarRightTabs: { register: () => {} },
-        sidebarRight: {},
+        inject: (_deps, cb) => {
+          if (typeof cb === 'function') {
+            cb({
+              ...mockCtx,
+              locale: { getSnapshot: () => ({ active: 'zh-CN' }), subscribe: () => () => {} },
+              configForms: {},
+            });
+          }
+        },
         uiWorkspace: { openSession: () => {} },
-        layout: {},
         slots: {
           inject: (_name, cb) => cb(),
-          register: (def) => {
-            if (def.name === 'sidebar.right.pane.tab' && typeof def.inject === 'function') {
-              injectedTabProps = def.inject();
+          register: (def, component) => {
+            registeredSlots.push(def.name);
+            if (def.name === 'conversation.composer.dock' && typeof component === 'function') {
+              component({ sessionId: 'ses-probe' });
             }
           },
         },
       };
-      exported.apply(mockCtx);
-      assert.ok(injectedTabProps, `Expected tab props for ${originHref}`);
-      await injectedTabProps.callRpc('getSnapshot', {});
-      assert.equal(typeof injectedTabProps.feed?.subscribe, 'function');
-      assert.equal(typeof injectedTabProps.feed?.getState, 'function');
-      return { isLiveHttp: injectedTabProps.isLiveHttp, fetchedUrl: capturedUrls[0] || '' };
+      probeExported.apply(mockCtx);
+      assert.equal(registeredSlots.includes('sidebar.right.pane.tab'), false, 'retired sidebar.right.pane.tab must not register');
+      assert.equal(registeredSlots.includes('sidebar.right.pane.tab.title'), false, 'retired sidebar.right.pane.tab.title must not register');
+      assert.equal(registeredSlots.includes('conversation.composer.dock'), true, 'conversation.composer.dock must register');
+      assert.equal(registeredSlots.includes('plugins.bundle.config'), true, 'plugins.bundle.config must register');
+      assert.ok(capturedDockProps, `Expected dock props for ${originHref}`);
+      await capturedDockProps.api.getOverlayState({});
+      assert.equal(typeof capturedDockProps.feed?.subscribe, 'function');
+      assert.equal(typeof capturedDockProps.feed?.getState, 'function');
+      if (protocol !== 'file:') {
+        const unsub = capturedDockProps.feed.subscribe(() => {});
+        await new Promise((r) => setTimeout(r, 10));
+        unsub();
+      }
+      return { fetchedUrl: capturedUrls[0] || '', fetchCount: capturedUrls.length };
     } finally {
       globalThis.location = prevLocation;
       globalThis.window = prevWindow;
@@ -215,13 +247,13 @@ test('built lib/client.js loads the shell, keeps dsh-app:/https subpath routing 
   };
 
   const desktopRes = await runOriginProbe('dsh-app://app/session/ses-desktop-1', 'dsh-app:');
-  assert.equal(desktopRes.isLiveHttp, true, 'Desktop dsh-app://app/ must enable live SSE & Fix in new session');
   assert.equal(desktopRes.fetchedUrl, 'dsh-app://app/api/dsh-slate/rpc');
+  assert.ok(desktopRes.fetchCount >= 1);
 
   const webRes = await runOriginProbe('https://proxy.example/dsh/session/ses-web-1', 'https:');
-  assert.equal(webRes.isLiveHttp, true, 'HTTPS subpath web deployment must enable live transport');
   assert.equal(webRes.fetchedUrl, 'https://proxy.example/dsh/api/dsh-slate/rpc');
+  assert.ok(webRes.fetchCount >= 1);
 
   const fileRes = await runOriginProbe('file:///tmp/offline-preview.html', 'file:');
-  assert.equal(fileRes.isLiveHttp, false, 'Offline file:// preview must keep live transport disabled');
+  assert.equal(fileRes.fetchedUrl, 'file:///tmp/api/dsh-slate/rpc');
 });

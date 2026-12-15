@@ -1,16 +1,16 @@
 {
   "screenshots": [
     {
-      "path": "assets/screenshots/01-board-en-light.png",
-      "alt": "Projects tab, This project board in English light mode: project card with mode switcher, rules entry, progress checklist, Needs you tags, running sessions, and the Slate reminders log"
+      "path": "assets/screenshots/01-overlay-overview-en-light.png",
+      "alt": "Status bar 4-tab overlay Overview tab in English light mode: pending approvals, parallel edit warning, unsynced handoff backfill, and quick jumps"
     },
     {
-      "path": "assets/screenshots/02-board-en-dark.png",
-      "alt": "Projects tab, This project board in English dark mode: project card with mode switcher, rules entry, progress checklist, Needs you tags, running sessions, and the Slate reminders log"
+      "path": "assets/screenshots/01-overlay-overview-en-dark.png",
+      "alt": "Status bar 4-tab overlay Overview tab in English dark mode: pending approvals, parallel edit warning, unsynced handoff backfill, and quick jumps"
     },
     {
-      "path": "assets/screenshots/10-rules-wrong-en-light.png",
-      "alt": "Project card mode switcher, rules and suggestions drawer, and This is wrong feedback box with instant 0-token quick rules in English light mode"
+      "path": "assets/screenshots/02-overlay-docs-en-light.png",
+      "alt": "Docs tab in English light mode: edit mode switcher, expandable red/green diff lines, user quote source, and one-click Approve/Reject/Undo"
     },
     {
       "path": "assets/screenshots/06-dock-states-en-light.png",

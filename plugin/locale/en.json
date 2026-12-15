@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Slate Projects",
-    "description": "See session status across your workspaces in the DSH right sidebar: what needs you, what is running, and what just finished, grouped by project.",
+    "title": "Slate",
+    "description": "Manage project docs, quiet first-turn handoffs, and session status from the DSH status bar overlay.",
     "detail": "docs/plugin-page.en.md"
   }
 }

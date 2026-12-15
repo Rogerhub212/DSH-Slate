@@ -417,6 +417,8 @@ export function createSlateEngine(ctx, options) {
     return [...mountedProjects.keys()];
   };
 
+  let latestHandoff = null;
+
   hub = createSnapshotHub({
     build: () => {
       const settings = getSettings();
@@ -463,6 +465,7 @@ export function createSlateEngine(ctx, options) {
         userActedAt,
         extraProjectIds: liveMountedProjects(),
         checklistFor,
+        latestHandoff,
       });
     },
   });
@@ -616,6 +619,13 @@ export function createSlateEngine(ctx, options) {
         now,
         onHandoff: (brief) => {
           if (disposed) return;
+          latestHandoff = {
+            id: brief.id,
+            projectId: brief.projectId,
+            sessionId: brief.sessionId,
+            at: brief.at,
+            backfilled: Boolean(brief.backfilled),
+          };
           managedStore.appendHandoff(brief.projectId, {
             id: brief.id,
             sessionId: brief.sessionId,

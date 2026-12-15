@@ -234,6 +234,15 @@ export function buildSnapshotBody(input) {
     projects,
     sessions,
   };
+  if (input.latestHandoff && typeof input.latestHandoff === 'object' && input.latestHandoff.id) {
+    body.latestHandoff = {
+      id: String(input.latestHandoff.id),
+      projectId: String(input.latestHandoff.projectId || ''),
+      sessionId: String(input.latestHandoff.sessionId || ''),
+      at: iso(input.latestHandoff.at),
+      backfilled: Boolean(input.latestHandoff.backfilled),
+    };
+  }
   return trimSnapshot(body);
 }
 
