@@ -14,7 +14,7 @@ import { mountWriteTools, SLATE_TOOL_NAMES } from '../src/docs/write-tools.js';
 import { buildHandoffBrief, createHandoffPlanner, HANDOFF_MAX_CHARS } from '../src/handoff/brief.js';
 import { mountReminderHooks } from '../src/remind/deliver.js';
 import { createReminderEngine } from '../src/remind/engine.js';
-import { classifyCheckKind, createShellPairer } from '../src/observer.js';
+import { classifyCheckKind, createShellPairer, shellCheckTier } from '../src/observer.js';
 import { createIdentityResolver } from '../src/identity.js';
 import { DEFAULT_SETTINGS, resolveSettings } from '../src/settings.js';
 import { createSessionIndex, createTracker } from '../src/tracker.js';
@@ -1829,6 +1829,10 @@ test('round-5 regressions P1-1/P1-2/P1-4/P1-5/P2-2/P2-4: preload lock resilience
       'pnpm playwright test',
       'yarn playwright test',
       'pnpm exec playwright test',
+      'pnpm --filter web exec playwright test',
+      'pnpm --filter web exec cypress run',
+      'pnpm --filter web exec nx test app',
+      'pnpm --filter web exec turbo run test',
       'npx playwright test',
       'pnpm --filter web playwright test --grep auth',
       'yarn cypress run',
@@ -1836,6 +1840,7 @@ test('round-5 regressions P1-1/P1-2/P1-4/P1-5/P2-2/P2-4: preload lock resilience
       'pnpm nx test app',
       'yarn turbo run test',
     ]) {
+      assert.equal(shellCheckTier(pmTest), 'A', `R7: shellCheckTier(${pmTest}) === 'A'`);
       assert.equal(classifyCheckKind(pmTest), 'test', `R6: classifyCheckKind(${pmTest}) === 'test'`);
       r5Rec.evidence = [
         { id: 'ev-88', command: 'npm test', status: 'passed', exitCode: 0, counts: { passed: 88, total: 88 }, at: nowMs - 1000 },
@@ -1855,7 +1860,14 @@ test('round-5 regressions P1-1/P1-2/P1-4/P1-5/P2-2/P2-4: preload lock resilience
       const bf = buildHandoffBrief({ sessionId: 's-r6-cur', managedStore: r5Store, index: bfIdx, nowMs });
       assert.equal(bf.text.includes(`${pmTest} failed`), true, `R6: ${pmTest} failure not masked by passing lint`);
     }
-    for (const nonTest of ['pnpm playwright install', 'yarn playwright install', 'yarn cypress install']) {
+    for (const nonTest of [
+      'pnpm playwright install',
+      'pnpm --filter web exec playwright install',
+      'pnpm --filter web exec cypress install',
+      'yarn playwright install',
+      'yarn cypress install',
+    ]) {
+      assert.equal(shellCheckTier(nonTest), '', `R7: shellCheckTier(${nonTest}) === ''`);
       assert.equal(classifyCheckKind(nonTest), '', `R6: ${nonTest} is not a test or check`);
     }
   });

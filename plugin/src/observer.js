@@ -637,6 +637,8 @@ function collectPositionalArgs(args, flagsWithValue) {
   return positionals;
 }
 
+const PM_VALUE_FLAGS = new Set(['-C', '--cwd', '--prefix', '--filter', '-F', '--workspace', '-w', '--dir', '--loglevel']);
+
 function firstPositionalIndex(args, flagsWithValue) {
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i];
@@ -650,10 +652,30 @@ function firstPositionalIndex(args, flagsWithValue) {
   return -1;
 }
 
-function isInterestingSegment(segment, depth) {
-  const rawTokens = tokenizeSegment(segment);
-  const tokens = unwrapCommandTokens(rawTokens);
-  if (tokens.length === 0) return false;
+/** Extract inner runner tokens when `npm`/`pnpm`/`yarn`/`bun` delegates via `exec`/`dlx` or direct runner name. */
+function extractPmDelegatedTokens(args) {
+  const pos = collectPositionalArgs(args, PM_VALUE_FLAGS);
+  const sub = (pos[0] || '').toLowerCase();
+  if (!sub) return null;
+  if (sub === 'exec' || sub === 'dlx') {
+    const afterExec = firstPositionalIndex(args, PM_VALUE_FLAGS);
+    if (afterExec >= 0) {
+      const restAfterExec = firstPositionalIndex(args.slice(afterExec + 1), PM_VALUE_FLAGS);
+      if (restAfterExec >= 0) return args.slice(afterExec + 1 + restAfterExec);
+    }
+    return [];
+  }
+  if (['playwright', 'cypress', 'nx', 'turbo', 'node', 'python', 'python3', 'py'].includes(sub)
+    || DIRECT_TEST_EXES.has(sub)
+    || DIRECT_INTERESTING_EXES.has(sub)) {
+    const subIdx = firstPositionalIndex(args, PM_VALUE_FLAGS);
+    if (subIdx >= 0) return args.slice(subIdx);
+  }
+  return null;
+}
+
+function isInterestingTokens(tokens, depth) {
+  if (!Array.isArray(tokens) || tokens.length === 0 || depth > 4) return false;
 
   const rawExe = tokens[0];
   const exe = normalizeExeName(rawExe);
@@ -727,15 +749,14 @@ function isInterestingSegment(segment, depth) {
   }
 
   if (exe === 'npm' || exe === 'pnpm' || exe === 'yarn' || exe === 'bun') {
-    const pmFlags = new Set(['-C', '--cwd', '--prefix', '--filter', '-F', '--workspace', '-w', '--dir', '--loglevel']);
-    const pos = collectPositionalArgs(args, pmFlags);
+    const delegated = extractPmDelegatedTokens(args);
+    if (delegated !== null) {
+      return delegated.length > 0 ? isInterestingTokens(delegated, depth + 1) : false;
+    }
+    const pos = collectPositionalArgs(args, PM_VALUE_FLAGS);
     const sub = (pos[0] || '').toLowerCase();
     const next = (pos[1] || '').toLowerCase();
     if (!sub) return false;
-    if (sub === 'playwright' || sub === 'cypress') {
-      const subIdx = firstPositionalIndex(args, pmFlags);
-      if (subIdx >= 0) return shellCheckTier(args.slice(subIdx).join(' '), depth + 1) === 'A';
-    }
     if (sub === 'run' || sub === 'run-script') {
       return Boolean(next) && (INTERESTING_SCRIPT_RE.test(next) || DIRECT_INTERESTING_EXES.has(next));
     }
@@ -910,6 +931,10 @@ function isInterestingSegment(segment, depth) {
   return false;
 }
 
+function isInterestingSegment(segment, depth) {
+  return isInterestingTokens(unwrapCommandTokens(tokenizeSegment(segment)), depth);
+}
+
 /** Tier of one segment: 'A', 'B' or false (`isInterestingSegment` returns true for A). */
 function segmentTier(segment, depth) {
   const r = isInterestingSegment(segment, depth);
@@ -991,29 +1016,14 @@ function classifyCommandTokens(tokens, depth, segment = '') {
   }
 
   if (exe === 'npm' || exe === 'pnpm' || exe === 'yarn' || exe === 'bun') {
-    const pmFlags = new Set(['-C', '--cwd', '--prefix', '--filter', '-F', '--workspace', '-w', '--dir', '--loglevel']);
-    const pos = collectPositionalArgs(args, pmFlags);
+    const delegated = extractPmDelegatedTokens(args);
+    if (delegated !== null) {
+      return delegated.length > 0 ? classifyCommandTokens(delegated, depth + 1) : '';
+    }
+    const pos = collectPositionalArgs(args, PM_VALUE_FLAGS);
     const sub = (pos[0] || '').toLowerCase();
     const next = (pos[1] || '').toLowerCase();
     if (!sub) return '';
-    if (sub === 'exec' || sub === 'dlx') {
-      const afterExec = firstPositionalIndex(args, pmFlags);
-      if (afterExec >= 0) {
-        const restAfterExec = firstPositionalIndex(args.slice(afterExec + 1), pmFlags);
-        if (restAfterExec >= 0) {
-          return classifyCommandTokens(args.slice(afterExec + 1 + restAfterExec), depth + 1);
-        }
-      }
-      return '';
-    }
-    if (['playwright', 'cypress', 'nx', 'turbo', 'node', 'python', 'python3', 'py'].includes(sub)
-      || DIRECT_TEST_EXES.has(sub)
-      || DIRECT_INTERESTING_EXES.has(sub)) {
-      const subIdx = firstPositionalIndex(args, pmFlags);
-      if (subIdx >= 0) {
-        return classifyCommandTokens(args.slice(subIdx), depth + 1);
-      }
-    }
     if (sub === 'run' || sub === 'run-script') {
       if (!next) return '';
       if (TEST_SCRIPT_RE.test(next) || DIRECT_TEST_EXES.has(next)) return 'test';
