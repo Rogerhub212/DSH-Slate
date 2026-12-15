@@ -25,6 +25,7 @@ import {
   applyRepoDocsInit,
   applyRepoFilePatchesUndo,
   buildRepoInitPreview,
+  collectRepoFileStatesSync,
   detectExternalRepoEdits,
   detectExternalRepoEditsSync,
   readRepoDocsSync,
@@ -57,12 +58,14 @@ export function sanitizeExternalEdits(list = []) {
     if (!item || typeof item !== 'object') continue;
     const relPath = typeof item.relPath === 'string' ? item.relPath.trim() : '';
     if (!relPath || relPath.startsWith('/') || relPath.includes('..')) continue;
+    const currentHash = typeof item.currentHash === 'string' && item.currentHash ? item.currentHash : null;
     out.push({
       relPath,
       section: typeof item.section === 'string' && item.section.trim() ? item.section.trim() : 'doc',
       kind: item.kind === 'deleted' || item.kind === 'added' ? item.kind : 'modified',
+      currentHash,
       ...(typeof item.recordedHash === 'string' && item.recordedHash ? { recordedHashPrefix: item.recordedHash.slice(0, 12) } : {}),
-      ...(typeof item.currentHash === 'string' && item.currentHash ? { currentHashPrefix: item.currentHash.slice(0, 12) } : {}),
+      ...(currentHash ? { currentHashPrefix: currentHash.slice(0, 12) } : {}),
       ...(typeof item.detectedAt === 'number' ? { detectedAt: item.detectedAt } : {}),
     });
   }
@@ -243,14 +246,18 @@ function normalizeFileHashesMap(raw) {
   const out = {};
   for (const [rel, rec] of Object.entries(raw)) {
     if (!rel || typeof rel !== 'string' || rel.startsWith('/') || rel.includes('..')) continue;
-    if (rec && typeof rec === 'object' && typeof rec.hash === 'string' && rec.hash) {
+    if (rec && typeof rec === 'object') {
+      const exists = rec.exists !== false;
+      const hash = typeof rec.hash === 'string' && rec.hash ? rec.hash : null;
+      if (exists && !hash) continue;
       out[rel] = {
-        hash: rec.hash,
+        exists,
+        hash,
         section: typeof rec.section === 'string' ? rec.section : 'doc',
         at: typeof rec.at === 'number' ? rec.at : 0,
       };
     } else if (typeof rec === 'string' && rec) {
-      out[rel] = { hash: rec, section: 'doc', at: 0 };
+      out[rel] = { exists: true, hash: rec, section: 'doc', at: 0 };
     }
   }
   return out;
@@ -387,8 +394,10 @@ export function createManagedDocStore(options = {}) {
   const rootPresence = new Map();
   /** @type {Map<string, Promise<unknown>>} */
   const projectQueues = new Map();
-  /** @type {Map<string, { projectId: string, realRepoRoot: string, progressStrategy: string, agentsPolicy: string, locale: string, issuedAt: number, expiresAt: number }>} */
+  /** @type {Map<string, { projectId: string, realRepoRoot: string, progressStrategy: string, agentsPolicy: string, existingDocsPolicy: string, locale: string, targetHashes: object, draftDigest: string, preview: object, issuedAt: number, expiresAt: number }>} */
   const initTokens = new Map();
+  /** First-seen baseline hashes per `realRepoRoot` when an existing `.slate.json` repo hasn't recorded `meta.fileHashes` yet. */
+  const checkoutBaselines = new Map();
   /** Projects whose preload recovery failed (kept distinct from genuinely unmanaged projects). */
   const failedLoadProjects = new Set();
   let globalLoadFailed = false;
@@ -502,14 +511,27 @@ export function createManagedDocStore(options = {}) {
   async function applyRepoSyncLocked({ projectId, meta, doc, rules, explicitRepoRoot = null, sections = ['spec', 'context', 'decision', 'progress', 'rules'], nowMs }) {
     const candidateRoot = resolveRepoRootForSync(projectId, meta, explicitRepoRoot);
     if (!candidateRoot) {
-      return { meta, repoFilePatches: [], synced: false };
+      return { ok: true, meta, repoFilePatches: [], synced: false };
     }
     const cfg = await readSlateConfig(candidateRoot);
     if (!cfg.valid) {
-      if (meta.mode === 'docs' && cfg.reason === 'not-found') {
-        return { meta, repoFilePatches: [], synced: false };
+      if (meta.mode === 'docs' && cfg.reason !== 'not-found') {
+        return {
+          ok: false,
+          reason: cfg.reason || 'invalid-docs-config',
+          conflictRelPaths: [cfg.field ? String(cfg.field) : 'docs/.slate.json'],
+          meta,
+          repoFilePatches: [],
+          synced: false,
+        };
       }
-      return { meta, repoFilePatches: [], synced: false };
+      return { ok: true, meta, repoFilePatches: [], synced: false };
+    }
+    const existingHashes = meta.fileHashes && Object.keys(meta.fileHashes).length > 0
+      ? meta.fileHashes
+      : (checkoutBaselines.get(cfg.repoRoot) || collectRepoFileStatesSync(cfg.repoRoot, cfg.paths, nowMs)?.fileHashes || {});
+    if (!checkoutBaselines.has(cfg.repoRoot) && Object.keys(existingHashes).length > 0) {
+      checkoutBaselines.set(cfg.repoRoot, existingHashes);
     }
     const syncRes = await syncRepoMarkdownFiles({
       repoRoot: cfg.repoRoot,
@@ -518,9 +540,20 @@ export function createManagedDocStore(options = {}) {
       rules,
       sections,
       openQuestions: meta.openQuestions || [],
+      recordedHashes: existingHashes,
       nowMs,
     });
-    const nextFileHashes = { ...(meta.fileHashes || {}) };
+    if (syncRes.ok === false) {
+      return {
+        ok: false,
+        reason: syncRes.reason || 'conflict',
+        conflictRelPaths: syncRes.conflictRelPaths || [],
+        meta,
+        repoFilePatches: [],
+        synced: false,
+      };
+    }
+    const nextFileHashes = { ...existingHashes };
     const touchedSet = new Set(syncRes.patches.map((pt) => pt.relPath));
     for (const [rel, rec] of Object.entries(syncRes.fileHashes || {})) {
       if (touchedSet.has(rel) || !nextFileHashes[rel]) {
@@ -543,7 +576,7 @@ export function createManagedDocStore(options = {}) {
       fileHashes: nextFileHashes,
       externalEdits,
     };
-    return { meta: nextMeta, repoFilePatches: syncRes.patches, externalEdits, synced: true };
+    return { ok: true, meta: nextMeta, repoRoot: cfg.repoRoot, repoFilePatches: syncRes.patches, externalEdits, synced: true };
   }
 
   function withProjectQueue(projectId, fn) {
@@ -751,22 +784,38 @@ export function createManagedDocStore(options = {}) {
       if (cfg.valid) {
         const info = { hasDocsSlate: true, docsPath: cfg.docsPath, repoRoot: cfg.repoRoot, paths: cfg.paths };
         rootPresence.set(candidate, { ...info, invalidReason: null });
+        if (!checkoutBaselines.has(cfg.repoRoot)) {
+          const collected = collectRepoFileStatesSync(cfg.repoRoot, cfg.paths, t);
+          if (collected?.fileHashes) checkoutBaselines.set(cfg.repoRoot, collected.fileHashes);
+        }
         if (canonicalId) {
           docsPresence.set(canonicalId, { ...info, checkedAt: t });
           const entry = cache.get(canonicalId);
           if (entry) {
-            const hashes = entry.meta?.fileHashes || {};
-            if (Object.keys(hashes).length > 0) {
-              const rawExt = await detectExternalRepoEdits(cfg.repoRoot, hashes, cfg.paths);
-              const prevByRel = new Map((entry.meta?.externalEdits || []).map((e) => [e.relPath, e]));
-              const externalEdits = rawExt.map((ext) => ({
-                ...ext,
-                detectedAt: prevByRel.get(ext.relPath)?.detectedAt || t,
-              }));
-              entry.meta = { ...entry.meta, docsPath: cfg.docsPath, repoRoot: cfg.repoRoot, docsPaths: cfg.paths, externalEdits };
-              const prevAttn = attentionCache.get(canonicalId) || { pendingEdits: 0, unsyncedBackfills: 0, externalEdits: 0 };
-              attentionCache.set(canonicalId, { ...prevAttn, externalEdits: externalEdits.length });
+            let hashes = entry.meta?.fileHashes || {};
+            let seededBaseline = false;
+            if (Object.keys(hashes).length === 0) {
+              hashes = checkoutBaselines.get(cfg.repoRoot) || {};
+              seededBaseline = Object.keys(hashes).length > 0;
             }
+            const rawExt = Object.keys(hashes).length > 0
+              ? await detectExternalRepoEdits(cfg.repoRoot, hashes, cfg.paths)
+              : [];
+            const prevByRel = new Map((entry.meta?.externalEdits || []).map((e) => [e.relPath, e]));
+            const externalEdits = rawExt.map((ext) => ({
+              ...ext,
+              detectedAt: prevByRel.get(ext.relPath)?.detectedAt || t,
+            }));
+            entry.meta = {
+              ...entry.meta,
+              docsPath: cfg.docsPath,
+              repoRoot: cfg.repoRoot,
+              docsPaths: cfg.paths,
+              ...(seededBaseline ? { fileHashes: hashes } : {}),
+              externalEdits,
+            };
+            const prevAttn = attentionCache.get(canonicalId) || { pendingEdits: 0, unsyncedBackfills: 0, externalEdits: 0 };
+            attentionCache.set(canonicalId, { ...prevAttn, externalEdits: externalEdits.length });
           }
         }
         return info;
@@ -840,34 +889,48 @@ export function createManagedDocStore(options = {}) {
 
     const repoRoot = rootHit.repoRoot || cachedPres?.repoRoot || entry?.meta?.repoRoot || null;
     if (docsDetected && repoRoot) {
+      const cfgSync = readSlateConfigSync(repoRoot);
+      if (cfgSync.valid && !checkoutBaselines.has(cfgSync.repoRoot)) {
+        const collected = collectRepoFileStatesSync(cfgSync.repoRoot, cfgSync.paths, now());
+        if (collected?.fileHashes) checkoutBaselines.set(cfgSync.repoRoot, collected.fileHashes);
+      }
       const parsed = readRepoDocsSync(repoRoot);
       if (parsed) {
         docsPaths = parsed.config.paths;
-        const present = parsed.fileHashes || {};
-        const hasAdrFiles = Object.keys(present).some((rel) => rel.startsWith(`${docsPaths.decision}/`));
+        const present = parsed.presentSections || {};
+        const recorded = entry?.meta?.fileHashes && Object.keys(entry.meta.fileHashes).length > 0
+          ? entry.meta.fileHashes
+          : (checkoutBaselines.get(parsed.config.repoRoot) || {});
+        const confirmedDeleted = (rel) => recorded?.[rel]?.exists === false;
         const baseDoc = entry?.doc || emptyManagedDoc();
-        const mergedContextMeta = {
-          ...(baseDoc.contextMeta || {}),
-          ...(parsed.doc.contextMeta || {}),
-        };
+        const contextConfirmedDeleted = !present.context && confirmedDeleted(docsPaths.context);
+        const mergedContextMeta = contextConfirmedDeleted
+          ? {}
+          : {
+              ...(baseDoc.contextMeta || {}),
+              ...(present.context ? (parsed.doc.contextMeta || {}) : {}),
+            };
+        const decisionConfirmedDeleted = !present.decision
+          && Object.entries(recorded || {}).some(([rel, rec]) => rel.startsWith(`${docsPaths.decision}/`) && rec?.exists === false);
         doc = normalizeManagedDoc({
           version: DOCS_SCHEMA_VERSION,
-          spec: present[docsPaths.spec] ? parsed.doc.spec : baseDoc.spec,
-          context: present[docsPaths.context] ? parsed.doc.context : baseDoc.context,
-          decision: hasAdrFiles ? parsed.doc.decision : baseDoc.decision,
-          progress: present[docsPaths.progress] ? parsed.doc.progress : baseDoc.progress,
+          spec: present.spec ? parsed.doc.spec : (confirmedDeleted(docsPaths.spec) ? [] : baseDoc.spec),
+          context: present.context ? parsed.doc.context : (contextConfirmedDeleted ? [] : baseDoc.context),
+          decision: present.decision ? parsed.doc.decision : (decisionConfirmedDeleted ? [] : baseDoc.decision),
+          progress: present.progress ? parsed.doc.progress : (confirmedDeleted(docsPaths.progress) ? [] : baseDoc.progress),
           ...(Object.keys(mergedContextMeta).length > 0 ? { contextMeta: mergedContextMeta } : {}),
         });
-        if (present[docsPaths.rules]) {
+        if (present.rules) {
           const byId = new Map((entry?.rules || []).map((r) => [r.id, r]));
           rules = dedupeRulesById(parsed.rules.map((r) => {
             const old = byId.get(r.id);
             return old ? { ...old, ...r, sourceInjectionId: old.sourceInjectionId } : r;
           }));
+        } else if (confirmedDeleted(docsPaths.rules)) {
+          rules = [];
         }
-        const recordedHashes = entry?.meta?.fileHashes;
-        if (recordedHashes && Object.keys(recordedHashes).length > 0) {
-          externalEdits = detectExternalRepoEditsSync(repoRoot, recordedHashes, docsPaths);
+        if (recorded && Object.keys(recorded).length > 0) {
+          externalEdits = detectExternalRepoEditsSync(repoRoot, recorded, docsPaths);
         }
       }
     }
@@ -966,15 +1029,37 @@ export function createManagedDocStore(options = {}) {
         aliases,
         updatedAt: t,
       };
+      if (state.meta.repoRoot && opts.repoRoot) {
+        let curReal = state.meta.repoRoot;
+        let nextReal = opts.repoRoot;
+        try { curReal = await realpath(state.meta.repoRoot); } catch {}
+        try { nextReal = await realpath(opts.repoRoot); } catch {}
+        if (curReal !== nextReal) {
+          return { ok: false, blocked: true, reason: 'repo-root-mismatch' };
+        }
+      }
+      const sectionsToSync = [...new Set([
+        ...sectionFromTargetPath(targetPath),
+        ...(nextExpected !== currentExpected ? ['context'] : []),
+      ])];
       const repoSync = await applyRepoSyncLocked({
         projectId: pid,
         meta: baseMeta,
         doc: docToSave,
         rules: state.rules,
         explicitRepoRoot: opts.repoRoot || null,
-        sections: sectionFromTargetPath(targetPath),
+        sections: sectionsToSync,
         nowMs: t,
       });
+      if (repoSync.ok === false) {
+        return {
+          ok: false,
+          blocked: true,
+          reason: repoSync.reason || 'conflict',
+          conflictRelPaths: repoSync.conflictRelPaths || [],
+          targetPath: repoSync.conflictRelPaths?.[0] || targetPath,
+        };
+      }
       const meta = repoSync.meta;
 
       let nextEdits = state.edits;
@@ -999,6 +1084,7 @@ export function createManagedDocStore(options = {}) {
           userMessageId: opts.userMessageId || null,
           delLines: opts.delLines || [],
           addLines: opts.addLines || [],
+          repoRoot: repoSync.repoRoot || state.meta.repoRoot || null,
           repoFilePatches: repoSync.repoFilePatches,
           status: 'applied',
           expectedPassCount: opts.expectedPassCount ?? null,
@@ -1089,26 +1175,49 @@ export function createManagedDocStore(options = {}) {
       }
 
       const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(docToSave.progress);
+      const explicitRoot = opts.repoRoot || plan.repoRoot || null;
+      if (state.meta.repoRoot && explicitRoot) {
+        let curReal = state.meta.repoRoot;
+        let nextReal = explicitRoot;
+        try { curReal = await realpath(state.meta.repoRoot); } catch {}
+        try { nextReal = await realpath(explicitRoot); } catch {}
+        if (curReal !== nextReal) {
+          return { ok: false, blocked: true, reason: 'repo-root-mismatch' };
+        }
+      }
       const baseMeta = {
         ...state.meta,
         name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : state.meta.name,
-        ...(typeof (opts.repoRoot || plan.repoRoot) === 'string' && (opts.repoRoot || plan.repoRoot).trim()
-          ? { repoRoot: (opts.repoRoot || plan.repoRoot).trim() }
+        ...(typeof explicitRoot === 'string' && explicitRoot.trim()
+          ? { repoRoot: explicitRoot.trim() }
           : {}),
         expectedPassCount: nextExpected,
         progressUpdatedAt: progressChanged ? t : state.meta.progressUpdatedAt,
         aliases,
         updatedAt: t,
       };
+      const sectionsToSync = [...new Set([
+        ...sectionFromTargetPath(targetPath),
+        ...(nextExpected !== expectedPassCount ? ['context'] : []),
+      ])];
       const repoSync = await applyRepoSyncLocked({
         projectId: pid,
         meta: baseMeta,
         doc: docToSave,
         rules: state.rules,
-        explicitRepoRoot: opts.repoRoot || plan.repoRoot || null,
-        sections: sectionFromTargetPath(targetPath),
+        explicitRepoRoot: explicitRoot,
+        sections: sectionsToSync,
         nowMs: t,
       });
+      if (repoSync.ok === false) {
+        return {
+          ok: false,
+          blocked: true,
+          reason: repoSync.reason || 'conflict',
+          conflictRelPaths: repoSync.conflictRelPaths || [],
+          targetPath: repoSync.conflictRelPaths?.[0] || targetPath,
+        };
+      }
       const meta = repoSync.meta;
       let nextEdits = state.edits;
       let createdEdit = null;
@@ -1131,6 +1240,7 @@ export function createManagedDocStore(options = {}) {
         userMessageId: opts.userMessageId || null,
         delLines: opts.delLines || [],
         addLines: opts.addLines || [],
+        repoRoot: repoSync.repoRoot || state.meta.repoRoot || null,
         repoFilePatches: repoSync.repoFilePatches,
         status: 'applied',
         expectedPassCount: opts.expectedPassCount ?? null,
@@ -1266,14 +1376,26 @@ export function createManagedDocStore(options = {}) {
         progressUpdatedAt: progressChanged ? t : state.meta.progressUpdatedAt,
         updatedAt: t,
       };
+      const sectionsToSync = [...new Set([
+        ...sectionFromTargetPath(targetEdit.targetPath),
+        ...(nextExpected !== currentExpected ? ['context'] : []),
+      ])];
       const repoSync = await applyRepoSyncLocked({
         projectId: pid,
         meta: baseMeta,
         doc: nextDoc,
         rules: state.rules,
-        sections: sectionFromTargetPath(targetEdit.targetPath),
+        sections: sectionsToSync,
         nowMs: t,
       });
+      if (repoSync.ok === false) {
+        return {
+          ok: false,
+          reason: repoSync.reason || 'conflict',
+          conflictRelPaths: repoSync.conflictRelPaths || [],
+          targetPath: repoSync.conflictRelPaths?.[0] || targetEdit.targetPath,
+        };
+      }
       const meta = repoSync.meta;
       // P1-9: Recompute `after` and `afterHash` from final `nextDoc` after timestamp & baseline updates (preserving `before` / `baseHash`).
       const nextEdits = state.edits.map((e, i) => {
@@ -1284,6 +1406,7 @@ export function createManagedDocStore(options = {}) {
           t,
           {
             ...(e.supersededEvent ? { supersededEvent: { ...e.supersededEvent, at: t } } : {}),
+            ...(repoSync.repoRoot ? { repoRoot: repoSync.repoRoot } : {}),
             ...(repoSync.repoFilePatches.length > 0 ? { repoFilePatches: repoSync.repoFilePatches } : {}),
           },
         );
@@ -1356,7 +1479,9 @@ export function createManagedDocStore(options = {}) {
           await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
           return { ok: false, reason: 'conflict', targetPath: targetEdit.repoFilePatches[0]?.relPath || 'docs' };
         }
-        const repoUndo = await applyRepoFilePatchesUndo(repoRoot, targetEdit.repoFilePatches);
+        const repoUndo = await applyRepoFilePatchesUndo(repoRoot, targetEdit.repoFilePatches, {
+          expectedRepoRoot: targetEdit.repoRoot || state.meta.repoRoot || null,
+        });
         if (!repoUndo.ok) {
           if (repoUndo.reason === 'conflict') {
             const nextEdits = state.edits.map((e, i) => (i === idx ? { ...e, status: 'conflict', conflictKind: 'undo' } : e));
@@ -1457,6 +1582,9 @@ export function createManagedDocStore(options = {}) {
         sections: ['rules'],
         nowMs: t,
       });
+      if (repoSync.ok === false) {
+        throw createStoreError('slate/conflict', `External edit conflict on ${repoSync.conflictRelPaths?.join(', ') || 'RULES.md'}`);
+      }
       const meta = repoSync.meta;
       await writeCommittedBundle(p, {
         rules: { version: DOCS_SCHEMA_VERSION, items: deduped },
@@ -1516,6 +1644,9 @@ export function createManagedDocStore(options = {}) {
         sections: ['rules'],
         nowMs: t,
       });
+      if (repoSync.ok === false) {
+        return { ok: false, reason: repoSync.reason || 'conflict', conflictRelPaths: repoSync.conflictRelPaths || [] };
+      }
       const meta = repoSync.meta;
       await writeCommittedBundle(p, {
         rules: { version: DOCS_SCHEMA_VERSION, items: nextRules },
@@ -1576,6 +1707,9 @@ export function createManagedDocStore(options = {}) {
         sections: ['rules'],
         nowMs: t,
       });
+      if (repoSync.ok === false) {
+        return { ok: false, reason: repoSync.reason || 'conflict', conflictRelPaths: repoSync.conflictRelPaths || [] };
+      }
       const meta = repoSync.meta;
       await writeCommittedBundle(p, {
         rules: { version: DOCS_SCHEMA_VERSION, items: nextRules },
@@ -1630,6 +1764,13 @@ export function createManagedDocStore(options = {}) {
           sections: ['progress'],
           nowMs: t,
         });
+        if (repoSync.ok === false) {
+          return {
+            ok: false,
+            reason: repoSync.reason || 'conflict',
+            conflictRelPaths: repoSync.conflictRelPaths || [],
+          };
+        }
         const entry = createEditEntry({
           targetFile: 'doc.json',
           targetPath: 'progress',
@@ -1642,6 +1783,7 @@ export function createManagedDocStore(options = {}) {
           sourceRef: h.id,
           summary: `Synced backfill from handoff ${h.id}`,
           addLines: addedLines,
+          repoRoot: repoSync.repoRoot || state.meta.repoRoot || null,
           repoFilePatches: repoSync.repoFilePatches,
           at: t,
         });
@@ -1850,7 +1992,7 @@ export function createManagedDocStore(options = {}) {
 
   /**
    * Read-only Steps 1-4 of 5-step repo `docs/` init.
-   * Writes zero files and issues `initToken` ONLY when `issueToken === true` (UI/RPC confirmation boundary).
+   * Writes zero files and issues `initToken` bound to confirmed policy, hashes, and draft digest ONLY when `issueToken === true`.
    */
   async function inspectRepoInit(projectId, repoRoot, opts = {}) {
     if (!repoRoot || typeof repoRoot !== 'string' || !repoRoot.trim()) {
@@ -1867,17 +2009,27 @@ export function createManagedDocStore(options = {}) {
 
     const progressStrategy = opts.progressStrategy === 'migrate-to-docs' ? 'migrate-to-docs' : 'keep-root';
     const agentsPolicy = opts.agentsPolicy === 'append-pointer' ? 'append-pointer' : 'untouched';
+    const existingDocsPolicy = opts.existingDocsPolicy === 'overwrite' ? 'overwrite' : 'merge';
     const locale = opts.locale === 'en' ? 'en' : 'zh';
 
     return withProjectLock(projectId, async (pid, p, lockInfo) => {
       const state = lockInfo?.exists === false
         ? { meta: normalizeMeta(null, pid, now()), doc: emptyManagedDoc(), rules: [] }
         : await readStateLocked(pid, p);
+      if (state.meta.repoRoot) {
+        let boundReal = state.meta.repoRoot;
+        try { boundReal = await realpath(state.meta.repoRoot); } catch {}
+        if (boundReal !== realRoot) {
+          return { ok: false, reason: 'repo-root-mismatch' };
+        }
+      }
       const preview = await buildRepoInitPreview({
         repoRoot: realRoot,
         managedState: { doc: state.doc, rules: state.rules },
         progressStrategy,
         agentsPolicy,
+        existingDocsPolicy,
+        projectId: pid,
         locale,
       });
       let initToken = null;
@@ -1890,7 +2042,11 @@ export function createManagedDocStore(options = {}) {
           realRepoRoot: realRoot,
           progressStrategy: preview.conflicts.progressStrategy,
           agentsPolicy: preview.conflicts.agentsPolicy,
+          existingDocsPolicy: preview.conflicts.existingDocsPolicy,
           locale,
+          targetHashes: preview.targetHashes,
+          draftDigest: preview.draftDigest,
+          preview,
           issuedAt: t,
           expiresAt: t + INIT_TOKEN_TTL_MS,
         });
@@ -1899,6 +2055,7 @@ export function createManagedDocStore(options = {}) {
         ok: true,
         projectId: pid,
         ...(initToken ? { initToken } : {}),
+        draftDigest: preview.draftDigest,
         scan: preview.scan,
         conflicts: preview.conflicts,
         estimate: preview.estimate,
@@ -1909,8 +2066,8 @@ export function createManagedDocStore(options = {}) {
   }
 
   /**
-   * Step 5 of repo `docs/` init: atomically consumes a single-use `initToken` and writes `docs/.slate.json` + Markdown files.
-   * Never executes `git commit` or `git add`.
+   * Step 5 of repo `docs/` init: atomically consumes a single-use `initToken`, verifies policy/hashes/draft match,
+   * and writes the exact previewed drafts (never regenerates unreviewed drafts, never runs `git commit`).
    */
   async function commitRepoInit(projectId, opts = {}) {
     const initToken = typeof opts.initToken === 'string' ? opts.initToken.trim() : '';
@@ -1937,6 +2094,20 @@ export function createManagedDocStore(options = {}) {
       return { ok: false, blocked: true, reason: 'init-token-root-mismatch' };
     }
 
+    // Reject parameter tampering vs what was shown when issuing the confirmation token.
+    if (opts.progressStrategy !== undefined && opts.progressStrategy !== tokenRec.progressStrategy) {
+      return { ok: false, blocked: true, reason: 'init-token-params-mismatch' };
+    }
+    if (opts.agentsPolicy !== undefined && opts.agentsPolicy !== tokenRec.agentsPolicy) {
+      return { ok: false, blocked: true, reason: 'init-token-params-mismatch' };
+    }
+    if (opts.existingDocsPolicy !== undefined && opts.existingDocsPolicy !== tokenRec.existingDocsPolicy) {
+      return { ok: false, blocked: true, reason: 'init-token-params-mismatch' };
+    }
+    if (opts.draftDigest !== undefined && opts.draftDigest !== tokenRec.draftDigest) {
+      return { ok: false, blocked: true, reason: 'init-token-params-mismatch' };
+    }
+
     return withProjectLock(projectId, async (pid, p) => {
       const currentTok = initTokens.get(initToken);
       const t = now();
@@ -1952,28 +2123,29 @@ export function createManagedDocStore(options = {}) {
       initTokens.delete(initToken);
 
       const state = await readStateLocked(pid, p);
-      const progressStrategy = opts.progressStrategy === 'migrate-to-docs' || opts.progressStrategy === 'keep-root'
-        ? opts.progressStrategy
-        : currentTok.progressStrategy;
-      const agentsPolicy = opts.agentsPolicy === 'append-pointer' || opts.agentsPolicy === 'untouched'
-        ? opts.agentsPolicy
-        : currentTok.agentsPolicy;
-      const locale = opts.locale === 'en' ? 'en' : currentTok.locale;
-
-      const preview = await buildRepoInitPreview({
-        repoRoot: realRoot,
-        managedState: { doc: state.doc, rules: state.rules },
-        progressStrategy,
-        agentsPolicy,
-        locale,
-      });
+      const preview = currentTok.preview;
 
       const applied = await applyRepoDocsInit({
         repoRoot: realRoot,
-        projectId: pid,
         preview,
+        expectedTargetHashes: currentTok.targetHashes,
         nowMs: t,
       });
+      if (applied.ok === false) {
+        return {
+          ok: false,
+          blocked: true,
+          reason: applied.reason || 'conflict',
+          conflictRelPaths: applied.conflictRelPaths || [],
+        };
+      }
+
+      const fullCollected = collectRepoFileStatesSync(realRoot, applied.paths, t);
+      const mergedHashes = {
+        ...(fullCollected?.fileHashes || {}),
+        ...applied.fileHashes,
+      };
+      checkoutBaselines.set(realRoot, mergedHashes);
 
       const nextDoc = preview.mergedDoc;
       const nextRules = preview.rules;
@@ -1986,7 +2158,7 @@ export function createManagedDocStore(options = {}) {
         docsPath: applied.docsPath,
         repoRoot: realRoot,
         docsPaths: applied.paths,
-        fileHashes: applied.fileHashes,
+        fileHashes: mergedHashes,
         externalEdits: [],
         openQuestions: preview.estimate.openQuestions || [],
         expectedPassCount: nextExpected,
@@ -2034,7 +2206,17 @@ export function createManagedDocStore(options = {}) {
     if (!targetRoot) return [];
     const cfg = await readSlateConfig(targetRoot);
     if (!cfg.valid) return [];
-    const hashes = entry?.meta?.fileHashes || {};
+    let hashes = entry?.meta?.fileHashes || {};
+    if (Object.keys(hashes).length === 0) {
+      if (!checkoutBaselines.has(cfg.repoRoot)) {
+        const collected = collectRepoFileStatesSync(cfg.repoRoot, cfg.paths, now());
+        if (collected?.fileHashes) checkoutBaselines.set(cfg.repoRoot, collected.fileHashes);
+      }
+      hashes = checkoutBaselines.get(cfg.repoRoot) || {};
+      if (entry && Object.keys(hashes).length > 0) {
+        entry.meta = { ...entry.meta, fileHashes: hashes, repoRoot: cfg.repoRoot, docsPaths: cfg.paths, docsPath: cfg.docsPath };
+      }
+    }
     if (Object.keys(hashes).length === 0) return [];
     const raw = await detectExternalRepoEdits(cfg.repoRoot, hashes, cfg.paths);
     const t = now();
@@ -2052,12 +2234,26 @@ export function createManagedDocStore(options = {}) {
   }
 
   /**
-   * Acknowledge unverified external edits: refresh stored hashes from disk and sync parsed doc/rules into cache.
+   * Acknowledge unverified external edits:
+   *  - Accepts explicit `items: [{ relPath, expectedHash }]` (P1 #8) so only entries whose on-disk hash still matches
+   *    what the user inspected get acknowledged & merged; newly changed files stay in `externalEdits`.
+   *  - Confirmed deleted files wipe their corresponding `doc.json`/`rules.json` entries (P2 #13).
+   *  - Never lowers or overwrites `expectedPassCount` from unrelated file acks such as `RULES.md` (P1 #9).
    */
   async function acknowledgeExternalEdits(projectId, opts = {}) {
-    const relSet = Array.isArray(opts.relPaths) && opts.relPaths.length > 0
-      ? new Set(opts.relPaths.map((r) => String(r).trim()).filter(Boolean))
+    const requestedItems = Array.isArray(opts.items) && opts.items.length > 0
+      ? opts.items
+          .map((it) => (it && typeof it.relPath === 'string' && it.relPath.trim()
+            ? { relPath: it.relPath.trim(), expectedHash: 'expectedHash' in it ? (it.expectedHash ?? null) : undefined }
+            : null))
+          .filter(Boolean)
       : null;
+    const relSet = requestedItems
+      ? new Set(requestedItems.map((i) => i.relPath))
+      : (Array.isArray(opts.relPaths) && opts.relPaths.length > 0
+          ? new Set(opts.relPaths.map((r) => String(r).trim()).filter(Boolean))
+          : null);
+    const expectedByRel = new Map((requestedItems || []).map((i) => [i.relPath, i.expectedHash]));
 
     return withProjectLock(projectId, async (pid, p) => {
       const state = await readStateLocked(pid, p);
@@ -2069,62 +2265,103 @@ export function createManagedDocStore(options = {}) {
       if (!cfg.valid) {
         return { ok: false, reason: cfg.reason || 'invalid-docs-config' };
       }
+      if (state.meta.repoRoot) {
+        let boundReal = state.meta.repoRoot;
+        try { boundReal = await realpath(state.meta.repoRoot); } catch {}
+        if (boundReal !== cfg.repoRoot) {
+          return { ok: false, reason: 'repo-root-mismatch' };
+        }
+      }
       const liveParsed = readRepoDocsSync(cfg.repoRoot);
       const t = now();
-      const nextFileHashes = { ...(state.meta.fileHashes || {}) };
+      const baseHashes = state.meta.fileHashes && Object.keys(state.meta.fileHashes).length > 0
+        ? state.meta.fileHashes
+        : (checkoutBaselines.get(cfg.repoRoot) || {});
+      const nextFileHashes = { ...baseHashes };
       const liveHashes = liveParsed?.fileHashes || {};
 
-      // Detect currently drifted files so we know which ones are modified vs deleted vs added.
       const detected = await detectExternalRepoEdits(cfg.repoRoot, nextFileHashes, cfg.paths);
+      const ackedRels = new Set();
+      const mismatchedRels = [];
       for (const item of detected) {
         if (relSet && !relSet.has(item.relPath)) continue;
-        if (item.kind === 'deleted') {
-          delete nextFileHashes[item.relPath];
-        } else if (liveHashes[item.relPath]) {
+        const liveRec = liveHashes[item.relPath];
+        const liveDiskHash = liveRec?.exists ? liveRec.hash : null;
+        if (expectedByRel.has(item.relPath)) {
+          const expected = expectedByRel.get(item.relPath);
+          if (expected !== undefined && expected !== liveDiskHash) {
+            mismatchedRels.push(item.relPath);
+            continue;
+          }
+        }
+        ackedRels.add(item.relPath);
+        if (item.kind === 'deleted' || !liveRec?.exists) {
+          nextFileHashes[item.relPath] = { exists: false, hash: null, section: item.section || 'doc', at: t };
+        } else {
           nextFileHashes[item.relPath] = {
-            hash: liveHashes[item.relPath].hash,
+            exists: true,
+            hash: liveRec.hash,
             section: item.section || 'doc',
             at: t,
           };
         }
       }
-      // If `relSet` omitted, also ensure all live hashes are refreshed so clean files match disk.
-      if (!relSet) {
+      if (!relSet && !requestedItems) {
         for (const [rel, rec] of Object.entries(liveHashes)) {
-          if (!nextFileHashes[rel] || nextFileHashes[rel].hash !== rec.hash) {
+          if (!nextFileHashes[rel] || nextFileHashes[rel].hash !== rec.hash || nextFileHashes[rel].exists !== Boolean(rec.exists)) {
+            ackedRels.add(rel);
             nextFileHashes[rel] = {
-              hash: rec.hash,
-              section: nextFileHashes[rel]?.section || 'doc',
+              exists: Boolean(rec.exists),
+              hash: rec.exists ? rec.hash : null,
+              section: nextFileHashes[rel]?.section || rec.section || 'doc',
               at: t,
             };
           }
         }
       }
 
-      let nextDoc = state.doc;
+      let nextDoc = normalizeManagedDoc(state.doc);
       let nextRules = state.rules;
+      let nextExpected = readExpectedPassCount(state.doc, state.meta);
       if (liveParsed) {
-        const hasAdr = Object.keys(liveHashes).some((r) => r.startsWith(`${cfg.paths.decision}/`));
-        const mergedContextMeta = {
-          ...(state.doc.contextMeta || {}),
-          ...(liveParsed.doc.contextMeta || {}),
-        };
-        nextDoc = normalizeManagedDoc({
-          version: DOCS_SCHEMA_VERSION,
-          spec: liveHashes[cfg.paths.spec] ? liveParsed.doc.spec : state.doc.spec,
-          context: liveHashes[cfg.paths.context] ? liveParsed.doc.context : state.doc.context,
-          decision: hasAdr ? liveParsed.doc.decision : state.doc.decision,
-          progress: liveHashes[cfg.paths.progress] ? liveParsed.doc.progress : state.doc.progress,
-          ...(Object.keys(mergedContextMeta).length > 0 ? { contextMeta: mergedContextMeta } : {}),
-        });
-        if (liveHashes[cfg.paths.rules]) {
-          nextRules = dedupeRulesById(liveParsed.rules);
+        const present = liveParsed.presentSections || {};
+        if (ackedRels.has(cfg.paths.spec)) {
+          nextDoc.spec = present.spec ? liveParsed.doc.spec : [];
         }
+        if (ackedRels.has(cfg.paths.context)) {
+          if (present.context) {
+            nextDoc.context = liveParsed.doc.context;
+            const parsedCm = liveParsed.doc.contextMeta || {};
+            const mergedCm = {
+              ...(nextDoc.contextMeta || {}),
+              ...parsedCm,
+            };
+            const oldEpc = nextExpected;
+            const newEpc = Number.isInteger(parsedCm.expectedPassCount) ? parsedCm.expectedPassCount : null;
+            nextExpected = (oldEpc !== null || newEpc !== null) ? Math.max(oldEpc ?? -1, newEpc ?? -1) : null;
+            if (nextExpected !== null && nextExpected >= 0) mergedCm.expectedPassCount = nextExpected;
+            nextDoc.contextMeta = mergedCm;
+          } else {
+            nextDoc.context = [];
+            delete nextDoc.contextMeta;
+            nextExpected = null;
+          }
+        }
+        if (ackedRels.has(cfg.paths.progress)) {
+          nextDoc.progress = present.progress ? liveParsed.doc.progress : [];
+        }
+        const anyAdrAcked = [...ackedRels].some((r) => r.startsWith(`${cfg.paths.decision}/`));
+        if (anyAdrAcked) {
+          nextDoc.decision = present.decision ? liveParsed.doc.decision : [];
+        }
+        if (ackedRels.has(cfg.paths.rules)) {
+          nextRules = present.rules ? dedupeRulesById(liveParsed.rules) : [];
+        }
+        nextDoc = normalizeManagedDoc(nextDoc);
       }
 
       const remainingRaw = await detectExternalRepoEdits(cfg.repoRoot, nextFileHashes, cfg.paths);
       const remaining = remainingRaw.map((ext) => ({ ...ext, detectedAt: t }));
-      const nextExpected = readExpectedPassCount(nextDoc, state.meta);
       const meta = {
         ...state.meta,
         mode: 'docs',
@@ -2136,6 +2373,7 @@ export function createManagedDocStore(options = {}) {
         expectedPassCount: nextExpected,
         updatedAt: t,
       };
+      checkoutBaselines.set(cfg.repoRoot, nextFileHashes);
       await writeCommittedBundle(p, {
         doc: nextDoc,
         rules: { version: DOCS_SCHEMA_VERSION, items: nextRules },
@@ -2148,6 +2386,8 @@ export function createManagedDocStore(options = {}) {
       });
       return {
         ok: true,
+        ackedRelPaths: [...ackedRels],
+        mismatchedRelPaths: mismatchedRels,
         externalEdits: sanitizeExternalEdits(remaining),
         doc: nextDoc,
         rules: nextRules,
@@ -2213,6 +2453,7 @@ export function createManagedDocStore(options = {}) {
       docsPresence.clear();
       rootPresence.clear();
       initTokens.clear();
+      checkoutBaselines.clear();
     },
   };
 }

@@ -14,11 +14,114 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from '
 import { lstat, mkdir, open, readdir, readFile, realpath, rm } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { renameWithRetry } from '../store.js';
+import { sanitizeExportText } from '../slate-context.js';
 
-async function writeAtomicText(filePath, content) {
-  const dir = dirname(filePath);
-  await mkdir(dir, { recursive: true });
-  const tmpPath = join(dir, `.${basename(filePath)}.${process.pid}.${randomUUID()}.tmp`);
+const SAFE_META_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
+const SAFE_SOURCE_RE = /^[A-Za-z0-9._-]{1,40}$/;
+
+function isMarkdownDocRel(relSlash) {
+  return /\.(?:md|markdown)$/i.test(String(relSlash || ''));
+}
+
+async function verifyNoSymlinkChain(realRoot, rel, allowDirectory = false) {
+  const segments = rel.split('/');
+  let cur = realRoot;
+  for (let i = 0; i < segments.length; i += 1) {
+    cur = join(cur, segments[i]);
+    let st;
+    try {
+      st = await lstat(cur);
+    } catch (err) {
+      if (err?.code === 'ENOENT') break;
+      return { ok: false, reason: 'stat-failed' };
+    }
+    if (st.isSymbolicLink()) {
+      return { ok: false, reason: 'symlink-forbidden' };
+    }
+    if (!allowDirectory && i === segments.length - 1 && !st.isFile()) {
+      return { ok: false, reason: 'not-a-file' };
+    }
+    if (allowDirectory && i === segments.length - 1 && !st.isDirectory()) {
+      return { ok: false, reason: 'not-a-directory' };
+    }
+  }
+  return { ok: true };
+}
+
+function verifyNoSymlinkChainSync(realRoot, rel, allowDirectory = false) {
+  const segments = rel.split('/');
+  let cur = realRoot;
+  for (let i = 0; i < segments.length; i += 1) {
+    cur = join(cur, segments[i]);
+    let st;
+    try {
+      st = lstatSync(cur);
+    } catch (err) {
+      if (err?.code === 'ENOENT') break;
+      return { ok: false, reason: 'stat-failed' };
+    }
+    if (st.isSymbolicLink()) {
+      return { ok: false, reason: 'symlink-forbidden' };
+    }
+    if (!allowDirectory && i === segments.length - 1 && !st.isFile()) {
+      return { ok: false, reason: 'not-a-file' };
+    }
+    if (allowDirectory && i === segments.length - 1 && !st.isDirectory()) {
+      return { ok: false, reason: 'not-a-directory' };
+    }
+  }
+  return { ok: true };
+}
+
+async function assertSafeWriteParent(realRoot, rel) {
+  const relDir = dirname(rel).replace(/\\/g, '/');
+  if (relDir && relDir !== '.') {
+    const segs = relDir.split('/').filter(Boolean);
+    let cur = realRoot;
+    for (const s of segs) {
+      cur = join(cur, s);
+      try {
+        const st = await lstat(cur);
+        if (st.isSymbolicLink()) throw new Error('Unsafe symlink parent directory');
+        if (!st.isDirectory()) throw new Error('Unsafe non-directory parent');
+      } catch (err) {
+        if (err?.code === 'ENOENT') {
+          await mkdir(cur);
+        } else {
+          throw err;
+        }
+      }
+      const realCur = await realpath(cur);
+      const r = relative(realRoot, realCur);
+      if (!r || r.startsWith('..') || isAbsolute(r)) {
+        throw new Error('Parent escaped repository root');
+      }
+    }
+  }
+}
+
+async function writeAtomicText(repoRoot, rel, content, opts = {}) {
+  const realRoot = await realpath(repoRoot);
+  await assertSafeWriteParent(realRoot, rel);
+  const abs = join(realRoot, rel);
+  const dir = dirname(abs);
+  const chainOk = await verifyNoSymlinkChain(realRoot, rel, false);
+  if (!chainOk.ok) throw new Error(`Unsafe target (${chainOk.reason})`);
+  if (opts.expectedBeforeHash !== undefined) {
+    let curText = null;
+    try {
+      curText = await readFile(abs, 'utf8');
+    } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+    }
+    const curHash = curText !== null ? sha256Text(curText) : null;
+    if (curHash !== opts.expectedBeforeHash) {
+      const err = new Error('Pre-write hash mismatch');
+      err.code = 'SLATE_PREWRITE_CONFLICT';
+      throw err;
+    }
+  }
+  const tmpPath = join(dir, `.${basename(abs)}.${process.pid}.${randomUUID()}.tmp`);
   try {
     const handle = await open(tmpPath, 'wx', 0o644);
     try {
@@ -27,11 +130,21 @@ async function writeAtomicText(filePath, content) {
     } finally {
       await handle.close();
     }
-    await renameWithRetry(tmpPath, filePath);
+    const recheck = await verifyNoSymlinkChain(realRoot, rel, false);
+    if (!recheck.ok) throw new Error(`Unsafe target before rename (${recheck.reason})`);
+    await renameWithRetry(tmpPath, abs);
   } catch (err) {
     await rm(tmpPath, { force: true }).catch(() => {});
     throw err;
   }
+}
+
+async function removeSafeRepoFile(repoRoot, rel) {
+  const realRoot = await realpath(repoRoot);
+  const chainOk = await verifyNoSymlinkChain(realRoot, rel, false);
+  if (!chainOk.ok) throw new Error(`Unsafe remove target (${chainOk.reason})`);
+  const abs = join(realRoot, rel);
+  await rm(abs, { force: true });
 }
 
 export const SLATE_CONFIG_REL = 'docs/.slate.json';
@@ -96,10 +209,10 @@ function normalizeRelativeInside(raw) {
 }
 
 /**
- * Resolve `rawRelPath` safely inside `repoRoot` (async, verifies symlink containment on every existing prefix).
+ * Resolve `rawRelPath` safely inside `repoRoot` (async, rejects any symlink in chain).
  */
 export async function resolveSafeRepoPath(repoRoot, rawRelPath, opts = {}) {
-  const { allowAgents = false, allowDirectory = false } = opts;
+  const { allowAgents = false, allowDirectory = false, allowMarkdownOnly = true, allowConfig = false } = opts;
   if (!repoRoot || typeof repoRoot !== 'string') {
     return { ok: false, reason: 'invalid-root' };
   }
@@ -110,8 +223,14 @@ export async function resolveSafeRepoPath(repoRoot, rawRelPath, opts = {}) {
   if (!rel || isForbiddenRepoRel(rel)) {
     return { ok: false, reason: 'forbidden-path' };
   }
+  if (!allowConfig && rel.toLowerCase() === SLATE_CONFIG_REL.toLowerCase()) {
+    return { ok: false, reason: 'config-file-protected' };
+  }
   if (!allowAgents && isAgentRulesRel(rel)) {
     return { ok: false, reason: 'agent-file-protected' };
+  }
+  if (!allowDirectory && !allowAgents && !allowConfig && allowMarkdownOnly && !isMarkdownDocRel(rel)) {
+    return { ok: false, reason: 'non-markdown-path' };
   }
 
   let realRoot;
@@ -121,40 +240,14 @@ export async function resolveSafeRepoPath(repoRoot, rawRelPath, opts = {}) {
     return { ok: false, reason: 'root-unavailable' };
   }
 
-  const candidateAbs = resolve(repoRoot, rel);
-  const relFromRoot = relative(resolve(repoRoot), candidateAbs);
+  const candidateAbs = resolve(realRoot, rel);
+  const relFromRoot = relative(realRoot, candidateAbs);
   if (!relFromRoot || relFromRoot.startsWith('..') || isAbsolute(relFromRoot)) {
     return { ok: false, reason: 'path-escapes-root' };
   }
 
-  // Verify no existing path segment along the chain is a symlink escaping realRoot.
-  const segments = rel.split('/');
-  let cur = repoRoot;
-  for (let i = 0; i < segments.length; i += 1) {
-    cur = join(cur, segments[i]);
-    let st;
-    try {
-      st = await lstat(cur);
-    } catch (err) {
-      if (err?.code === 'ENOENT') break;
-      return { ok: false, reason: 'stat-failed' };
-    }
-    if (st.isSymbolicLink()) {
-      let targetReal;
-      try {
-        targetReal = await realpath(cur);
-      } catch {
-        return { ok: false, reason: 'dangling-symlink' };
-      }
-      const symRel = relative(realRoot, targetReal);
-      if (symRel === '..' || symRel.startsWith(`..${sep}`) || symRel.startsWith('../') || isAbsolute(symRel)) {
-        return { ok: false, reason: 'symlink-escapes-root' };
-      }
-      if (!allowDirectory && i === segments.length - 1 && targetReal === realRoot) {
-        return { ok: false, reason: 'invalid-target' };
-      }
-    }
-  }
+  const chainOk = await verifyNoSymlinkChain(realRoot, rel, allowDirectory);
+  if (!chainOk.ok) return chainOk;
 
   return { ok: true, rel, abs: join(realRoot, rel), realRoot };
 }
@@ -163,12 +256,18 @@ export async function resolveSafeRepoPath(repoRoot, rawRelPath, opts = {}) {
  * Synchronous variant for `slateContext` & pre-step checks.
  */
 export function resolveSafeRepoPathSync(repoRoot, rawRelPath, opts = {}) {
-  const { allowAgents = false, allowDirectory = false } = opts;
+  const { allowAgents = false, allowDirectory = false, allowMarkdownOnly = true, allowConfig = false } = opts;
   if (!repoRoot || typeof repoRoot !== 'string') return { ok: false, reason: 'invalid-root' };
   if (hasPathSyntaxEscape(rawRelPath)) return { ok: false, reason: 'invalid-path' };
   const rel = normalizeRelativeInside(rawRelPath);
   if (!rel || isForbiddenRepoRel(rel)) return { ok: false, reason: 'forbidden-path' };
+  if (!allowConfig && rel.toLowerCase() === SLATE_CONFIG_REL.toLowerCase()) {
+    return { ok: false, reason: 'config-file-protected' };
+  }
   if (!allowAgents && isAgentRulesRel(rel)) return { ok: false, reason: 'agent-file-protected' };
+  if (!allowDirectory && !allowAgents && !allowConfig && allowMarkdownOnly && !isMarkdownDocRel(rel)) {
+    return { ok: false, reason: 'non-markdown-path' };
+  }
 
   let realRoot;
   try {
@@ -177,41 +276,33 @@ export function resolveSafeRepoPathSync(repoRoot, rawRelPath, opts = {}) {
     return { ok: false, reason: 'root-unavailable' };
   }
 
-  const candidateAbs = resolve(repoRoot, rel);
-  const relFromRoot = relative(resolve(repoRoot), candidateAbs);
+  const candidateAbs = resolve(realRoot, rel);
+  const relFromRoot = relative(realRoot, candidateAbs);
   if (!relFromRoot || relFromRoot.startsWith('..') || isAbsolute(relFromRoot)) {
     return { ok: false, reason: 'path-escapes-root' };
   }
 
-  const segments = rel.split('/');
-  let cur = repoRoot;
-  for (let i = 0; i < segments.length; i += 1) {
-    cur = join(cur, segments[i]);
-    let st;
-    try {
-      st = lstatSync(cur);
-    } catch (err) {
-      if (err?.code === 'ENOENT') break;
-      return { ok: false, reason: 'stat-failed' };
-    }
-    if (st.isSymbolicLink()) {
-      let targetReal;
-      try {
-        targetReal = realpathSync(cur);
-      } catch {
-        return { ok: false, reason: 'dangling-symlink' };
-      }
-      const symRel = relative(realRoot, targetReal);
-      if (symRel === '..' || symRel.startsWith(`..${sep}`) || symRel.startsWith('../') || isAbsolute(symRel)) {
-        return { ok: false, reason: 'symlink-escapes-root' };
-      }
-      if (!allowDirectory && i === segments.length - 1 && targetReal === realRoot) {
-        return { ok: false, reason: 'invalid-target' };
-      }
-    }
-  }
+  const chainOk = verifyNoSymlinkChainSync(realRoot, rel, allowDirectory);
+  if (!chainOk.ok) return chainOk;
 
   return { ok: true, rel, abs: join(realRoot, rel), realRoot };
+}
+
+function validateDistinctMappedPaths(resolved) {
+  const seen = new Set();
+  for (const key of ['spec', 'context', 'progress', 'rules']) {
+    const val = resolved[key];
+    const low = val.toLowerCase();
+    if (seen.has(low)) {
+      return { ok: false, reason: 'duplicate-path', field: key };
+    }
+    seen.add(low);
+    const dirLow = `${resolved.decision.toLowerCase()}/`;
+    if (low === resolved.decision.toLowerCase() || low.startsWith(dirLow)) {
+      return { ok: false, reason: 'path-collides-with-adr-dir', field: key };
+    }
+  }
+  return { ok: true, paths: resolved };
 }
 
 function validateMappedPathsSync(repoRoot, rawPaths = {}) {
@@ -225,13 +316,47 @@ function validateMappedPathsSync(repoRoot, rawPaths = {}) {
   };
   const resolved = {};
   for (const key of ['spec', 'context', 'decision', 'progress', 'rules']) {
-    const check = resolveSafeRepoPathSync(repoRoot, merged[key], { allowDirectory: key === 'decision' });
+    if (typeof merged[key] !== 'string' || !merged[key].trim()) {
+      return { ok: false, reason: 'invalid-path', field: key };
+    }
+    const isDir = key === 'decision';
+    const check = resolveSafeRepoPathSync(repoRoot, merged[key], {
+      allowDirectory: isDir,
+      allowMarkdownOnly: !isDir,
+    });
     if (!check.ok) {
       return { ok: false, reason: check.reason, field: key };
     }
     resolved[key] = check.rel;
   }
-  return { ok: true, paths: resolved };
+  return validateDistinctMappedPaths(resolved);
+}
+
+async function validateMappedPaths(repoRoot, rawPaths = {}) {
+  const src = rawPaths && typeof rawPaths === 'object' && !Array.isArray(rawPaths) ? rawPaths : {};
+  const merged = {
+    spec: src.spec ?? DEFAULT_REPO_DOC_PATHS.spec,
+    context: src.context ?? DEFAULT_REPO_DOC_PATHS.context,
+    decision: src.decision ?? DEFAULT_REPO_DOC_PATHS.decision,
+    progress: src.progress ?? DEFAULT_REPO_DOC_PATHS.progress,
+    rules: src.rules ?? DEFAULT_REPO_DOC_PATHS.rules,
+  };
+  const resolved = {};
+  for (const key of ['spec', 'context', 'decision', 'progress', 'rules']) {
+    if (typeof merged[key] !== 'string' || !merged[key].trim()) {
+      return { ok: false, reason: 'invalid-path', field: key };
+    }
+    const isDir = key === 'decision';
+    const check = await resolveSafeRepoPath(repoRoot, merged[key], {
+      allowDirectory: isDir,
+      allowMarkdownOnly: !isDir,
+    });
+    if (!check.ok) {
+      return { ok: false, reason: check.reason, field: key };
+    }
+    resolved[key] = check.rel;
+  }
+  return validateDistinctMappedPaths(resolved);
 }
 
 /**
@@ -240,7 +365,7 @@ function validateMappedPathsSync(repoRoot, rawPaths = {}) {
  */
 export function readSlateConfigSync(repoRoot) {
   if (!repoRoot || !existsSync(repoRoot)) return { valid: false, reason: 'root-missing' };
-  const cfgCheck = resolveSafeRepoPathSync(repoRoot, SLATE_CONFIG_REL);
+  const cfgCheck = resolveSafeRepoPathSync(repoRoot, SLATE_CONFIG_REL, { allowConfig: true, allowMarkdownOnly: false });
   if (!cfgCheck.ok) return { valid: false, reason: cfgCheck.reason };
   if (!existsSync(cfgCheck.abs)) return { valid: false, reason: 'not-found' };
   try {
@@ -272,7 +397,7 @@ export function readSlateConfigSync(repoRoot) {
 
 export async function readSlateConfig(repoRoot) {
   if (!repoRoot) return { valid: false, reason: 'root-missing' };
-  const cfgCheck = await resolveSafeRepoPath(repoRoot, SLATE_CONFIG_REL);
+  const cfgCheck = await resolveSafeRepoPath(repoRoot, SLATE_CONFIG_REL, { allowConfig: true, allowMarkdownOnly: false });
   if (!cfgCheck.ok) return { valid: false, reason: cfgCheck.reason };
   try {
     const raw = await readFile(cfgCheck.abs, 'utf8');
@@ -283,19 +408,9 @@ export async function readSlateConfig(repoRoot) {
     if (parsed.version !== undefined && parsed.version !== 1) {
       return { valid: false, reason: 'unsupported-version' };
     }
-    const src = parsed.paths && typeof parsed.paths === 'object' && !Array.isArray(parsed.paths) ? parsed.paths : {};
-    const merged = {
-      spec: src.spec ?? DEFAULT_REPO_DOC_PATHS.spec,
-      context: src.context ?? DEFAULT_REPO_DOC_PATHS.context,
-      decision: src.decision ?? DEFAULT_REPO_DOC_PATHS.decision,
-      progress: src.progress ?? DEFAULT_REPO_DOC_PATHS.progress,
-      rules: src.rules ?? DEFAULT_REPO_DOC_PATHS.rules,
-    };
-    const paths = {};
-    for (const key of ['spec', 'context', 'decision', 'progress', 'rules']) {
-      const c = await resolveSafeRepoPath(repoRoot, merged[key], { allowDirectory: key === 'decision' });
-      if (!c.ok) return { valid: false, reason: c.reason, field: key };
-      paths[key] = c.rel;
+    const mapped = await validateMappedPaths(repoRoot, parsed.paths || {});
+    if (!mapped.ok) {
+      return { valid: false, reason: mapped.reason, field: mapped.field };
     }
     return {
       valid: true,
@@ -303,7 +418,7 @@ export async function readSlateConfig(repoRoot) {
       docsPath: join(cfgCheck.realRoot, 'docs'),
       repoRoot: cfgCheck.realRoot,
       projectId: typeof parsed.projectId === 'string' && parsed.projectId.trim() ? parsed.projectId.trim() : null,
-      paths,
+      paths: mapped.paths,
     };
   } catch (err) {
     return { valid: false, reason: err?.code === 'ENOENT' ? 'not-found' : 'read-error' };
@@ -356,10 +471,32 @@ function parseMetaPairs(attrText) {
   return out;
 }
 
+function safeParsedId(rawId, fallbackPrefix, idx) {
+  const s = typeof rawId === 'string' ? rawId.trim() : '';
+  return SAFE_META_ID_RE.test(s) ? s : `${fallbackPrefix}_md_${idx}`;
+}
+
+function safeParsedSource(rawSource, fallback = 'user') {
+  const s = typeof rawSource === 'string' ? rawSource.trim() : '';
+  return SAFE_SOURCE_RE.test(s) ? s : fallback;
+}
+
+function sanitizeParsedMarkdownText(raw, maxLen = 400) {
+  return sanitizeExportText(String(raw ?? ''), maxLen);
+}
+
 function parseItemsFromMarkdown(mdText, sectionKey) {
   const items = [];
   const seenIds = new Set();
-  const lines = String(mdText || '').split(/\r?\n/);
+  let effectiveText = String(mdText || '');
+  if (sectionKey === 'progress') {
+    const startIdx = effectiveText.indexOf(MANAGED_START_MARKER);
+    const endIdx = effectiveText.indexOf(MANAGED_END_MARKER);
+    if (startIdx >= 0 && endIdx > startIdx) {
+      effectiveText = effectiveText.slice(startIdx + MANAGED_START_MARKER.length, endIdx);
+    }
+  }
+  const lines = effectiveText.split(/\r?\n/);
   let inCodeFence = false;
   let inOpenQuestions = false;
   let fallbackIdx = 0;
@@ -371,7 +508,7 @@ function parseItemsFromMarkdown(mdText, sectionKey) {
       continue;
     }
     if (inCodeFence) continue;
-    if (/^##\s+(?:Open Questions|待定问题)\b/i.test(line)) {
+    if (/^##\s+(?:Open Questions|待定问题)(?:\s|$)/i.test(line)) {
       inOpenQuestions = true;
       continue;
     }
@@ -383,42 +520,59 @@ function parseItemsFromMarkdown(mdText, sectionKey) {
     const itemMatch = line.match(/^[-*]\s+(?:~~)?(.+?)(?:~~)?\s+<!--\s*slate:item\s+([^>]+?)\s*-->$/);
     if (itemMatch) {
       const attrs = parseMetaPairs(itemMatch[2]);
-      const id = attrs.id || `${sectionKey}_md_${++fallbackIdx}`;
+      const id = safeParsedId(attrs.id, sectionKey, ++fallbackIdx);
       if (seenIds.has(id)) continue;
       seenIds.add(id);
       const status = attrs.status === 'superseded' ? 'superseded' : 'active';
+      const itemText = sanitizeParsedMarkdownText(itemMatch[1].replace(/^~~|~~$/g, ''), 400);
+      if (!itemText) continue;
       const item = {
         id,
-        text: itemMatch[1].replace(/^~~|~~$/g, '').trim(),
-        source: attrs.source || 'user',
+        text: itemText,
+        source: safeParsedSource(attrs.source, 'user'),
         status,
         createdAt: Number(attrs.created) || 0,
         updatedAt: Number(attrs.updated) || 0,
       };
       if (status === 'superseded') {
         item.supersededAt = Number(attrs.supersededAt) || item.updatedAt;
-        if (attrs.supersededBy) item.supersededBy = attrs.supersededBy;
+        if (attrs.supersededBy && SAFE_META_ID_RE.test(attrs.supersededBy)) {
+          item.supersededBy = attrs.supersededBy;
+        }
       }
-      if (attrs.userMessageId) item.userMessageId = attrs.userMessageId;
-      if (attrs.quote) item.quote = b64d(attrs.quote);
-      if (attrs.sessionId) item.sessionId = attrs.sessionId;
-      if (item.text) items.push(item);
+      if (attrs.userMessageId && SAFE_META_ID_RE.test(attrs.userMessageId)) {
+        item.userMessageId = attrs.userMessageId;
+      }
+      if (attrs.quote) {
+        const cleanQ = sanitizeParsedMarkdownText(b64d(attrs.quote), 300);
+        if (cleanQ) item.quote = cleanQ;
+      }
+      if (attrs.sessionId && SAFE_META_ID_RE.test(attrs.sessionId)) {
+        item.sessionId = attrs.sessionId;
+      }
+      items.push(item);
       continue;
     }
 
     if (inOpenQuestions) continue;
+    // Only extract plain bullets for user-maintained SPEC/CONTEXT/DECISION/RULES; unmanaged root PROGRESS checklists stay outside Slate items unless inside managed markers.
+    if (sectionKey === 'progress' && effectiveText === String(mdText || '')) continue;
     const plainBullet = line.match(/^[-*]\s+(?:\[[ xX]\]\s+)?(.+)$/);
     if (plainBullet) {
-      const text = plainBullet[1].replace(/<!--[\s\S]*?-->/g, '').trim();
-      if (!text || /^(?:None|暂无|No entries|暂无记录)/i.test(text)) continue;
-      if (/^(?:Verify command|Expected pass count|验证命令|参考通过数|Verification|Terms)\s*[:：]/i.test(text)) continue;
-      const synthId = `${sectionKey}_ext_${createHash('sha256').update(`${sectionKey}:${fallbackIdx}:${text}`).digest('hex').slice(0, 8)}`;
+      const stripped = plainBullet[1].replace(/<!--[\s\S]*?-->/g, '').trim();
+      if (!stripped || /^_.*_$/.test(stripped)) continue;
+      if (/^(?:None|暂无|No entries|暂无记录)/i.test(stripped)) continue;
+      if (/^(?:Verify command|Expected pass count|验证命令|参考通过数|Verification|Terms)\s*[:：]/i.test(stripped)) continue;
+      if (sectionKey === 'decision' && /^(?:Status|Superseded by|状态|已被替代)\s*[:：]/i.test(stripped)) continue;
+      const cleanPlain = sanitizeParsedMarkdownText(stripped, 400);
+      if (!cleanPlain) continue;
+      const synthId = `${sectionKey}_ext_${createHash('sha256').update(`${sectionKey}:${fallbackIdx}:${cleanPlain}`).digest('hex').slice(0, 8)}`;
       fallbackIdx += 1;
       if (!seenIds.has(synthId)) {
         seenIds.add(synthId);
         items.push({
           id: synthId,
-          text,
+          text: cleanPlain,
           source: 'repo-file',
           status: 'active',
           createdAt: 0,
@@ -488,9 +642,25 @@ function renderContextMarkdown(doc) {
 function parseContextMetaFromMarkdown(mdText) {
   const out = {};
   const cmdMatch = String(mdText || '').match(/Verify command:\s*`([^`]+)`/i);
-  if (cmdMatch) out.verifyCmd = cmdMatch[1].trim();
+  if (cmdMatch) {
+    const cleanCmd = sanitizeParsedMarkdownText(cmdMatch[1], 160);
+    if (cleanCmd && !/^_.*_$/.test(cleanCmd)) out.verifyCmd = cleanCmd;
+  }
   const epcMatch = String(mdText || '').match(/Expected pass count:\s*(\d+)/i);
   if (epcMatch) out.expectedPassCount = Number(epcMatch[1]);
+  const lines = String(mdText || '').split(/\r?\n/);
+  let inGlossary = false;
+  const terms = [];
+  for (const raw of lines) {
+    const t = raw.trim();
+    if (/^##\s+Glossary Tags(?:\s|$)/i.test(t)) { inGlossary = true; continue; }
+    if (/^##\s+/.test(t)) { inGlossary = false; continue; }
+    if (inGlossary && /^[-*]\s+/.test(t)) {
+      const cleanTerm = sanitizeParsedMarkdownText(t.replace(/^[-*]\s+/, ''), 80);
+      if (cleanTerm && !/^_.*_$/.test(cleanTerm)) terms.push(cleanTerm);
+    }
+  }
+  if (terms.length > 0) out.terms = [...new Set(terms)];
   return Object.keys(out).length > 0 ? out : null;
 }
 
@@ -585,14 +755,16 @@ function parseRulesFromMarkdown(mdText) {
     const m = line.match(/^[-*]\s+\[([ xX])\]\s+(.+?)\s+<!--\s*slate:rule\s+([^>]+?)\s*-->$/);
     if (m) {
       const attrs = parseMetaPairs(m[3]);
-      const id = attrs.id || `rule_md_${++idx}`;
+      const id = safeParsedId(attrs.id, 'rule', ++idx);
       if (seen.has(id)) continue;
       seen.add(id);
+      const text = sanitizeParsedMarkdownText(m[2], 240);
+      if (!text) continue;
       rules.push({
         id,
-        text: m[2].trim(),
+        text,
         active: attrs.active !== 'false' && m[1].toLowerCase() === 'x',
-        source: attrs.source || 'manual',
+        source: safeParsedSource(attrs.source, 'manual'),
         createdAt: Number(attrs.created) || 0,
         updatedAt: Number(attrs.updated) || 0,
       });
@@ -600,8 +772,8 @@ function parseRulesFromMarkdown(mdText) {
     }
     const plain = line.match(/^[-*]\s+\[([ xX])\]\s+(.+)$/);
     if (plain) {
-      const text = plain[2].replace(/<!--[\s\S]*?-->/g, '').trim();
-      if (!text) continue;
+      const text = sanitizeParsedMarkdownText(plain[2].replace(/<!--[\s\S]*?-->/g, ''), 240);
+      if (!text || /^_.*_$/.test(text)) continue;
       const id = `rule_ext_${createHash('sha256').update(`${idx}:${text}`).digest('hex').slice(0, 8)}`;
       idx += 1;
       if (!seen.has(id)) {
@@ -621,75 +793,173 @@ function parseRulesFromMarkdown(mdText) {
 }
 
 /**
- * Synchronously parse all mapped repository docs when `docs/.slate.json` is valid.
- * Never returns local disk paths inside parsed doc items or rules.
+ * Synchronously inspect all mapped files + ADR directory for initial baseline/presence tracking (P2 #14).
  */
-export function readRepoDocsSync(repoRoot) {
+export function collectRepoFileStatesSync(repoRoot, docsPaths = null, nowMs = Date.now()) {
   const cfg = readSlateConfigSync(repoRoot);
   if (!cfg.valid) return null;
+  const paths = docsPaths || cfg.paths;
+  const states = {};
+  for (const [secKey, rel] of [['spec', paths.spec], ['context', paths.context], ['progress', paths.progress], ['rules', paths.rules]]) {
+    const check = resolveSafeRepoPathSync(cfg.repoRoot, rel, { allowMarkdownOnly: true });
+    if (!check.ok) continue;
+    if (!existsSync(check.abs)) {
+      states[check.rel] = { exists: false, hash: null, section: secKey, at: nowMs };
+      continue;
+    }
+    try {
+      const st = lstatSync(check.abs);
+      if (!st.isFile()) continue;
+      states[check.rel] = { exists: true, hash: sha256Text(readFileSync(check.abs, 'utf8')), section: secKey, at: nowMs };
+    } catch {
+      // keep missing on read error
+    }
+  }
+  const adrDirCheck = resolveSafeRepoPathSync(cfg.repoRoot, paths.decision, { allowDirectory: true, allowMarkdownOnly: false });
+  if (adrDirCheck.ok && existsSync(adrDirCheck.abs)) {
+    try {
+      const entries = readdirSync(adrDirCheck.abs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+      for (const ent of entries) {
+        if (!ent.isFile() || !isMarkdownDocRel(ent.name)) continue;
+        const adrRel = `${adrDirCheck.rel}/${ent.name}`;
+        const fCheck = resolveSafeRepoPathSync(cfg.repoRoot, adrRel, { allowMarkdownOnly: true });
+        if (!fCheck.ok || !existsSync(fCheck.abs)) continue;
+        const st = lstatSync(fCheck.abs);
+        if (!st.isFile()) continue;
+        states[fCheck.rel] = { exists: true, hash: sha256Text(readFileSync(fCheck.abs, 'utf8')), section: 'decision', at: nowMs };
+      }
+    } catch {
+      // ignore dir read errors
+    }
+  }
+  return { config: cfg, paths, fileHashes: states };
+}
+
+/**
+ * Synchronously parse all mapped repository docs when `docs/.slate.json` is valid.
+ * Tracks `presentSections` & `readErrors` explicitly so confirmed deletions clear cached facts (P2 #13).
+ */
+export function readRepoDocsSync(repoRoot, overridePaths = null) {
+  const cfg = readSlateConfigSync(repoRoot);
+  if (!cfg.valid) return null;
+  const paths = overridePaths || cfg.paths;
 
   const doc = { version: 1, spec: [], context: [], decision: [], progress: [] };
   let rules = [];
   const fileHashes = {};
+  const presentSections = { spec: false, context: false, decision: false, progress: false, rules: false };
+  const readErrors = [];
 
-  const readFileIfSafe = (relPath) => {
-    const check = resolveSafeRepoPathSync(cfg.repoRoot, relPath);
-    if (!check.ok || !existsSync(check.abs)) return null;
+  const readFileIfSafe = (relPath, sectionName) => {
+    const check = resolveSafeRepoPathSync(cfg.repoRoot, relPath, { allowMarkdownOnly: true });
+    if (!check.ok) return { exists: false, text: null, error: true };
+    if (!existsSync(check.abs)) {
+      fileHashes[check.rel] = { exists: false, hash: null, section: sectionName, at: Date.now() };
+      return { exists: false, text: null, error: false };
+    }
     try {
       const st = lstatSync(check.abs);
-      if (!st.isFile()) return null;
+      if (!st.isFile()) return { exists: false, text: null, error: true };
       const text = readFileSync(check.abs, 'utf8');
-      fileHashes[check.rel] = { hash: sha256Text(text), mtimeMs: st.mtimeMs, size: st.size };
-      return { rel: check.rel, text };
+      fileHashes[check.rel] = { exists: true, hash: sha256Text(text), section: sectionName, mtimeMs: st.mtimeMs, size: st.size };
+      return { exists: true, rel: check.rel, text, error: false };
     } catch {
-      return null;
+      readErrors.push(check.rel);
+      return { exists: true, text: null, error: true };
     }
   };
 
-  const specFile = readFileIfSafe(cfg.paths.spec);
-  if (specFile) doc.spec = parseItemsFromMarkdown(specFile.text, 'spec');
+  const specFile = readFileIfSafe(paths.spec, 'spec');
+  if (!specFile.error && specFile.exists) {
+    presentSections.spec = true;
+    doc.spec = parseItemsFromMarkdown(specFile.text, 'spec');
+  }
 
-  const ctxFile = readFileIfSafe(cfg.paths.context);
-  if (ctxFile) {
+  const ctxFile = readFileIfSafe(paths.context, 'context');
+  if (!ctxFile.error && ctxFile.exists) {
+    presentSections.context = true;
     doc.context = parseItemsFromMarkdown(ctxFile.text, 'context');
     const cm = parseContextMetaFromMarkdown(ctxFile.text);
     if (cm) doc.contextMeta = cm;
   }
 
-  const progFile = readFileIfSafe(cfg.paths.progress);
-  if (progFile) doc.progress = parseItemsFromMarkdown(progFile.text, 'progress');
+  const progFile = readFileIfSafe(paths.progress, 'progress');
+  if (!progFile.error && progFile.exists) {
+    presentSections.progress = true;
+    doc.progress = parseItemsFromMarkdown(progFile.text, 'progress');
+  }
 
-  const adrDirCheck = resolveSafeRepoPathSync(cfg.repoRoot, cfg.paths.decision, { allowDirectory: true });
+  const adrDirCheck = resolveSafeRepoPathSync(cfg.repoRoot, paths.decision, { allowDirectory: true, allowMarkdownOnly: false });
   if (adrDirCheck.ok && existsSync(adrDirCheck.abs)) {
     try {
       const entries = readdirSync(adrDirCheck.abs, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
       for (const ent of entries) {
-        if (!ent.isFile() || !ent.name.endsWith('.md')) continue;
+        if (!ent.isFile() || !isMarkdownDocRel(ent.name)) continue;
         const adrRel = `${adrDirCheck.rel}/${ent.name}`;
-        const f = readFileIfSafe(adrRel);
-        if (!f) continue;
+        const f = readFileIfSafe(adrRel, 'decision');
+        if (f.error || !f.exists) continue;
+        presentSections.decision = true;
         const parsed = parseItemsFromMarkdown(f.text, 'decision');
         for (const item of parsed) doc.decision.push(item);
       }
     } catch {
-      // Ignore directory read errors in fail-open sync path.
+      readErrors.push(adrDirCheck.rel);
     }
   }
 
-  const rulesFile = readFileIfSafe(cfg.paths.rules);
-  if (rulesFile) rules = parseRulesFromMarkdown(rulesFile.text);
+  const rulesFile = readFileIfSafe(paths.rules, 'rules');
+  if (!rulesFile.error && rulesFile.exists) {
+    presentSections.rules = true;
+    rules = parseRulesFromMarkdown(rulesFile.text);
+  }
 
   return {
     config: cfg,
+    paths,
     doc,
     rules,
     fileHashes,
+    presentSections,
+    readErrors,
   };
 }
 
+async function readBeforeSnapshot(repoRoot, relPath, opts = {}) {
+  const check = await resolveSafeRepoPath(repoRoot, relPath, opts);
+  if (!check.ok) {
+    return { ok: false, reason: check.reason, relPath };
+  }
+  let existed = false;
+  let beforeText = null;
+  let beforeHash = null;
+  try {
+    beforeText = await readFile(check.abs, 'utf8');
+    existed = true;
+    beforeHash = sha256Text(beforeText);
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  return { ok: true, rel: check.rel, abs: check.abs, realRoot: check.realRoot, existed, beforeText, beforeHash };
+}
+
+async function rollbackRepoWrites(realRoot, appliedSnapshots = []) {
+  for (let i = appliedSnapshots.length - 1; i >= 0; i -= 1) {
+    const snap = appliedSnapshots[i];
+    try {
+      if (!snap.existed) {
+        await removeSafeRepoFile(realRoot, snap.rel);
+      } else {
+        await writeAtomicText(realRoot, snap.rel, snap.beforeText);
+      }
+    } catch {
+      // best-effort rollback across previously written files
+    }
+  }
+}
+
 /**
- * Sync repository Markdown files with `doc` + `rules` for affected targets, returning file patches and updated hashes.
- * Does NOT run git commit or any git write commands.
+ * Sync repository Markdown files with `doc` + `rules` for affected targets.
+ * Preflights ALL targets against `recordedHashes` before writing anything and rolls back on error.
  */
 export async function syncRepoMarkdownFiles({
   repoRoot,
@@ -698,83 +968,137 @@ export async function syncRepoMarkdownFiles({
   rules,
   sections = ['spec', 'context', 'decision', 'progress', 'rules'],
   openQuestions = [],
+  recordedHashes = null,
   nowMs = Date.now(),
 }) {
   const cfg = await readSlateConfig(repoRoot);
+  const realRoot = cfg.valid ? cfg.repoRoot : await realpath(repoRoot);
   const safePaths = paths || (cfg.valid ? cfg.paths : DEFAULT_REPO_DOC_PATHS);
-  const patches = [];
-  const fileHashes = {};
-
-  async function writeMappedFile(relPath, sectionName, buildContent) {
-    const check = await resolveSafeRepoPath(repoRoot, relPath);
-    if (!check.ok) {
-      throw new Error(`Unsafe repo path (${check.reason})`);
-    }
-    let beforeText = null;
-    let beforeHash = null;
-    try {
-      beforeText = await readFile(check.abs, 'utf8');
-      beforeHash = sha256Text(beforeText);
-    } catch (err) {
-      if (err?.code !== 'ENOENT') throw err;
-    }
-    const nextText = typeof buildContent === 'function' ? buildContent(beforeText || '') : String(buildContent);
-    const afterHash = sha256Text(nextText);
-    fileHashes[check.rel] = { hash: afterHash, section: sectionName, at: nowMs };
-    if (beforeText !== nextText) {
-      await mkdir(dirname(check.abs), { recursive: true });
-      await writeAtomicText(check.abs, nextText);
-      patches.push({
-        relPath: check.rel,
-        section: sectionName,
-        existedBefore: beforeText !== null,
-        beforeText,
-        beforeHash,
-        afterHash,
-      });
-    }
-  }
-
   const secSet = new Set(sections);
-  if (secSet.has('spec')) {
-    await writeMappedFile(safePaths.spec, 'spec', () => renderSpecMarkdown(doc, openQuestions));
-  }
-  if (secSet.has('context')) {
-    await writeMappedFile(safePaths.context, 'context', () => renderContextMarkdown(doc));
-  }
-  if (secSet.has('progress')) {
-    await writeMappedFile(safePaths.progress, 'progress', (existing) => renderProgressMarkdown(doc, existing));
-  }
-  if (secSet.has('rules')) {
-    await writeMappedFile(safePaths.rules, 'rules', () => renderRulesMarkdown(rules));
-  }
+
+  /** @type {Array<{ relPath: string, section: string, builder: (existing: string) => string }>} */
+  const specs = [];
+  if (secSet.has('spec')) specs.push({ relPath: safePaths.spec, section: 'spec', builder: () => renderSpecMarkdown(doc, openQuestions) });
+  if (secSet.has('context')) specs.push({ relPath: safePaths.context, section: 'context', builder: () => renderContextMarkdown(doc) });
+  if (secSet.has('progress')) specs.push({ relPath: safePaths.progress, section: 'progress', builder: (existing) => renderProgressMarkdown(doc, existing) });
+  if (secSet.has('rules')) specs.push({ relPath: safePaths.rules, section: 'rules', builder: () => renderRulesMarkdown(rules) });
   if (secSet.has('decision')) {
-    const adrDirCheck = await resolveSafeRepoPath(repoRoot, safePaths.decision, { allowDirectory: true });
+    const adrDirCheck = await resolveSafeRepoPath(realRoot, safePaths.decision, { allowDirectory: true, allowMarkdownOnly: false });
     if (!adrDirCheck.ok) {
       throw new Error(`Unsafe ADR path (${adrDirCheck.reason})`);
     }
-    await mkdir(adrDirCheck.abs, { recursive: true });
     const decisions = Array.isArray(doc?.decision) ? doc.decision : [];
     for (const item of decisions) {
       if (!item || !item.id) continue;
-      const adrRel = `${adrDirCheck.rel}/${safeAdrFileName(item.id)}`;
-      await writeMappedFile(adrRel, 'decision', () => renderAdrMarkdown(item));
+      specs.push({ relPath: `${adrDirCheck.rel}/${safeAdrFileName(item.id)}`, section: 'decision', builder: () => renderAdrMarkdown(item) });
     }
   }
 
-  return { patches, fileHashes };
+  // Preflight every target before modifying ANY file on disk.
+  const planned = [];
+  const conflictRelPaths = [];
+  const hasBaseline = recordedHashes && typeof recordedHashes === 'object' && Object.keys(recordedHashes).length > 0;
+  for (const sp of specs) {
+    const snap = await readBeforeSnapshot(realRoot, sp.relPath, { allowMarkdownOnly: true });
+    if (!snap.ok) {
+      throw new Error(`Unsafe repo path (${snap.reason})`);
+    }
+    if (hasBaseline) {
+      const rec = recordedHashes[snap.rel];
+      if (rec) {
+        if (rec.exists === false) {
+          if (snap.existed) conflictRelPaths.push(snap.rel);
+        } else if (rec.hash) {
+          if (!snap.existed || snap.beforeHash !== rec.hash) {
+            conflictRelPaths.push(snap.rel);
+          }
+        }
+      } else if (snap.existed && sp.section !== 'decision') {
+        conflictRelPaths.push(snap.rel);
+      } else if (snap.existed && sp.section === 'decision') {
+        // An untracked ADR file on disk not recorded in baseline hashes counts as external conflict if it differs from planned render.
+        const plannedText = sp.builder('');
+        if (sha256Text(plannedText) !== snap.beforeHash) {
+          conflictRelPaths.push(snap.rel);
+        }
+      }
+    }
+    const nextText = sp.builder(snap.beforeText || '');
+    const afterHash = sha256Text(nextText);
+    planned.push({
+      ...snap,
+      section: sp.section,
+      nextText,
+      afterHash,
+    });
+  }
+
+  if (conflictRelPaths.length > 0) {
+    return {
+      ok: false,
+      reason: 'conflict',
+      conflictRelPaths: [...new Set(conflictRelPaths)],
+      patches: [],
+      fileHashes: {},
+    };
+  }
+
+  const fileHashes = {};
+  const patches = [];
+  const writtenSnaps = [];
+  try {
+    for (const item of planned) {
+      fileHashes[item.rel] = { exists: true, hash: item.afterHash, section: item.section, at: nowMs };
+      if (!item.existed || item.beforeText !== item.nextText) {
+        await writeAtomicText(realRoot, item.rel, item.nextText, { expectedBeforeHash: item.beforeHash });
+        writtenSnaps.push(item);
+        patches.push({
+          relPath: item.rel,
+          section: item.section,
+          existedBefore: item.existed,
+          beforeText: item.beforeText,
+          beforeHash: item.beforeHash,
+          afterHash: item.afterHash,
+        });
+      }
+    }
+  } catch (err) {
+    await rollbackRepoWrites(realRoot, writtenSnaps);
+    throw err;
+  }
+
+  return { ok: true, patches, fileHashes };
 }
 
 /**
- * Revert repository Markdown patches ONLY if current on-disk hashes still match `afterHash`.
+ * Revert repository Markdown patches ONLY if `repoRoot` matches and current on-disk hashes still match `afterHash`.
+ * Preflights all patches before modifying disk, and rolls back if an intermediate step fails.
  */
-export async function applyRepoFilePatchesUndo(repoRoot, repoFilePatches = []) {
+export async function applyRepoFilePatchesUndo(repoRoot, repoFilePatches = [], opts = {}) {
   if (!Array.isArray(repoFilePatches) || repoFilePatches.length === 0) {
     return { ok: true, updatedHashes: {} };
   }
+  let realRoot;
+  try {
+    realRoot = await realpath(repoRoot);
+  } catch {
+    return { ok: false, reason: 'invalid-root', targetPath: repoFilePatches[0]?.relPath || 'docs' };
+  }
+  if (opts.expectedRepoRoot) {
+    let expectedReal = null;
+    try {
+      expectedReal = await realpath(opts.expectedRepoRoot);
+    } catch {
+      return { ok: false, reason: 'repo-root-mismatch', targetPath: repoFilePatches[0]?.relPath || 'docs' };
+    }
+    if (expectedReal !== realRoot) {
+      return { ok: false, reason: 'repo-root-mismatch', targetPath: repoFilePatches[0]?.relPath || 'docs' };
+    }
+  }
+
   const verified = [];
   for (const p of repoFilePatches) {
-    const check = await resolveSafeRepoPath(repoRoot, p.relPath);
+    const check = await resolveSafeRepoPath(realRoot, p.relPath, { allowMarkdownOnly: true });
     if (!check.ok) {
       return { ok: false, reason: 'invalid-path', targetPath: p.relPath };
     }
@@ -795,19 +1119,26 @@ export async function applyRepoFilePatchesUndo(repoRoot, repoFilePatches = []) {
         currentHash,
       };
     }
-    verified.push({ ...p, abs: check.abs, rel: check.rel });
+    verified.push({ ...p, abs: check.abs, rel: check.rel, existed: currentText !== null, beforeTextUndo: currentText, currentHash });
   }
 
   const updatedHashes = {};
-  for (const p of verified) {
-    if (p.beforeText === null || p.existedBefore === false) {
-      await rm(p.abs, { force: true });
-      updatedHashes[p.rel] = null;
-    } else {
-      await mkdir(dirname(p.abs), { recursive: true });
-      await writeAtomicText(p.abs, p.beforeText);
-      updatedHashes[p.rel] = { hash: sha256Text(p.beforeText), section: p.section || 'doc', at: Date.now() };
+  const undoSnapshots = [];
+  try {
+    for (const p of verified) {
+      if (p.beforeText === null || p.existedBefore === false) {
+        await removeSafeRepoFile(realRoot, p.rel);
+        undoSnapshots.push({ rel: p.rel, existed: p.existed, beforeText: p.beforeTextUndo });
+        updatedHashes[p.rel] = { exists: false, hash: null, section: p.section || 'doc', at: Date.now() };
+      } else {
+        await writeAtomicText(realRoot, p.rel, p.beforeText, { expectedBeforeHash: p.currentHash });
+        undoSnapshots.push({ rel: p.rel, existed: p.existed, beforeText: p.beforeTextUndo });
+        updatedHashes[p.rel] = { exists: true, hash: sha256Text(p.beforeText), section: p.section || 'doc', at: Date.now() };
+      }
     }
+  } catch (err) {
+    await rollbackRepoWrites(realRoot, undoSnapshots);
+    throw err;
   }
   return { ok: true, updatedHashes };
 }
@@ -824,14 +1155,22 @@ export async function detectExternalRepoEdits(repoRoot, recordedHashes = {}, doc
   const checkedRels = new Set();
 
   for (const [rel, rec] of Object.entries(recorded)) {
-    if (!rec || !rec.hash) continue;
-    const check = await resolveSafeRepoPath(cfg.repoRoot, rel);
+    if (!rec || (rec.exists !== false && !rec.hash)) continue;
+    const check = await resolveSafeRepoPath(cfg.repoRoot, rel, { allowMarkdownOnly: true });
     if (!check.ok) continue;
     checkedRels.add(check.rel);
     try {
       const text = await readFile(check.abs, 'utf8');
       const curHash = sha256Text(text);
-      if (curHash !== rec.hash) {
+      if (rec.exists === false) {
+        out.push({
+          relPath: check.rel,
+          section: rec.section || sectionFromRel(check.rel, paths),
+          kind: 'added',
+          recordedHash: null,
+          currentHash: curHash,
+        });
+      } else if (curHash !== rec.hash) {
         out.push({
           relPath: check.rel,
           section: rec.section || sectionFromRel(check.rel, paths),
@@ -841,7 +1180,7 @@ export async function detectExternalRepoEdits(repoRoot, recordedHashes = {}, doc
         });
       }
     } catch (err) {
-      if (err?.code === 'ENOENT') {
+      if (err?.code === 'ENOENT' && rec.exists !== false) {
         out.push({
           relPath: check.rel,
           section: rec.section || sectionFromRel(check.rel, paths),
@@ -853,16 +1192,33 @@ export async function detectExternalRepoEdits(repoRoot, recordedHashes = {}, doc
     }
   }
 
-  // Also check any untracked ADR files added outside Slate.
-  const adrCheck = await resolveSafeRepoPath(cfg.repoRoot, paths.decision, { allowDirectory: true });
+  for (const [secKey, rel] of [['spec', paths.spec], ['context', paths.context], ['progress', paths.progress], ['rules', paths.rules]]) {
+    const check = await resolveSafeRepoPath(cfg.repoRoot, rel, { allowMarkdownOnly: true });
+    if (!check.ok || checkedRels.has(check.rel)) continue;
+    checkedRels.add(check.rel);
+    try {
+      const text = await readFile(check.abs, 'utf8');
+      out.push({
+        relPath: check.rel,
+        section: secKey,
+        kind: 'added',
+        recordedHash: null,
+        currentHash: sha256Text(text),
+      });
+    } catch {
+      // absent single-file target not yet created
+    }
+  }
+
+  const adrCheck = await resolveSafeRepoPath(cfg.repoRoot, paths.decision, { allowDirectory: true, allowMarkdownOnly: false });
   if (adrCheck.ok) {
     try {
       const entries = await readdir(adrCheck.abs, { withFileTypes: true });
       for (const ent of entries) {
-        if (!ent.isFile() || !ent.name.endsWith('.md')) continue;
+        if (!ent.isFile() || !isMarkdownDocRel(ent.name)) continue;
         const adrRel = `${adrCheck.rel}/${ent.name}`;
         if (checkedRels.has(adrRel)) continue;
-        const fCheck = await resolveSafeRepoPath(cfg.repoRoot, adrRel);
+        const fCheck = await resolveSafeRepoPath(cfg.repoRoot, adrRel, { allowMarkdownOnly: true });
         if (!fCheck.ok) continue;
         const text = await readFile(fCheck.abs, 'utf8');
         out.push({
@@ -893,25 +1249,35 @@ export function detectExternalRepoEditsSync(repoRoot, recordedHashes = {}, docsP
   const checkedRels = new Set();
 
   for (const [rel, rec] of Object.entries(recorded)) {
-    if (!rec || !rec.hash) continue;
-    const check = resolveSafeRepoPathSync(cfg.repoRoot, rel);
+    if (!rec || (rec.exists !== false && !rec.hash)) continue;
+    const check = resolveSafeRepoPathSync(cfg.repoRoot, rel, { allowMarkdownOnly: true });
     if (!check.ok) continue;
     checkedRels.add(check.rel);
     try {
       if (!existsSync(check.abs)) {
-        out.push({
-          relPath: check.rel,
-          section: rec.section || sectionFromRel(check.rel, paths),
-          kind: 'deleted',
-          recordedHash: rec.hash,
-          currentHash: null,
-        });
+        if (rec.exists !== false) {
+          out.push({
+            relPath: check.rel,
+            section: rec.section || sectionFromRel(check.rel, paths),
+            kind: 'deleted',
+            recordedHash: rec.hash,
+            currentHash: null,
+          });
+        }
         continue;
       }
       const st = lstatSync(check.abs);
       if (!st.isFile()) continue;
       const curHash = sha256Text(readFileSync(check.abs, 'utf8'));
-      if (curHash !== rec.hash) {
+      if (rec.exists === false) {
+        out.push({
+          relPath: check.rel,
+          section: rec.section || sectionFromRel(check.rel, paths),
+          kind: 'added',
+          recordedHash: null,
+          currentHash: curHash,
+        });
+      } else if (curHash !== rec.hash) {
         out.push({
           relPath: check.rel,
           section: rec.section || sectionFromRel(check.rel, paths),
@@ -925,15 +1291,34 @@ export function detectExternalRepoEditsSync(repoRoot, recordedHashes = {}, docsP
     }
   }
 
-  const adrCheck = resolveSafeRepoPathSync(cfg.repoRoot, paths.decision, { allowDirectory: true });
+  for (const [secKey, rel] of [['spec', paths.spec], ['context', paths.context], ['progress', paths.progress], ['rules', paths.rules]]) {
+    const check = resolveSafeRepoPathSync(cfg.repoRoot, rel, { allowMarkdownOnly: true });
+    if (!check.ok || checkedRels.has(check.rel) || !existsSync(check.abs)) continue;
+    checkedRels.add(check.rel);
+    try {
+      const st = lstatSync(check.abs);
+      if (!st.isFile()) continue;
+      out.push({
+        relPath: check.rel,
+        section: secKey,
+        kind: 'added',
+        recordedHash: null,
+        currentHash: sha256Text(readFileSync(check.abs, 'utf8')),
+      });
+    } catch {
+      // ignore
+    }
+  }
+
+  const adrCheck = resolveSafeRepoPathSync(cfg.repoRoot, paths.decision, { allowDirectory: true, allowMarkdownOnly: false });
   if (adrCheck.ok && existsSync(adrCheck.abs)) {
     try {
       const entries = readdirSync(adrCheck.abs, { withFileTypes: true });
       for (const ent of entries) {
-        if (!ent.isFile() || !ent.name.endsWith('.md')) continue;
+        if (!ent.isFile() || !isMarkdownDocRel(ent.name)) continue;
         const adrRel = `${adrCheck.rel}/${ent.name}`;
         if (checkedRels.has(adrRel)) continue;
-        const fCheck = resolveSafeRepoPathSync(cfg.repoRoot, adrRel);
+        const fCheck = resolveSafeRepoPathSync(cfg.repoRoot, adrRel, { allowMarkdownOnly: true });
         if (!fCheck.ok || !existsSync(fCheck.abs)) continue;
         const curHash = sha256Text(readFileSync(fCheck.abs, 'utf8'));
         out.push({
@@ -961,32 +1346,52 @@ function sectionFromRel(relPath, paths) {
   return 'doc';
 }
 
+function mergeListPreferManaged(managedItems = [], existingItems = []) {
+  const out = Array.isArray(managedItems) ? [...managedItems] : [];
+  const seen = new Set(out.map((x) => x?.id).filter(Boolean));
+  const seenTexts = new Set(out.map((x) => String(x?.text || '').trim()).filter(Boolean));
+  for (const item of Array.isArray(existingItems) ? existingItems : []) {
+    if (!item || !item.id) continue;
+    const t = String(item.text || '').trim();
+    if (!t || seen.has(item.id) || seenTexts.has(t)) continue;
+    out.push(item);
+    seen.add(item.id);
+    seenTexts.add(t);
+  }
+  return out;
+}
+
 /**
  * Steps 1–4 of the 5-step init flow: read-only scan, conflict inspection, size estimate, section preview.
+ * Preserves existing custom `docs/.slate.json` paths and non-empty repo docs unless explicitly overwritten.
  */
 export async function buildRepoInitPreview({
   repoRoot,
   managedState = null,
   progressStrategy = 'keep-root',
   agentsPolicy = 'untouched',
+  existingDocsPolicy = 'merge',
+  projectId = null,
   locale = 'zh',
 }) {
   const isZh = locale === 'zh';
   const safeRoot = await realpath(repoRoot);
+  const existingCfg = await readSlateConfig(safeRoot);
 
   // Step 1: Read-only scan for manifests, test commands, and existing docs/agent files.
   const scan = {
-    alreadyInitialized: false,
+    alreadyInitialized: Boolean(existingCfg.valid),
     hasAgentsMd: false,
     hasClaudeMd: false,
     hasRootProgressMd: false,
     rootProgressLineCount: 0,
     detectedVerifyCmd: managedState?.doc?.contextMeta?.verifyCmd || '',
     detectedFiles: [],
+    existingPaths: existingCfg.valid ? existingCfg.paths : null,
   };
 
   for (const rel of ['AGENTS.md', 'CLAUDE.md', 'PROGRESS.md', 'package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod', SLATE_CONFIG_REL]) {
-    const check = await resolveSafeRepoPath(safeRoot, rel, { allowAgents: true });
+    const check = await resolveSafeRepoPath(safeRoot, rel, { allowAgents: true, allowMarkdownOnly: false, allowConfig: true });
     if (!check.ok || !existsSync(check.abs)) continue;
     scan.detectedFiles.push(check.rel);
     if (check.rel === 'AGENTS.md') scan.hasAgentsMd = true;
@@ -1017,43 +1422,107 @@ export async function buildRepoInitPreview({
     }
   }
 
-  // Step 2: Conflict handling plan.
+  // Step 2: Conflict handling plan — preserve existing custom `docs/.slate.json` paths when valid.
+  const basePaths = existingCfg.valid ? { ...existingCfg.paths } : { ...DEFAULT_REPO_DOC_PATHS };
   const chosenProgressStrategy = scan.hasRootProgressMd && progressStrategy === 'migrate-to-docs'
     ? 'migrate-to-docs'
     : (scan.hasRootProgressMd ? 'keep-root' : 'migrate-to-docs');
   const chosenAgentsPolicy = agentsPolicy === 'append-pointer' ? 'append-pointer' : 'untouched';
+  const chosenExistingPolicy = existingDocsPolicy === 'overwrite' ? 'overwrite' : 'merge';
 
   const paths = {
-    ...DEFAULT_REPO_DOC_PATHS,
-    progress: scan.hasRootProgressMd && chosenProgressStrategy === 'keep-root' ? 'PROGRESS.md' : 'docs/PROGRESS.md',
+    ...basePaths,
+    progress: existingCfg.valid
+      ? (progressStrategy === 'migrate-to-docs' ? 'docs/PROGRESS.md' : basePaths.progress)
+      : (scan.hasRootProgressMd && chosenProgressStrategy === 'keep-root' ? 'PROGRESS.md' : DEFAULT_REPO_DOC_PATHS.progress),
   };
 
-  // Build draft merged doc preserving ALL existing managed items and rules without fabricating SPEC.
-  const baseDoc = managedState?.doc ? JSON.parse(JSON.stringify(managedState.doc)) : { version: 1, spec: [], context: [], decision: [], progress: [] };
-  if (scan.detectedVerifyCmd) {
-    baseDoc.contextMeta = { ...(baseDoc.contextMeta || {}), verifyCmd: baseDoc.contextMeta?.verifyCmd || scan.detectedVerifyCmd };
+  // Scan existing mapped target files in the repository so existing content is discovered & preserved.
+  const existingNonEmptyFiles = [];
+  const existingParsed = { doc: { spec: [], context: [], decision: [], progress: [], contextMeta: null }, rules: [] };
+  for (const [secKey, rel] of [['spec', paths.spec], ['context', paths.context], ['progress', paths.progress], ['rules', paths.rules]]) {
+    const check = await resolveSafeRepoPath(safeRoot, rel, { allowMarkdownOnly: true });
+    if (!check.ok || !existsSync(check.abs)) continue;
+    try {
+      const content = await readFile(check.abs, 'utf8');
+      if (content.trim()) {
+        if (!scan.detectedFiles.includes(check.rel)) scan.detectedFiles.push(check.rel);
+        existingNonEmptyFiles.push(check.rel);
+      }
+      if (secKey === 'rules') {
+        existingParsed.rules = parseRulesFromMarkdown(content);
+      } else {
+        existingParsed.doc[secKey] = parseItemsFromMarkdown(content, secKey);
+        if (secKey === 'context') {
+          existingParsed.doc.contextMeta = parseContextMetaFromMarkdown(content);
+        }
+      }
+    } catch {}
   }
-  const rules = Array.isArray(managedState?.rules) ? managedState.rules : [];
+  const adrCheck = await resolveSafeRepoPath(safeRoot, paths.decision, { allowDirectory: true, allowMarkdownOnly: false });
+  if (adrCheck.ok && existsSync(adrCheck.abs)) {
+    try {
+      const entries = await readdir(adrCheck.abs, { withFileTypes: true });
+      for (const ent of entries) {
+        if (!ent.isFile() || !isMarkdownDocRel(ent.name)) continue;
+        const adrRel = `${adrCheck.rel}/${ent.name}`;
+        const fCheck = await resolveSafeRepoPath(safeRoot, adrRel, { allowMarkdownOnly: true });
+        if (!fCheck.ok) continue;
+        const content = await readFile(fCheck.abs, 'utf8');
+        if (content.trim()) existingNonEmptyFiles.push(fCheck.rel);
+        for (const it of parseItemsFromMarkdown(content, 'decision')) {
+          existingParsed.doc.decision.push(it);
+        }
+      }
+    } catch {}
+  }
 
-  // Step 3: Open questions for unconfirmed SPEC items + character size estimate.
+  // Merge managed items & existing disk items unless `existingDocsPolicy === 'overwrite'`.
+  const managedDoc = managedState?.doc ? JSON.parse(JSON.stringify(managedState.doc)) : { version: 1, spec: [], context: [], decision: [], progress: [] };
+  const baseDoc = {
+    version: 1,
+    spec: chosenExistingPolicy === 'merge' ? mergeListPreferManaged(managedDoc.spec, existingParsed.doc.spec) : (managedDoc.spec || []),
+    context: chosenExistingPolicy === 'merge' ? mergeListPreferManaged(managedDoc.context, existingParsed.doc.context) : (managedDoc.context || []),
+    decision: chosenExistingPolicy === 'merge' ? mergeListPreferManaged(managedDoc.decision, existingParsed.doc.decision) : (managedDoc.decision || []),
+    progress: chosenExistingPolicy === 'merge' ? mergeListPreferManaged(managedDoc.progress, existingParsed.doc.progress) : (managedDoc.progress || []),
+  };
+  const mergedCm = {
+    ...(chosenExistingPolicy === 'merge' ? (existingParsed.doc.contextMeta || {}) : {}),
+    ...(managedDoc.contextMeta || {}),
+  };
+  if (scan.detectedVerifyCmd && !mergedCm.verifyCmd) mergedCm.verifyCmd = scan.detectedVerifyCmd;
+  if (Object.keys(mergedCm).length > 0) baseDoc.contextMeta = mergedCm;
+
+  const managedRules = Array.isArray(managedState?.rules) ? managedState.rules : [];
+  const rules = chosenExistingPolicy === 'merge'
+    ? mergeListPreferManaged(managedRules, existingParsed.rules)
+    : managedRules;
+
+  // Step 3: Open questions for unconfirmed SPEC items + character & token estimate.
   const openQuestions = Array.isArray(baseDoc.spec) && baseDoc.spec.length > 0
     ? []
     : [...(isZh ? DEFAULT_OPEN_QUESTIONS.zh : DEFAULT_OPEN_QUESTIONS.en)];
 
   let existingProgText = '';
-  if (scan.hasRootProgressMd) {
-    const pCheck = await resolveSafeRepoPath(safeRoot, 'PROGRESS.md');
-    if (pCheck.ok && existsSync(pCheck.abs)) {
+  const targetProgRel = paths.progress;
+  const pTargetCheck = await resolveSafeRepoPath(safeRoot, targetProgRel, { allowMarkdownOnly: true });
+  if (pTargetCheck.ok && existsSync(pTargetCheck.abs)) {
+    try {
+      existingProgText = await readFile(pTargetCheck.abs, 'utf8');
+    } catch {}
+  } else if (scan.hasRootProgressMd && chosenProgressStrategy === 'migrate-to-docs') {
+    const pRootCheck = await resolveSafeRepoPath(safeRoot, 'PROGRESS.md', { allowMarkdownOnly: true });
+    if (pRootCheck.ok && existsSync(pRootCheck.abs)) {
       try {
-        existingProgText = await readFile(pCheck.abs, 'utf8');
+        existingProgText = await readFile(pRootCheck.abs, 'utf8');
       } catch {}
     }
   }
 
-  // Step 4: Per-section draft Markdown previews.
+  // Step 4: Lock deterministic per-file draft contents + preflight target hashes.
   const specMd = renderSpecMarkdown(baseDoc, openQuestions);
   const contextMd = renderContextMarkdown(baseDoc);
-  const progressMd = renderProgressMarkdown(baseDoc, chosenProgressStrategy === 'keep-root' || chosenProgressStrategy === 'migrate-to-docs' ? existingProgText : '');
+  const progressMd = renderProgressMarkdown(baseDoc, existingProgText);
   const rulesMd = renderRulesMarkdown(rules);
   const adrFiles = (Array.isArray(baseDoc.decision) ? baseDoc.decision : [])
     .filter((d) => d && d.id)
@@ -1061,6 +1530,50 @@ export async function buildRepoInitPreview({
       relPath: `${paths.decision}/${safeAdrFileName(d.id)}`,
       content: renderAdrMarkdown(d),
     }));
+
+  const configObj = {
+    version: 1,
+    ...(projectId ? { projectId } : {}),
+    paths,
+  };
+  const configText = `${JSON.stringify(configObj, null, 2)}\n`;
+
+  const draftEntries = [
+    { relPath: paths.spec, section: 'spec', content: specMd },
+    { relPath: paths.context, section: 'context', content: contextMd },
+    { relPath: paths.progress, section: 'progress', content: progressMd },
+    { relPath: paths.rules, section: 'rules', content: rulesMd },
+    ...adrFiles.map((f) => ({ relPath: f.relPath, section: 'decision', content: f.content })),
+  ];
+
+  // Snapshot target file hashes at preview time (for Step 5 race/overwrite verification).
+  const targetHashes = {};
+  for (const rel of [SLATE_CONFIG_REL, ...draftEntries.map((d) => d.relPath)]) {
+    const allowCfg = rel === SLATE_CONFIG_REL;
+    const snap = await readBeforeSnapshot(safeRoot, rel, { allowConfig: allowCfg, allowMarkdownOnly: !allowCfg });
+    targetHashes[rel] = snap.ok ? (snap.existed ? snap.beforeHash : null) : 'unsafe';
+  }
+  const agentsContents = [];
+  if (chosenAgentsPolicy === 'append-pointer') {
+    for (const rel of [scan.hasAgentsMd ? 'AGENTS.md' : null, scan.hasClaudeMd ? 'CLAUDE.md' : null].filter(Boolean)) {
+      const snap = await readBeforeSnapshot(safeRoot, rel, { allowAgents: true, allowMarkdownOnly: false });
+      targetHashes[rel] = snap.ok ? (snap.existed ? snap.beforeHash : null) : 'unsafe';
+      if (snap.ok && snap.existed && !snap.beforeText.includes(POINTER_MARKER) && !snap.beforeText.includes(SLATE_CONFIG_REL)) {
+        const pointer = `\n${POINTER_MARKER} Project docs are tracked in \`${SLATE_CONFIG_REL}\`.\n`;
+        agentsContents.push({ relPath: snap.rel, content: `${snap.beforeText.replace(/\s+$/, '')}\n${pointer}` });
+      }
+    }
+  }
+
+  const draftDigest = sha256Text(JSON.stringify({
+    paths,
+    agentsPolicy: chosenAgentsPolicy,
+    progressStrategy: chosenProgressStrategy,
+    existingDocsPolicy: chosenExistingPolicy,
+    configText,
+    draftEntries,
+    agentsContents,
+  }));
 
   const sections = [
     { key: 'spec', relPath: paths.spec, count: baseDoc.spec?.length || 0, preview: specMd },
@@ -1075,13 +1588,13 @@ export async function buildRepoInitPreview({
     { key: 'rules', relPath: paths.rules, count: rules.length, preview: rulesMd },
   ];
 
-  const configPreview = `${JSON.stringify({ version: 1, paths }, null, 2)}\n`;
-  const estimatedChars = configPreview.length
+  const estimatedChars = configText.length
     + specMd.length
     + contextMd.length
     + progressMd.length
     + rulesMd.length
     + adrFiles.reduce((sum, f) => sum + f.content.length, 0);
+  const estimatedTokens = Math.max(1, Math.ceil(estimatedChars / 4));
 
   return {
     scan,
@@ -1090,9 +1603,12 @@ export async function buildRepoInitPreview({
       agentsFiles: [scan.hasAgentsMd ? 'AGENTS.md' : null, scan.hasClaudeMd ? 'CLAUDE.md' : null].filter(Boolean),
       progressStrategy: chosenProgressStrategy,
       hasRootProgressMd: scan.hasRootProgressMd,
+      existingDocsPolicy: chosenExistingPolicy,
+      existingNonEmptyFiles: [...new Set(existingNonEmptyFiles)],
     },
     estimate: {
       estimatedChars,
+      estimatedTokens,
       fileCount: 5 + adrFiles.length,
       migratedItems: (baseDoc.spec?.length || 0)
         + (baseDoc.context?.length || 0)
@@ -1104,79 +1620,107 @@ export async function buildRepoInitPreview({
     paths,
     sections,
     drafts: {
-      configText: configPreview,
+      configText,
       specMd,
       contextMd,
       progressMd,
       rulesMd,
       adrFiles,
+      agentsContents,
     },
+    targetHashes,
+    draftDigest,
     mergedDoc: baseDoc,
     rules,
   };
 }
 
 /**
- * Step 5 of the 5-step init flow: write `docs/.slate.json` + section files cleanly (never runs `git commit`).
+ * Step 5 of the 5-step init flow: verifies preview target hashes + paths, writes content files first
+ * and `docs/.slate.json` LAST, rolling back on any error (never runs `git commit`).
  */
 export async function applyRepoDocsInit({
   repoRoot,
-  projectId,
   preview,
+  expectedTargetHashes = null,
   nowMs = Date.now(),
 }) {
   const safeRoot = await realpath(repoRoot);
-  const cfgCheck = await resolveSafeRepoPath(safeRoot, SLATE_CONFIG_REL);
+  const cfgCheck = await resolveSafeRepoPath(safeRoot, SLATE_CONFIG_REL, { allowConfig: true, allowMarkdownOnly: false });
   if (!cfgCheck.ok) {
     throw new Error(`Unsafe config path (${cfgCheck.reason})`);
   }
 
-  const fileHashes = {};
-  const writtenFiles = [];
+  const mappedOk = await validateMappedPaths(safeRoot, preview.paths);
+  if (!mappedOk.ok) {
+    throw new Error(`Unsafe mapped path (${mappedOk.reason})`);
+  }
+  const adrDirCheck = await resolveSafeRepoPath(safeRoot, preview.paths.decision, { allowDirectory: true, allowMarkdownOnly: false });
+  if (!adrDirCheck.ok) {
+    throw new Error(`Unsafe ADR dir (${adrDirCheck.reason})`);
+  }
 
-  const configObj = {
-    version: 1,
-    ...(projectId ? { projectId } : {}),
-    paths: preview.paths,
-  };
-  const configText = `${JSON.stringify(configObj, null, 2)}\n`;
-  await mkdir(dirname(cfgCheck.abs), { recursive: true });
-  await writeAtomicText(cfgCheck.abs, configText);
-  writtenFiles.push(cfgCheck.rel);
-
-  const writes = [
-    [preview.paths.spec, 'spec', preview.drafts.specMd],
-    [preview.paths.context, 'context', preview.drafts.contextMd],
-    [preview.paths.progress, 'progress', preview.drafts.progressMd],
-    [preview.paths.rules, 'rules', preview.drafts.rulesMd],
+  const contentPlan = [
+    { relPath: preview.paths.spec, section: 'spec', content: preview.drafts.specMd, allowAgents: false },
+    { relPath: preview.paths.context, section: 'context', content: preview.drafts.contextMd, allowAgents: false },
+    { relPath: preview.paths.progress, section: 'progress', content: preview.drafts.progressMd, allowAgents: false },
+    { relPath: preview.paths.rules, section: 'rules', content: preview.drafts.rulesMd, allowAgents: false },
   ];
   for (const adr of preview.drafts.adrFiles || []) {
-    writes.push([adr.relPath, 'decision', adr.content]);
+    contentPlan.push({ relPath: adr.relPath, section: 'decision', content: adr.content, allowAgents: false });
   }
-  const adrDirCheck = await resolveSafeRepoPath(safeRoot, preview.paths.decision, { allowDirectory: true });
-  if (!adrDirCheck.ok) throw new Error(`Unsafe ADR dir (${adrDirCheck.reason})`);
-  await mkdir(adrDirCheck.abs, { recursive: true });
-
-  for (const [relPath, sectionName, content] of writes) {
-    const check = await resolveSafeRepoPath(safeRoot, relPath);
-    if (!check.ok) throw new Error(`Unsafe target path (${check.reason})`);
-    await mkdir(dirname(check.abs), { recursive: true });
-    await writeAtomicText(check.abs, content);
-    fileHashes[check.rel] = { hash: sha256Text(content), section: sectionName, at: nowMs };
-    writtenFiles.push(check.rel);
-  }
-
-  // Optional one-line pointer in AGENTS.md / CLAUDE.md ONLY when explicitly requested.
   if (preview.conflicts?.agentsPolicy === 'append-pointer') {
-    for (const rel of preview.conflicts.agentsFiles || []) {
-      const check = await resolveSafeRepoPath(safeRoot, rel, { allowAgents: true });
-      if (!check.ok || !existsSync(check.abs)) continue;
-      const existing = await readFile(check.abs, 'utf8');
-      if (existing.includes(POINTER_MARKER) || existing.includes(SLATE_CONFIG_REL)) continue;
-      const pointer = `\n${POINTER_MARKER} Project docs are tracked in \`${SLATE_CONFIG_REL}\`.\n`;
-      await writeAtomicText(check.abs, `${existing.replace(/\s+$/, '')}\n${pointer}`);
-      writtenFiles.push(check.rel);
+    for (const ag of preview.drafts.agentsContents || []) {
+      contentPlan.push({ relPath: ag.relPath, section: 'agents', content: ag.content, allowAgents: true });
     }
+  }
+
+  // Preflight every file (including docs/.slate.json) against expected hashes BEFORE writing anything.
+  const preSnapshots = [];
+  const cfgSnap = await readBeforeSnapshot(safeRoot, SLATE_CONFIG_REL, { allowConfig: true, allowMarkdownOnly: false });
+  if (!cfgSnap.ok) throw new Error(`Unsafe config path (${cfgSnap.reason})`);
+  if (expectedTargetHashes && SLATE_CONFIG_REL in expectedTargetHashes) {
+    const curCfgHash = cfgSnap.existed ? cfgSnap.beforeHash : null;
+    if (curCfgHash !== expectedTargetHashes[SLATE_CONFIG_REL]) {
+      return { ok: false, blocked: true, reason: 'conflict', conflictRelPaths: [SLATE_CONFIG_REL] };
+    }
+  }
+  for (const item of contentPlan) {
+    const snap = await readBeforeSnapshot(safeRoot, item.relPath, {
+      allowAgents: item.allowAgents,
+      allowMarkdownOnly: !item.allowAgents,
+    });
+    if (!snap.ok) throw new Error(`Unsafe target path (${snap.reason})`);
+    if (expectedTargetHashes && item.relPath in expectedTargetHashes) {
+      const curHash = snap.existed ? snap.beforeHash : null;
+      if (curHash !== expectedTargetHashes[item.relPath]) {
+        return { ok: false, blocked: true, reason: 'conflict', conflictRelPaths: [item.relPath] };
+      }
+    }
+    preSnapshots.push({ ...snap, ...item });
+  }
+
+  const fileHashes = {};
+  const writtenFiles = [];
+  const writtenSnapshots = [];
+  try {
+    // 1. Write content files first; rollback if any intermediate write fails.
+    for (const item of preSnapshots) {
+      await writeAtomicText(safeRoot, item.rel, item.content, { expectedBeforeHash: item.beforeHash });
+      writtenSnapshots.push(item);
+      if (item.section !== 'agents') {
+        fileHashes[item.rel] = { exists: true, hash: sha256Text(item.content), section: item.section, at: nowMs };
+      }
+      writtenFiles.push(item.rel);
+    }
+
+    // 2. Write docs/.slate.json LAST as the activation marker.
+    await writeAtomicText(safeRoot, cfgSnap.rel, preview.drafts.configText, { expectedBeforeHash: cfgSnap.beforeHash });
+    writtenSnapshots.push(cfgSnap);
+    writtenFiles.push(cfgSnap.rel);
+  } catch (err) {
+    await rollbackRepoWrites(safeRoot, writtenSnapshots);
+    throw err;
   }
 
   return {
@@ -1186,4 +1730,41 @@ export async function applyRepoDocsInit({
     fileHashes,
     writtenFiles,
   };
+}
+
+/**
+ * Unified canonical repository root resolver shared by write-tools and RPC handlers (P1 #7).
+ * Prioritizes the active session/worktree first (when valid `.slate.json` or initializing),
+ * falling back cleanly to linked main worktree or preferred stored root without disagreement.
+ */
+export function resolveWorkspaceRepoRoot({ cwd = '', roots = null, candidateRoots = [], preferredRepoRoot = '' } = {}) {
+  const rawList = [
+    roots?.worktree,
+    cwd,
+    ...candidateRoots,
+    preferredRepoRoot,
+    roots?.main,
+  ].filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim());
+
+  const uniqueReal = [];
+  const seen = new Set();
+  for (const cand of rawList) {
+    let real;
+    try {
+      real = realpathSync(cand);
+    } catch {
+      real = cand;
+    }
+    if (!seen.has(real)) {
+      seen.add(real);
+      uniqueReal.push(real);
+    }
+  }
+  if (uniqueReal.length === 0) return '';
+
+  // Prefer the first root with a valid `docs/.slate.json` (active worktree checked before main).
+  for (const r of uniqueReal) {
+    if (readSlateConfigSync(r).valid) return r;
+  }
+  return uniqueReal[0];
 }

@@ -355,6 +355,7 @@ test('Static gates X4, X5, X6, X7, X11 and M5 pass across all T-E UI files', asy
     'settings.learn.lastRun',
     'settings.learn.monthUsed',
     'settings.learn.hint',
+    'overlay.initModal.estimatedChars',
   ]);
   const X4_BANNED = [/0\s*Token/i, /零\s*Token/i, /\btight\b/i, /\bcritical\b/i, /紧/, /危/, /自动状态机/, /本日省/, /已省/, /倒计时/];
   for (const [lang, dict] of [['zh', zh], ['en', en]]) {

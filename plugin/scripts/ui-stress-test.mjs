@@ -746,8 +746,9 @@ async function main() {
           } else if (endpoint === 'reinjectReminder') {
             value = { ok: true };
           } else if (endpoint === 'acknowledgeExternalEdits') {
+            assert.ok(Array.isArray(payload?.items) && payload.items.length === 1 && payload.items[0].expectedHash === 'sha256:ext_ui_1');
             st.externalEdits = [];
-            value = { ok: true, externalEdits: [] };
+            value = { ok: true, externalEdits: [], ackedRelPaths: ['docs/SPEC.md'], mismatchedRelPaths: [] };
           } else if (endpoint === 'previewRepoDocsInit') {
             const progStrat = payload?.progressStrategy === 'migrate-to-docs' ? 'migrate-to-docs' : 'keep-root';
             const agentsPol = payload?.agentsPolicy === 'append-pointer' ? 'append-pointer' : 'untouched';
@@ -755,9 +756,10 @@ async function main() {
               ok: true,
               projectId: st.projectId,
               initToken: 'slinit_ui_stress_token_1',
+              draftDigest: 'sha256:ui_digest_1',
               scan: { detectedVerifyCmd: 'npm test', detectedFiles: ['package.json', 'PROGRESS.md', 'AGENTS.md'] },
-              conflicts: { agentsPolicy: agentsPol, agentsFiles: ['AGENTS.md'], progressStrategy: progStrat, hasRootProgressMd: true },
-              estimate: { estimatedChars: 420, fileCount: 5, migratedItems: 4, openQuestions: [locale === 'zh' ? '补齐项目目标说明' : 'Confirm project goal'] },
+              conflicts: { agentsPolicy: agentsPol, agentsFiles: ['AGENTS.md'], progressStrategy: progStrat, hasRootProgressMd: true, existingNonEmptyFiles: [] },
+              estimate: { estimatedChars: 420, estimatedTokens: 105, fileCount: 5, migratedItems: 4, openQuestions: [locale === 'zh' ? '补齐项目目标说明' : 'Confirm project goal'] },
               paths: { spec: 'docs/SPEC.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/RULES.md' },
               sections: [
                 { key: 'spec', relPath: 'docs/SPEC.md', count: 1, preview: '# Project Specification\n- Goal: cursor paging' },
@@ -767,7 +769,7 @@ async function main() {
           } else if (endpoint === 'commitRepoDocsInit') {
             st.docsDetected = true;
             st.docsPaths = { spec: 'docs/SPEC.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/RULES.md' };
-            st.externalEdits = [{ relPath: 'docs/SPEC.md', section: 'spec', kind: 'modified' }];
+            st.externalEdits = [{ relPath: 'docs/SPEC.md', section: 'spec', kind: 'modified', currentHash: 'sha256:ext_ui_1' }];
             value = {
               ok: true,
               projectId: st.projectId,

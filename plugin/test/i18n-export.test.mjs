@@ -29,6 +29,7 @@ const X4_TOKEN_ALLOWED_KEYS = new Set([
   'settings.learn.lastRun',
   'settings.learn.monthUsed',
   'settings.learn.hint',
+  'overlay.initModal.estimatedChars',
 ]);
 const TOOL_NAMES = /project_progress_(?:report|get)/;
 

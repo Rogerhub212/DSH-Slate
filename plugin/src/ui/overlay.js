@@ -174,6 +174,8 @@ function SlateInitWizardModal({
   agentsPolicy,
   onChangeProgressStrategy,
   onChangeAgentsPolicy,
+  existingDocsPolicy,
+  onChangeExistingDocsPolicy,
   onRefresh,
   onConfirm,
   onClose,
@@ -336,13 +338,54 @@ function SlateInitWizardModal({
                         h('span', null, t('overlay.initModal.progressMigrate'))
                       )
                     )
+                  : null,
+                Array.isArray(conflicts.existingNonEmptyFiles) && conflicts.existingNonEmptyFiles.length > 0
+                  ? h(
+                      React.Fragment,
+                      null,
+                      h(
+                        'div',
+                        { className: 'sl-ov-row-sub', style: { marginTop: '4px' } },
+                        t('overlay.initModal.existingFound'),
+                        ' ',
+                        conflicts.existingNonEmptyFiles.join(', ')
+                      ),
+                      h(
+                        'label',
+                        { className: 'sl-ov-init-opt' },
+                        h('input', {
+                          type: 'radio',
+                          name: 'slate-init-existing',
+                          checked: existingDocsPolicy !== 'overwrite',
+                          disabled: writing || loading,
+                          onChange: () => onChangeExistingDocsPolicy('merge'),
+                        }),
+                        h('span', null, t('overlay.initModal.existingMerge'))
+                      ),
+                      h(
+                        'label',
+                        { className: 'sl-ov-init-opt' },
+                        h('input', {
+                          type: 'radio',
+                          name: 'slate-init-existing',
+                          checked: existingDocsPolicy === 'overwrite',
+                          disabled: writing || loading,
+                          onChange: () => onChangeExistingDocsPolicy('overwrite'),
+                        }),
+                        h('span', null, t('overlay.initModal.existingOverwrite'))
+                      )
+                    )
                   : null
               ),
               h(
                 'div',
                 { className: 'sl-ov-meta-box' },
                 h('strong', null, t('overlay.initModal.stepEstimate')),
-                h('div', null, t('overlay.initModal.estimatedChars', { files: estimate.fileCount ?? 5, chars: estimate.estimatedChars ?? 0 })),
+                h('div', null, t('overlay.initModal.estimatedChars', {
+                  files: estimate.fileCount ?? 5,
+                  chars: estimate.estimatedChars ?? 0,
+                  tokens: estimate.estimatedTokens ?? Math.max(1, Math.ceil((estimate.estimatedChars ?? 0) / 4)),
+                })),
                 h('div', { className: 'sl-ov-row-sub' }, t('overlay.initModal.migratedItems', { n: estimate.migratedItems ?? 0 })),
                 openQuestions.length > 0
                   ? h(
@@ -449,6 +492,7 @@ function SlateStatusOverlay({
   const [initError, setInitError] = React.useState('');
   const [initProgressStrategy, setInitProgressStrategy] = React.useState('keep-root');
   const [initAgentsPolicy, setInitAgentsPolicy] = React.useState('untouched');
+  const [initExistingDocsPolicy, setInitExistingDocsPolicy] = React.useState('merge');
   const [boxStyle, setBoxStyle] = React.useState(null);
 
   const cardRef = React.useRef(null);
@@ -477,6 +521,9 @@ function SlateStatusOverlay({
     setInitError('');
     setInitLoading(false);
     setInitWriting(false);
+    setInitProgressStrategy('keep-root');
+    setInitAgentsPolicy('untouched');
+    setInitExistingDocsPolicy('merge');
     setLoadError('');
     setBusyKey('');
     setSelectedProjectId(nextPid || null);
@@ -733,21 +780,37 @@ function SlateStatusOverlay({
   };
 
   const handleAckExternalEdits = async () => {
-    await runAction(
+    const items = externalEdits.map((ext) => ({
+      relPath: ext.relPath,
+      expectedHash: ext.currentHash ?? null,
+    }));
+    const actionEpoch = projectEpochRef.current;
+    const res = await runAction(
       'ack-external-edits',
-      (pid) => api.acknowledgeExternalEdits({ projectId: pid }),
-      t('overlay.notice.externalEditsAcked')
+      (pid) => api.acknowledgeExternalEdits({ projectId: pid, items }),
+      t('overlay.notice.externalEditsAcked'),
+      { customFailureNotice: true }
     );
+    if (projectEpochRef.current !== actionEpoch || !res) return;
+    if (res.ok === false) {
+      const failSpec = ovActionFailureSpec(res);
+      notify('warn', t(failSpec.key, failSpec.params));
+    } else if (Array.isArray(res.mismatchedRelPaths) && res.mismatchedRelPaths.length > 0) {
+      notify('warn', t('overlay.notice.extPartialMismatch'));
+    }
   };
 
   const loadInitPreview = async ({
     progressStrategy = initProgressStrategy,
     agentsPolicy = initAgentsPolicy,
+    existingDocsPolicy = initExistingDocsPolicy,
   } = {}) => {
     if (!activePid || !projectReady || !api?.previewRepoDocsInit) return;
     const targetPid = activePid;
     const seq = ++initReqSeqRef.current;
     const epoch = projectEpochRef.current;
+    // Invalidate any stale confirmation token immediately on option change or refresh.
+    setInitPreview(null);
     setInitLoading(true);
     setInitError('');
     try {
@@ -755,6 +818,7 @@ function SlateStatusOverlay({
         projectId: targetPid,
         progressStrategy,
         agentsPolicy,
+        existingDocsPolicy,
         locale,
       });
       if (seq !== initReqSeqRef.current || epoch !== projectEpochRef.current) return;
@@ -767,6 +831,7 @@ function SlateStatusOverlay({
       setInitPreview(res || null);
     } catch (err) {
       if (seq !== initReqSeqRef.current || epoch !== projectEpochRef.current) return;
+      setInitPreview(null);
       setInitError(t(ovSafeErrorKey(err, 'overlay.actionFailed')));
     } finally {
       if (seq === initReqSeqRef.current && epoch === projectEpochRef.current) {
@@ -777,18 +842,28 @@ function SlateStatusOverlay({
 
   const openInitWizard = () => {
     if (!activePid || !projectReady) return;
+    setInitProgressStrategy('keep-root');
+    setInitAgentsPolicy('untouched');
+    setInitExistingDocsPolicy('merge');
+    setInitPreview(null);
+    setInitError('');
     setInitModalOpen(true);
-    void loadInitPreview({ progressStrategy: initProgressStrategy, agentsPolicy: initAgentsPolicy });
+    void loadInitPreview({ progressStrategy: 'keep-root', agentsPolicy: 'untouched', existingDocsPolicy: 'merge' });
   };
 
   const handleChangeProgressStrategy = (nextStrategy) => {
     setInitProgressStrategy(nextStrategy);
-    void loadInitPreview({ progressStrategy: nextStrategy, agentsPolicy: initAgentsPolicy });
+    void loadInitPreview({ progressStrategy: nextStrategy, agentsPolicy: initAgentsPolicy, existingDocsPolicy: initExistingDocsPolicy });
   };
 
   const handleChangeAgentsPolicy = (nextPolicy) => {
     setInitAgentsPolicy(nextPolicy);
-    void loadInitPreview({ progressStrategy: initProgressStrategy, agentsPolicy: nextPolicy });
+    void loadInitPreview({ progressStrategy: initProgressStrategy, agentsPolicy: nextPolicy, existingDocsPolicy: initExistingDocsPolicy });
+  };
+
+  const handleChangeExistingDocsPolicy = (nextExistingPolicy) => {
+    setInitExistingDocsPolicy(nextExistingPolicy);
+    void loadInitPreview({ progressStrategy: initProgressStrategy, agentsPolicy: initAgentsPolicy, existingDocsPolicy: nextExistingPolicy });
   };
 
   const handleConfirmInitWrite = async () => {
@@ -801,8 +876,10 @@ function SlateStatusOverlay({
       const res = await api.commitRepoDocsInit({
         projectId: targetPid,
         initToken: initPreview.initToken,
+        draftDigest: initPreview.draftDigest,
         progressStrategy: initProgressStrategy,
         agentsPolicy: initAgentsPolicy,
+        existingDocsPolicy: initExistingDocsPolicy,
         locale,
       });
       if (projectEpochRef.current !== epoch) return;
@@ -1123,18 +1200,20 @@ function SlateStatusOverlay({
             h('span', { className: 'sl-ov-badge is-warn' }, t('overlay.docs.unverifiedBadge'))
           ),
           h('div', { className: 'sl-ov-row-sub' }, t('overlay.docs.unverifiedDesc')),
-          externalEdits.map((ext) =>
-            h(
+          externalEdits.map((ext) => {
+            const secKey = ['spec', 'context', 'decision', 'progress', 'rules', 'doc'].includes(ext.section) ? ext.section : 'doc';
+            const kindKey = ['modified', 'added', 'deleted'].includes(ext.kind) ? ext.kind : 'modified';
+            return h(
               'div',
               { key: ext.relPath, className: 'sl-ov-row', 'data-slate-external-edit-row': ext.relPath },
               h(
                 'div',
                 { className: 'sl-ov-row-top' },
                 h('code', { className: 'sl-ov-code' }, ext.relPath),
-                h('span', { className: 'sl-ov-badge is-warn' }, `${ext.section || 'doc'} · ${ext.kind || 'modified'}`)
+                h('span', { className: 'sl-ov-badge is-warn' }, `${t(`overlay.extSection.${secKey}`)} · ${t(`overlay.extKind.${kindKey}`)}`)
               )
-            )
-          ),
+            );
+          }),
           h(
             'div',
             { className: 'sl-ov-acts' },
@@ -1620,9 +1699,11 @@ function SlateStatusOverlay({
       preview: initPreview,
       progressStrategy: initProgressStrategy,
       agentsPolicy: initAgentsPolicy,
+      existingDocsPolicy: initExistingDocsPolicy,
       onChangeProgressStrategy: handleChangeProgressStrategy,
       onChangeAgentsPolicy: handleChangeAgentsPolicy,
-      onRefresh: () => loadInitPreview({ progressStrategy: initProgressStrategy, agentsPolicy: initAgentsPolicy }),
+      onChangeExistingDocsPolicy: handleChangeExistingDocsPolicy,
+      onRefresh: () => loadInitPreview({ progressStrategy: initProgressStrategy, agentsPolicy: initAgentsPolicy, existingDocsPolicy: initExistingDocsPolicy }),
       onConfirm: handleConfirmInitWrite,
       onClose: () => setInitModalOpen(false),
       t,

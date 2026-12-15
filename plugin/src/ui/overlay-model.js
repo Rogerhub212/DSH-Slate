@@ -135,10 +135,16 @@ export function ovActionFailureSpec(res) {
   if (reason === 'deliverer-unavailable' || reason === 'empty-notice' || reason === 'delivery-failed' || reason === 'duplicate-notice' || reason === 'budget-exhausted') {
     return { key: 'overlay.notice.reinjectBlocked', params: undefined, refresh: false };
   }
-  if (reason === 'missing-repo-root') {
+  if (reason === 'missing-repo-root' || reason === 'invalid-repo-root') {
     return { key: 'overlay.notice.missingRepoRoot', params: undefined, refresh: false };
   }
-  if (reason === 'init-token-required' || reason === 'invalid-or-used-init-token' || reason === 'init-token-root-mismatch' || reason === 'init-token-project-mismatch') {
+  if (reason === 'repo-root-mismatch' || reason === 'init-token-root-mismatch') {
+    return { key: 'overlay.notice.repoRootMismatch', params: undefined, refresh: true };
+  }
+  if (reason === 'init-token-params-mismatch') {
+    return { key: 'overlay.notice.initParamsMismatch', params: undefined, refresh: false };
+  }
+  if (reason === 'init-token-required' || reason === 'invalid-or-used-init-token' || reason === 'init-token-project-mismatch') {
     return { key: 'overlay.notice.initTokenInvalid', params: undefined, refresh: false };
   }
   return { key: 'overlay.actionFailed', params: undefined, refresh: false };

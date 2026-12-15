@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto';
 import { emitDecisionSuperseded, sanitizeExportText } from '../slate-context.js';
 import { UNASSIGNED_ID } from '../identity.js';
 import { classifyCheckKind } from '../observer.js';
+import { resolveWorkspaceRepoRoot } from './repo-docs.js';
 import { readDocSegment } from './undo.js';
 
 export const SLATE_TOOL_NAMES = Object.freeze(['slate_propose', 'slate_record', 'slate_init']);
@@ -145,7 +146,7 @@ async function resolveProjectForExec(exec, { identity, index }) {
   if (!projectId || projectId === UNASSIGNED_ID) {
     return { ok: false, sessionId, rec, error: 'Unable to determine a project workspace for this session.' };
   }
-  const repoRoot = roots?.worktree || roots?.main || cwd || '';
+  const repoRoot = resolveWorkspaceRepoRoot({ cwd, roots });
   return { ok: true, projectId, aliases, name, sessionId, rec, repoRoot };
 }
 
@@ -612,17 +613,19 @@ export function createWriteTools(deps) {
     const step = args?.step === 'scan' ? 'scan' : 'apply';
     const progressStrategy = args?.progressStrategy === 'migrate-to-docs' ? 'migrate-to-docs' : 'keep-root';
     const agentsPolicy = args?.agentsPolicy === 'append-pointer' ? 'append-pointer' : 'untouched';
+    const existingDocsPolicy = args?.existingDocsPolicy === 'overwrite' ? 'overwrite' : 'merge';
     const target = await resolveProjectForExec(exec, { identity, index });
-    if (!target.ok) return `slate_init failed: ${target.error}`;
+    if (!target.ok) return JSON.stringify({ ok: false, reason: 'missing-workspace', message: target.error });
     const { projectId, aliases, name, repoRoot } = target;
     if (!repoRoot) {
-      return 'slate_init failed: unable to resolve repository root for this workspace.';
+      return JSON.stringify({ ok: false, reason: 'missing-repo-root', message: 'Unable to resolve repository root for this workspace.' });
     }
 
     if (step === 'scan') {
       const inspected = await managedStore.inspectRepoInit(projectId, repoRoot, {
         progressStrategy,
         agentsPolicy,
+        existingDocsPolicy,
         issueToken: false,
       });
       if (!inspected.ok) {
@@ -632,6 +635,7 @@ export function createWriteTools(deps) {
         ok: true,
         step: 'scan',
         projectId: inspected.projectId,
+        draftDigest: inspected.draftDigest,
         scan: inspected.scan,
         conflicts: inspected.conflicts,
         estimate: inspected.estimate,
@@ -655,8 +659,10 @@ export function createWriteTools(deps) {
     const committed = await managedStore.commitRepoInit(projectId, {
       initToken,
       repoRoot,
-      progressStrategy,
-      agentsPolicy,
+      ...(args?.progressStrategy !== undefined ? { progressStrategy } : {}),
+      ...(args?.agentsPolicy !== undefined ? { agentsPolicy } : {}),
+      ...(args?.existingDocsPolicy !== undefined ? { existingDocsPolicy } : {}),
+      ...(typeof args?.draftDigest === 'string' && args.draftDigest.trim() ? { draftDigest: args.draftDigest.trim() } : {}),
       aliases,
       name,
     });
@@ -665,7 +671,7 @@ export function createWriteTools(deps) {
         ok: false,
         blocked: Boolean(committed.blocked),
         reason: committed.reason || 'init-failed',
-        message: 'slate_init apply was blocked because the confirmation token is invalid, expired, or already used.',
+        message: 'slate_init apply was blocked.',
       });
     }
     onMutation(projectId);
@@ -702,7 +708,7 @@ export function createWriteTools(deps) {
       },
       output: textOutput,
       isConcurrencySafe: () => false,
-      execute: (args, exec) => runPropose(args, exec).catch((err) => `slate_propose failed: ${err?.message || err}`),
+      execute: (args, exec) => runPropose(args, exec).catch((err) => `slate_propose failed: ${sanitizeExportText(err?.code || err?.message || 'error', 120)}`),
     },
     {
       name: 'slate_record',
@@ -719,7 +725,7 @@ export function createWriteTools(deps) {
       },
       output: textOutput,
       isConcurrencySafe: () => false,
-      execute: (args, exec) => runRecord(args, exec).catch((err) => `slate_record failed: ${err?.message || err}`),
+      execute: (args, exec) => runRecord(args, exec).catch((err) => `slate_record failed: ${sanitizeExportText(err?.code || err?.message || 'error', 120)}`),
     },
     {
       name: 'slate_init',
@@ -732,11 +738,17 @@ export function createWriteTools(deps) {
           initToken: { type: 'string', description: 'One-time confirmation token issued after user preview confirmation.' },
           progressStrategy: { type: 'string', enum: ['keep-root', 'migrate-to-docs'], description: 'How to handle existing root PROGRESS.md.' },
           agentsPolicy: { type: 'string', enum: ['untouched', 'append-pointer'], description: 'Keep AGENTS.md/CLAUDE.md untouched by default or append a one-line pointer.' },
+          existingDocsPolicy: { type: 'string', enum: ['merge', 'overwrite'], description: 'Merge existing repository Markdown content by default or explicitly overwrite.' },
+          draftDigest: { type: 'string', description: 'Optional digest matching the inspected preview.' },
         },
       },
       output: textOutput,
       isConcurrencySafe: () => false,
-      execute: (args, exec) => runInit(args, exec).catch((err) => `slate_init failed: ${err?.message || err}`),
+      execute: (args, exec) => runInit(args, exec).catch((err) => JSON.stringify({
+        ok: false,
+        reason: typeof err?.code === 'string' && /^[A-Za-z0-9/_-]{1,64}$/.test(err.code) ? err.code : 'slate-init-error',
+        message: 'slate_init failed due to a workspace error.',
+      })),
     },
   ];
 }

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, chmod, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import DshSlate from '../index.js';
@@ -12,6 +12,7 @@ import {
   readRepoDocsSync,
   readSlateConfig,
   resolveSafeRepoPath,
+  syncRepoMarkdownFiles,
 } from '../src/docs/repo-docs.js';
 import { createUserMessageCache } from '../src/docs/user-messages.js';
 import { createWriteTools } from '../src/docs/write-tools.js';
@@ -349,5 +350,270 @@ test('M2 docs mode: single write path syncs Markdown, undo reverts disk & blocks
     } finally {
       eng?.dispose?.();
     }
+  });
+});
+
+test('M2 Round-1 P1: blocks package.json/duplicate/inside-symlink mapping, token param tampering, unacked write overwrite, and mid-write failure leaves clean disk', async () => {
+  await withTempDirs(async ({ dshHome, repo }) => {
+    await mkdir(join(repo, 'docs', 'realdir'), { recursive: true });
+    await writeFile(join(repo, 'package.json'), JSON.stringify({ name: 'safe', scripts: { test: 'node --test' } }), 'utf8');
+    await writeFile(join(repo, 'docs', 'real.md'), '# real\n', 'utf8');
+    await symlink(join(repo, 'docs', 'real.md'), join(repo, 'docs', 'inside-sym.md'));
+    await symlink(join(repo, 'docs', 'realdir'), join(repo, 'docs', 'sym-dir'));
+
+    // P1 #1 & P1 #6: package.json, docs/.slate.json, duplicate target, ADR collision, and inside-repo symlinks all rejected
+    const badConfigs = [
+      { version: 1, paths: { context: 'package.json' } },
+      { version: 1, paths: { spec: 'docs/.slate.json' } },
+      { version: 1, paths: { spec: 'docs/SAME.md', rules: 'docs/SAME.md' } },
+      { version: 1, paths: { spec: 'docs/adr/overlap.md', decision: 'docs/adr' } },
+      { version: 1, paths: { spec: 'docs/inside-sym.md' } },
+      { version: 1, paths: { spec: 'docs/sym-dir/spec.md' } },
+    ];
+    for (const bad of badConfigs) {
+      await writeFile(join(repo, 'docs', '.slate.json'), JSON.stringify(bad), 'utf8');
+      const cfg = await readSlateConfig(repo);
+      assert.equal(cfg.valid, false, `expected config rejection for ${JSON.stringify(bad)}`);
+    }
+    await rm(join(repo, 'docs', '.slate.json'), { force: true });
+
+    // P1 #2 & P1 #3: token binding rejects agentsPolicy tampering & preserves existing custom paths + non-empty docs
+    const managedStore = createManagedDocStore({ dshHome });
+    await managedStore.preloadAll();
+    const pid = 'p3333444455556666';
+    await writeFile(join(repo, 'AGENTS.md'), '# Agents\nStay untouched.\n', 'utf8');
+    await writeFile(join(repo, 'docs', 'custom-spec.md'), '# Custom\n- Confirmed custom requirement\n', 'utf8');
+    await writeFile(
+      join(repo, 'docs', '.slate.json'),
+      JSON.stringify({
+        version: 1,
+        paths: {
+          spec: 'docs/custom-spec.md',
+          context: 'docs/CONTEXT.md',
+          decision: 'docs/adr',
+          progress: 'docs/PROGRESS.md',
+          rules: 'docs/RULES.md',
+        },
+      }),
+      'utf8',
+    );
+
+    const preview = await managedStore.inspectRepoInit(pid, repo, {
+      progressStrategy: 'keep-root',
+      agentsPolicy: 'untouched',
+      issueToken: true,
+    });
+    assert.equal(preview.ok, true);
+    assert.ok(preview.estimate.estimatedTokens > 0);
+    assert.equal(preview.paths.spec, 'docs/custom-spec.md', 'existing custom mapping preserved');
+    assert.ok(preview.conflicts.existingNonEmptyFiles.includes('docs/custom-spec.md'));
+
+    // Tamper agentsPolicy on apply -> must reject
+    const tampered = await managedStore.commitRepoInit(pid, {
+      initToken: preview.initToken,
+      repoRoot: repo,
+      agentsPolicy: 'append-pointer',
+    });
+    assert.equal(tampered.ok, false);
+    assert.equal(tampered.reason, 'init-token-params-mismatch');
+    assert.equal(await readFile(join(repo, 'AGENTS.md'), 'utf8'), '# Agents\nStay untouched.\n');
+
+    // Re-preview & modify target file right before commit -> conflict blocks write without overwriting disk
+    const preview2 = await managedStore.inspectRepoInit(pid, repo, { agentsPolicy: 'untouched', issueToken: true });
+    await writeFile(join(repo, 'docs', 'custom-spec.md'), '# Custom\n- Race edit before commit\n', 'utf8');
+    const raceBlocked = await managedStore.commitRepoInit(pid, {
+      initToken: preview2.initToken,
+      repoRoot: repo,
+      agentsPolicy: 'untouched',
+    });
+    assert.equal(raceBlocked.ok, false);
+    assert.equal(raceBlocked.reason, 'conflict');
+    assert.match(await readFile(join(repo, 'docs', 'custom-spec.md'), 'utf8'), /Race edit before commit/);
+
+    // Clean init with merge preserves custom-spec content
+    const preview3 = await managedStore.inspectRepoInit(pid, repo, { agentsPolicy: 'untouched', issueToken: true });
+    const committed = await managedStore.commitRepoInit(pid, {
+      initToken: preview3.initToken,
+      repoRoot: repo,
+      agentsPolicy: 'untouched',
+    });
+    assert.equal(committed.ok, true);
+    assert.match(await readFile(join(repo, 'docs', 'custom-spec.md'), 'utf8'), /Race edit before commit/);
+
+    // P1 #4: external edit blocks unacked Slate write cleanly without clobbering manual content
+    await writeFile(join(repo, 'docs', 'custom-spec.md'), '# Custom\n- Hand edited spec\n', 'utf8');
+    const writeBlocked = await managedStore.mutateDoc(pid, (doc) => {
+      doc.spec.push({ id: 'sp_new', text: 'Should be blocked', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 });
+    }, { targetPath: 'spec', op: 'add:spec' });
+    assert.equal(writeBlocked.ok, false);
+    assert.equal(writeBlocked.reason, 'conflict');
+    assert.match(await readFile(join(repo, 'docs', 'custom-spec.md'), 'utf8'), /Hand edited spec/);
+
+    // P1 #5: preflight symlink block AND true mid-write failure rollback leaving disk clean
+    await managedStore.acknowledgeExternalEdits(pid);
+    await rm(join(repo, 'docs', 'RULES.md'), { force: true });
+    await symlink(join(repo, 'docs', 'real.md'), join(repo, 'docs', 'RULES.md'));
+    const origSpec = await readFile(join(repo, 'docs', 'custom-spec.md'), 'utf8');
+    const symBlocked = await managedStore.mutateDoc(pid, (doc) => {
+      doc.spec.push({ id: 'sp_rb', text: 'Preflight block', source: 'user', status: 'active', createdAt: 2, updatedAt: 2 });
+    }, { targetPath: 'doc', op: 'update' });
+    assert.equal(symBlocked.ok, false);
+    assert.equal(symBlocked.reason, 'symlink-forbidden');
+    assert.equal(await readFile(join(repo, 'docs', 'custom-spec.md'), 'utf8'), origSpec);
+    await rm(join(repo, 'docs', 'RULES.md'), { force: true });
+    await mkdir(join(repo, 'docs', 'locked'), { recursive: true });
+    await chmod(join(repo, 'docs', 'locked'), 0o555);
+    try {
+      await assert.rejects(() => syncRepoMarkdownFiles({
+        repoRoot: repo,
+        paths: { spec: 'docs/custom-spec.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/locked/RULES.md' },
+        doc: { spec: [{ id: 'sp_rb2', text: 'Should rollback', source: 'user', status: 'active', createdAt: 3, updatedAt: 3 }] },
+        rules: [{ id: 'r_rb', text: 'Fail write', active: true }],
+        sections: ['spec', 'rules'],
+      }));
+      assert.equal(await readFile(join(repo, 'docs', 'custom-spec.md'), 'utf8'), origSpec, 'spec rolled back cleanly on mid-sync write error');
+    } finally {
+      await chmod(join(repo, 'docs', 'locked'), 0o755).catch(() => {});
+    }
+  });
+});
+
+test('M2 Round-1 P1+P2: worktree parity, expectedPassCount dual-sync/protection, hash-matched ack, deletion cleanup, and ZH markdown parsing', async () => {
+  await withTempDirs(async ({ base, dshHome, repo }) => {
+    execFileSync('git', ['init'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['config', 'user.name', 'Tester'], { cwd: repo, stdio: 'ignore' });
+    await writeFile(join(repo, 'PROGRESS.md'), '# Progress\n- [ ] User personal todo item\n', 'utf8');
+    execFileSync('git', ['add', '.'], { cwd: repo, stdio: 'ignore' });
+    execFileSync('git', ['commit', '-m', 'init'], { cwd: repo, stdio: 'ignore' });
+    const wtDir = join(base, 'repo-wt');
+    execFileSync('git', ['worktree', 'add', '-b', 'feat-wt', wtDir], { cwd: repo, stdio: 'ignore' });
+    await writeFile(join(wtDir, 'PROGRESS.md'), '# Progress\n- [ ] User personal todo item\n', 'utf8');
+
+    const ctx = {
+      on: () => () => {},
+      effect: () => () => {},
+      provide: () => {},
+      inject: (_deps, fn) => fn?.(ctx),
+      tools: { register: () => () => {} },
+      get: (name) => (name === 'connection' ? { fetch: { register: () => {} } } : null),
+    };
+    const plugin = new DshSlate(ctx, { dshHome, refreshSeconds: 30 });
+    const eng = plugin.engine;
+    try {
+      await eng.managedStore.preloadAll();
+      const idWt = await eng.identity.resolveCwd(wtDir);
+      const pid = idWt.projectId;
+      const rec = eng.index.ensure('ses_wt_1');
+      rec.cwd = wtDir;
+      rec.projectId = pid;
+
+      const prev = await eng.endpoints.previewRepoDocsInit({ projectId: pid });
+      assert.equal(prev.ok, true);
+      const comm = await eng.endpoints.commitRepoDocsInit({
+        projectId: pid,
+        initToken: prev.initToken,
+        progressStrategy: prev.conflicts.progressStrategy,
+        agentsPolicy: prev.conflicts.agentsPolicy,
+        existingDocsPolicy: prev.conflicts.existingDocsPolicy,
+        draftDigest: prev.draftDigest,
+      });
+      assert.equal(comm.ok, true);
+      assert.ok((await readSlateConfig(wtDir)).valid, 'RPC initialized active worktree cleanly');
+      assert.equal((await readSlateConfig(repo)).valid, false, 'main checkout untouched when worktree active');
+
+      // Mismatch root rejected on write & undo
+      const wrongRootRes = await eng.managedStore.mutateDoc(pid, () => {}, { repoRoot: repo });
+      assert.equal(wrongRootRes.ok, false);
+      assert.equal(wrongRootRes.reason, 'repo-root-mismatch');
+
+      // P1 #9: slate_record sets expectedPassCount -> updates both PROGRESS.md and CONTEXT.md atomically
+      const tools = createWriteTools({
+        ctx: { emit: () => {} },
+        managedStore: eng.managedStore,
+        userMessageCache: eng.userMessageCache,
+        identity: eng.identity,
+        index: eng.index,
+        getSettings: () => ({ autonomyLevel: 'default' }),
+      });
+      const recTool = tools.find((t) => t.name === 'slate_record');
+      const recSession = eng.index.get('ses_wt_1');
+      recSession.evidence.push({ id: 'ev_1', status: 'passed', exitCode: 0, counts: { passed: 12, total: 12 }, command: 'npm test' });
+      const recOut = JSON.parse(await recTool.execute({ text: 'Phase 1 verified', completed: true }, { agent: { id: 'ses_wt_1', session: { id: 'ses_wt_1', cwd: wtDir } } }));
+      assert.equal(recOut.ok, true);
+      assert.equal(recOut.expectedPassCount, 12);
+      assert.match(await readFile(join(wtDir, 'docs', 'CONTEXT.md'), 'utf8'), /Expected pass count: 12/);
+
+      // Acknowledging unrelated RULES.md external edit must preserve expectedPassCount=12
+      await writeFile(join(wtDir, 'docs', 'RULES.md'), `${await readFile(join(wtDir, 'docs', 'RULES.md'), 'utf8')}\n- [x] New rule from file\n`, 'utf8');
+      await eng.managedStore.acknowledgeExternalEdits(pid);
+      assert.equal(eng.managedStore.getExpectedPassCount(pid), 12);
+
+      // P2 #10 & #11 & #12: Chinese 待定问题 ignored as active spec, empty verify template not leaked, root PROGRESS manual items stay out of doc.progress, local path scrubbed
+      await writeFile(
+        join(wtDir, 'docs', 'SPEC.md'),
+        '# SPEC\n\n- Keep `/Users/alice/secret/file.ts` path clean <!-- slate:item id=bad$id source=weird$src status=active created=1 updated=1 -->\n\n## 待定问题\n\n- Open question in Chinese must stay ignored\n',
+        'utf8',
+      );
+      await eng.managedStore.acknowledgeExternalEdits(pid);
+      const factsAfterSpec = eng.slateContext.projectFacts({ projectId: pid, cwd: wtDir });
+      assert.equal(factsAfterSpec.facts.some((f) => f.text.includes('Open question in Chinese')), false);
+      const specFact = factsAfterSpec.facts.find((f) => f.kind === 'spec');
+      assert.ok(specFact);
+      assert.equal(specFact.text.includes('/Users/alice'), false, 'local path scrubbed from markdown facts');
+      assert.equal(factsAfterSpec.facts.some((f) => f.text.includes('User personal todo item')), false, 'manual root PROGRESS todo not copied into doc.progress');
+
+      // P1 #8: Hash-bound acknowledge only acknowledges matching hash items
+      await writeFile(join(wtDir, 'docs', 'RULES.md'), `${await readFile(join(wtDir, 'docs', 'RULES.md'), 'utf8')}\n- [x] Rule A\n`, 'utf8');
+      await writeFile(join(wtDir, 'docs', 'SPEC.md'), '# SPEC\n- Modified A\n', 'utf8');
+      const listed = await eng.managedStore.getExternalEdits(pid);
+      const specExt = listed.find((e) => e.relPath === 'docs/SPEC.md');
+      const rulesExt = listed.find((e) => e.relPath === 'docs/RULES.md');
+      assert.ok(specExt && rulesExt);
+      // Race: SPEC changes again AFTER user viewed it
+      await writeFile(join(wtDir, 'docs', 'SPEC.md'), '# SPEC\n- Modified B after UI fetch\n', 'utf8');
+      const ackRes = await eng.endpoints.acknowledgeExternalEdits({
+        projectId: pid,
+        items: [
+          { relPath: specExt.relPath, expectedHash: specExt.currentHash },
+          { relPath: rulesExt.relPath, expectedHash: rulesExt.currentHash },
+        ],
+      });
+      assert.equal(ackRes.ok, true);
+      assert.ok(ackRes.ackedRelPaths.includes('docs/RULES.md'));
+      assert.ok(ackRes.mismatchedRelPaths.includes('docs/SPEC.md'));
+      assert.ok(ackRes.externalEdits.some((e) => e.relPath === 'docs/SPEC.md'));
+
+      // P2 #13: Deleting CONTEXT.md and acknowledging removes stale context facts
+      await rm(join(wtDir, 'docs', 'CONTEXT.md'), { force: true });
+      await eng.endpoints.acknowledgeExternalEdits({ projectId: pid });
+      const postDelSnap = eng.managedStore.getSnapshot({ projectId: pid, cwd: wtDir });
+      assert.deepEqual(postDelSnap.doc.context, []);
+      assert.equal(postDelSnap.doc.contextMeta, undefined);
+    } finally {
+      eng?.dispose?.();
+    }
+  });
+});
+
+test('M2 Round-1 P2 #14: pre-existing docs/.slate.json checkout gets full initial baseline and detects later modifications and additions', async () => {
+  await withTempDirs(async ({ dshHome, repo }) => {
+    await mkdir(join(repo, 'docs', 'adr'), { recursive: true });
+    await writeFile(join(repo, 'docs', '.slate.json'), JSON.stringify({ version: 1 }), 'utf8');
+    await writeFile(join(repo, 'docs', 'SPEC.md'), '# SPEC\n- Existing baseline spec\n', 'utf8');
+
+    const store = createManagedDocStore({ dshHome });
+    await store.preloadAll();
+    const pid = 'p4444555566667777';
+    await store.ensureProject(pid, { mode: 'docs', docsPath: join(repo, 'docs') });
+    await store.refreshDocsPresence(pid, [repo], { force: true });
+    assert.deepEqual(await store.getExternalEdits(pid, repo), []);
+
+    // Hand-modify SPEC and add a missing mapped file CONTEXT.md -> both detected
+    await writeFile(join(repo, 'docs', 'SPEC.md'), '# SPEC\n- Existing baseline spec modified\n', 'utf8');
+    await writeFile(join(repo, 'docs', 'CONTEXT.md'), '# CONTEXT\n- Newly added file\n', 'utf8');
+    const exts = await store.getExternalEdits(pid, repo);
+    assert.ok(exts.some((e) => e.relPath === 'docs/SPEC.md' && e.kind === 'modified'));
+    assert.ok(exts.some((e) => e.relPath === 'docs/CONTEXT.md' && e.kind === 'added'));
   });
 });

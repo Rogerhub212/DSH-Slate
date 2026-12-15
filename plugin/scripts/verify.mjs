@@ -139,6 +139,7 @@ const X4_TOKEN_ALLOWED_KEYS = new Set([
   'settings.learn.lastRun',
   'settings.learn.monthUsed',
   'settings.learn.hint',
+  'overlay.initModal.estimatedChars',
 ]);
 const X4_BANNED = [/0\s*Token/i, /零\s*Token/i, /\btight\b/i, /\bcritical\b/i, /紧/, /危/, /自动状态机/, /本日省/, /已省/, /倒计时/];
 const x4Entries = [
