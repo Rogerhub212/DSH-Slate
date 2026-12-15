@@ -4,10 +4,7 @@ const { useEffect, useMemo, useState } = React;
 
 const name = 'dsh-slate';
 const inject = [
-  'sidebarRightTabs',
-  'sidebarRight',
   'slots',
-  'layout',
   'uiWorkspace',
   'connection',
 ];
@@ -501,96 +498,20 @@ function createSlateApi(callRpc) {
     testDecisionModel: (payload) => callRpc('testDecisionModel', payload || {}),
     prepareDecisionAssist: (payload) => callRpc('prepareDecisionAssist', payload || {}),
     assistDecisionModelSetup: (payload) => callRpc('assistDecisionModelSetup', payload || {}),
+    getOverlayState: (payload) => callRpc('getOverlayState', payload || {}),
+    undoDocEdit: (payload) => callRpc('undoDocEdit', payload),
+    approvePendingEdit: (payload) => callRpc('approvePendingEdit', payload),
+    rejectPendingEdit: (payload) => callRpc('rejectPendingEdit', payload),
+    syncBackfill: (payload) => callRpc('syncBackfill', payload),
+    addManualRule: (payload) => callRpc('addManualRule', payload),
+    toggleRule: (payload) => callRpc('toggleRule', payload),
+    muteInjection: (payload) => callRpc('muteInjection', payload),
+    promoteInjectionToRule: (payload) => callRpc('promoteInjectionToRule', payload),
+    reinjectReminder: (payload) => callRpc('reinjectReminder', payload),
+    resolveFileConflict: (payload) => callRpc('resolveFileConflict', payload),
+    setAutonomy: (payload) => callRpc('setAutonomy', payload),
   };
 }
-
-/**
- * "Projects" tab (M3, SPEC §4.2–§4.7). The body lives in `src/ui/sidebar.js`
- * (`SlateSidebar`); this wrapper keeps the M1 props contract and the first-open width
- * request (never overriding a width the user dragged).
- */
-function App(props) {
-  const { useTabInfo, feed, requestWidth, getLocale, subscribeLocale } = props;
-  const { sidebar, panel, tab } = useTabInfo();
-  const [locale, setLocaleState] = useState(() => (getLocale ? getLocale() : 'zh'));
-
-  useEffect(() => {
-    if (!subscribeLocale || !getLocale) return undefined;
-    setLocaleState(getLocale());
-    return subscribeLocale((next) => setLocaleState(next));
-  }, [getLocale, subscribeLocale]);
-
-  const t = useMemo(() => SLATE_I18N.createTranslator(locale), [locale]);
-  const feedState = useFeedState(feed);
-
-  useEffect(() => {
-    if (
-      !tab.visible ||
-      !sidebar.expanded ||
-      sidebar.fullscreen ||
-      panel.isFloating ||
-      panel.isSoleDockedPane === false
-    ) {
-      return undefined;
-    }
-    return requestWidth(INITIAL_RIGHTBAR_WIDTH);
-  }, [tab.visible, sidebar.expanded, sidebar.fullscreen, panel.isFloating, panel.isSoleDockedPane, requestWidth]);
-
-  return h(SlateSidebar, {
-    t,
-    locale,
-    feed,
-    feedState,
-    callRpc: props.callRpc,
-    api: props.api,
-    openSession: props.openSession,
-    sessionId: props.sessionId,
-    useSessions: props.useSessions,
-    useWorkspaces: props.useWorkspaces,
-    uiSessionHolder: props.uiSessionHolder,
-    away: props.away,
-    // §2.12.4 (user 2026-12-02): this session's composer, from the session-scoped tab slot.
-    inputActions: props.inputActions || null,
-  });
-}
-
-function TabTitle({ getLocale, subscribeLocale }) {
-  const [locale, setLocaleState] = useState(() => (getLocale ? getLocale() : 'zh'));
-  useEffect(() => {
-    if (!subscribeLocale || !getLocale) return undefined;
-    setLocaleState(getLocale());
-    return subscribeLocale((next) => setLocaleState(next));
-  }, [getLocale, subscribeLocale]);
-
-  const title = useMemo(() => SLATE_I18N.createTranslator(locale)('app.title'), [locale]);
-  const icons = [
-    ['light', typeof ICON_LIGHT_DATA_URL === 'string' ? ICON_LIGHT_DATA_URL : ''],
-    ['dark', typeof ICON_DARK_DATA_URL === 'string' ? ICON_DARK_DATA_URL : ''],
-  ];
-
-  // M4: the 18px monochrome S1 glyph (SPEC §4.10); the PNG data URLs remain as a fallback.
-  const glyph = typeof SLATE_M4 === 'object' && SLATE_M4?.SlateGlyph ? h(SLATE_M4.SlateGlyph, { className: 'slate-tab-glyph' }) : null;
-  return h(
-    'span',
-    { className: 'sl-tab-title' },
-    glyph ||
-      icons.map(([variant, src]) =>
-        src
-          ? h('img', {
-              key: variant,
-              className: `sl-tab-icon sl-tab-icon-${variant}`,
-              src,
-              alt: '',
-              'aria-hidden': 'true',
-              width: 16,
-              height: 16,
-            })
-          : null
-      ),
-    h('span', null, title)
-  );
-}
-
 
 function apply(ctx) {
   ctx.effect(() => {
@@ -599,7 +520,7 @@ function apply(ctx) {
     style.textContent = typeof STYLE_CSS === 'string' ? STYLE_CSS : '';
     document.head.appendChild(style);
     return () => style.remove();
-  }, 'dsh-slate: sidebar styles');
+  }, 'dsh-slate: overlay styles');
 
   // Locale: localStorage -> host ctx.locale -> <html lang> -> navigator.language -> 'zh'
   let hostLocale = ctx.get?.('locale')?.getSnapshot?.()?.active || '';
@@ -652,59 +573,6 @@ function apply(ctx) {
     });
   }
 
-  // Cross-session navigation that keeps the Slate tab open in the target session (FR-12).
-  let pendingNav = null;
-  let retryTimer = null;
-
-  const stopRetryTimer = () => {
-    if (retryTimer !== null) {
-      clearInterval(retryTimer);
-      retryTimer = null;
-    }
-  };
-
-  const reconcileNavigation = () => {
-    if (!pendingNav) return;
-    if (Date.now() > pendingNav.deadline) {
-      pendingNav = null;
-      stopRetryTimer();
-      return;
-    }
-    const targetId = pendingNav.sessionId;
-    const mountedId = ctx.sidebarRight?.mounted?.getSnapshot?.();
-    if (mountedId !== targetId) return;
-
-    const tabs = ctx.sidebarRight?.tabsIn?.(targetId) || [];
-    const hasSlateTab = tabs.some((t) => t.kind === TYPE_ID);
-    if (!pendingNav.calledOnMounted) {
-      pendingNav.calledOnMounted = true;
-      ctx.sidebarRight?.openTabIn?.(targetId, TYPE_ID);
-      return;
-    }
-    if (!hasSlateTab) {
-      ctx.sidebarRight?.openTabIn?.(targetId, TYPE_ID);
-      return;
-    }
-    if (!pendingNav.confirmedWithTabs) {
-      pendingNav.confirmedWithTabs = true;
-      ctx.sidebarRight?.openTabIn?.(targetId, TYPE_ID);
-      return;
-    }
-    pendingNav = null;
-    stopRetryTimer();
-  };
-
-  ctx.effect(() => {
-    const unsubMounted = ctx.sidebarRight?.mounted?.subscribe?.(reconcileNavigation);
-    const unsubTabs = ctx.sidebarRight?.openTabs?.subscribe?.(reconcileNavigation);
-    return () => {
-      pendingNav = null;
-      stopRetryTimer();
-      unsubMounted?.();
-      unsubTabs?.();
-    };
-  }, 'dsh-slate: cross-session sidebar persistence');
-
   const isLiveHttp = isLiveHostOrigin(typeof location !== 'undefined' ? location : null);
 
   const callRpc = async (endpoint, payload) => {
@@ -733,125 +601,18 @@ function apply(ctx) {
 
   const openSession = (targetSessionId) => {
     if (!targetSessionId) return;
-    pendingNav = {
-      sessionId: targetSessionId,
-      deadline: Date.now() + 8000,
-      calledOnMounted: false,
-      confirmedWithTabs: false,
-    };
     try {
-      ctx.uiWorkspace.openSession(targetSessionId);
+      ctx.uiWorkspace?.openSession?.(targetSessionId);
     } catch {
-      pendingNav = null;
-      stopRetryTimer();
-      return;
+      // Navigation is optional.
     }
-    reconcileNavigation();
-    stopRetryTimer();
-    retryTimer = setInterval(reconcileNavigation, 60);
-  };
-
-  // First-open width request only; never overrides a width the user dragged.
-  const requestWidth = (width) => {
-    if (typeof ctx.layout?.requestRightbarWidth === 'function') {
-      const handle = ctx.layout.requestRightbarWidth(width);
-      return () => handle?.dispose?.();
-    }
-    if (!initialWidthApplied) {
-      initialWidthApplied = true;
-      ctx.layout?.panels?.setRightbar?.(width);
-    }
-    return undefined;
   };
 
   const feed = createSnapshotFeed({ callRpc, isLiveHttp });
 
-  // M11: optional `uiSession` for in-place approval / answer (§4.2.4, src/inbox.js).
-  const uiSessionHolder = createUiSessionHolder();
-  if (typeof ctx.inject === 'function') {
-    try {
-      ctx.inject(['uiSession'], (c) => {
-        uiSessionHolder.set(c.uiSession);
-        if (typeof c.effect === 'function') c.effect(() => () => uiSessionHolder.set(null), 'dsh-slate: uiSession for the inbox');
-      });
-    } catch {
-      // No uiSession on this host: the inbox jumps to the session instead.
-    }
-  }
-
-  // M11: come-back summary (§2.13).
-  const away = createAwayTracker({ clientId: feed.clientId, getSnapshot: () => feed.getState().snapshot, subscribeSnapshot: (fn) => feed.watch(fn) });
-  ctx.effect(() => {
-    away.start();
-    return () => away.stop();
-  }, 'dsh-slate: away tracking');
-
-  ctx.effect(
-    () =>
-      ctx.sidebarRightTabs.register({
-        id: TYPE_ID,
-        kind: TYPE_ID,
-        title: () => SLATE_I18N.createTranslator(getLocale())('app.title'),
-        keepMounted: true,
-        guide: [
-          {
-            id: 'overview',
-            order: 10,
-            title: () => SLATE_I18N.createTranslator(getLocale())('app.title'),
-            description: () => SLATE_I18N.createTranslator(getLocale())('app.description'),
-          },
-        ],
-      }),
-    'dsh-slate: sidebarRightTab registration'
-  );
-
-  ctx.effect(
-    () =>
-      ctx.slots.inject('sidebar.right.pane.tab', () =>
-        ctx.slots.register(
-          {
-            name: 'sidebar.right.pane.tab',
-            key: TYPE_ID,
-            inject: () => ({
-              feed,
-              callRpc,
-              api,
-              openSession,
-              requestWidth,
-              isLiveHttp,
-              getLocale,
-              subscribeLocale,
-              uiSessionHolder,
-              away,
-            }),
-          },
-          App
-        )
-      ),
-    'dsh-slate: sidebar right pane tab body'
-  );
-
-  ctx.effect(
-    () =>
-      ctx.slots.inject('sidebar.right.pane.tab.title', () =>
-        ctx.slots.register(
-          {
-            name: 'sidebar.right.pane.tab.title',
-            key: TYPE_ID,
-            inject: () => ({
-              getLocale,
-              subscribeLocale,
-            }),
-          },
-          TabTitle
-        )
-      ),
-    'dsh-slate: sidebar right pane tab title'
-  );
-
-  // ---- M4: Composer Dock (conversation.composer.dock, order 0) and settings page
+  // ---- Composer Dock (conversation.composer.dock, order 0), 4-tab overlay, and settings page
   // (plugins.bundle.config). Both reuse the module-level `feed`: no second SSE.
-  SLATE_M4.mountSlateDock(ctx, { feed, openSession, getLocale, subscribeLocale });
+  SLATE_M4.mountSlateDock(ctx, { feed, api, openSession, getLocale, subscribeLocale });
   SLATE_M4.mountSlateSettings(ctx, { feed, callRpc, api, openSession, getLocale, subscribeLocale });
 }
 

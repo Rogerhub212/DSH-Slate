@@ -142,19 +142,30 @@ export function dockAttentionTotal(counts) {
   return DOCK_ALERT_KINDS.reduce((sum, kind) => sum + (counts?.[kind] || 0), 0);
 }
 
+export function dockM1AttentionCount(snapshot) {
+  const m1 = snapshot?.m1Attention;
+  if (!m1 || typeof m1 !== 'object') return 0;
+  const n = Number(m1.total);
+  if (Number.isFinite(n) && n > 0) return n;
+  return (Number(m1.pendingEdits) || 0) + (Number(m1.conflicts) || 0) + (Number(m1.unsyncedBackfills) || 0);
+}
+
 /**
  * The short line: the highest-priority category only, number first (§4.8, §4.11).
  * @returns {{ kind: string, text: string }}
  */
-export function dockShort(t, { counts, unavailable = false } = {}) {
+export function dockShort(t, { counts, m1Attention = 0, unavailable = false } = {}) {
   if (unavailable) return { kind: 'unavailable', text: t('dock.short.unavailable') };
-  for (const state of DOCK_SHORT_ORDER) {
+  for (const state of DOCK_ALERT_KINDS) {
     const n = counts?.[state] || 0;
     if (n > 0) {
       const key = state === 'error' ? (n === 1 ? 'dock.short.error.one' : 'dock.short.error.other') : `dock.short.${state}`;
       return { kind: state, text: t(key, { n }) };
     }
   }
+  if (m1Attention > 0) return { kind: 'm1Pending', text: t('dock.short.m1Pending', { n: m1Attention }) };
+  const running = counts?.running || 0;
+  if (running > 0) return { kind: 'running', text: t('dock.short.running', { n: running }) };
   return { kind: 'ready', text: t('dock.short.ready') };
 }
 
@@ -179,7 +190,7 @@ export function dockStripPrefix(text) {
  * The full description of the current short line (dockDetails on, or the hover
  * card lead when nothing is on show).
  */
-export function dockSummaryFull(t, { others, counts, unavailable = false }) {
+export function dockSummaryFull(t, { others, counts, m1Attention = 0, unavailable = false }) {
   if (unavailable) return t('dock.full.unavailable');
   const attention = dockAttentionTotal(counts);
   if (attention >= 2) return t('dock.full.multi', { n: attention });
@@ -187,6 +198,7 @@ export function dockSummaryFull(t, { others, counts, unavailable = false }) {
     const session = others.find((item) => DOCK_ALERT_KINDS.includes(dockKind(item)));
     if (session) return dockSessionSentence(t, session);
   }
+  if (m1Attention > 0) return t('dock.full.m1Pending', { n: m1Attention });
   const running = counts?.running || 0;
   if (running > 0) return t(running === 1 ? 'dock.full.running.one' : 'dock.full.running.other', { n: running });
   return t('dock.full.ready');
@@ -358,8 +370,9 @@ export function dockView(t, { snapshot, currentSessionId = null, failures = 0, n
   const unavailable = failures >= DOCK_UNAVAILABLE_AFTER;
   const others = dockOthers(snapshot, currentSessionId);
   const counts = dockCounts(others);
-  const short = dockShort(t, { counts, unavailable });
-  const summary = dockSummaryFull(t, { others, counts, unavailable });
+  const m1Attention = unavailable ? 0 : dockM1AttentionCount(snapshot);
+  const short = dockShort(t, { counts, m1Attention, unavailable });
+  const summary = dockSummaryFull(t, { others, counts, m1Attention, unavailable });
   const liveDwell = !unavailable && dockDwellActive(dwell, now) && dockTriggerValid(dwell.notice, others) ? dwell : null;
   const liveTrigger = !unavailable && dockTriggerValid(lastTrigger, others) ? lastTrigger : null;
   const full = details ? liveTrigger?.text || summary : liveDwell?.notice.text || summary;
@@ -367,7 +380,7 @@ export function dockView(t, { snapshot, currentSessionId = null, failures = 0, n
   const attention = others
     .filter((session) => DOCK_ALERT_KINDS.includes(dockKind(session)))
     .sort((a, b) => DOCK_RANK[dockKind(a)] - DOCK_RANK[dockKind(b)] || dockStateTime(b) - dockStateTime(a));
-  const look = dockAppearance({ counts, unavailable, success: !unavailable && now < flashUntil });
+  const look = dockAppearance({ counts, m1Attention, unavailable, success: !unavailable && now < flashUntil });
   const projects = new Map((Array.isArray(snapshot?.projects) ? snapshot.projects : []).map((project) => [project.projectId, project.kind === 'unassigned' ? t('sidebar.project.unassigned') : project.name]));
   return {
     hidden,
@@ -379,6 +392,7 @@ export function dockView(t, { snapshot, currentSessionId = null, failures = 0, n
     dwelling: !details && Boolean(liveDwell),
     success: !unavailable && now < flashUntil,
     running: !unavailable && counts.running > 0,
+    m1Attention,
     tone: look.tone,
     hollow: look.hollow,
     sweep: look.sweep,
@@ -427,9 +441,9 @@ export function dockMotionEvent({ notices = [], flash = false, cleared = false }
  * - hollow: a waiting kind is present (the node is a ring until all of them clear).
  * - sweep: running sessions and nothing red or waiting.
  */
-export function dockAppearance({ counts, unavailable = false, success = false } = {}) {
+export function dockAppearance({ counts, m1Attention = 0, unavailable = false, success = false } = {}) {
   if (unavailable) return { tone: 'unavailable', hollow: false, sweep: false };
-  const red = DOCK_RED_KINDS.some((kind) => (counts?.[kind] || 0) > 0);
+  const red = DOCK_RED_KINDS.some((kind) => (counts?.[kind] || 0) > 0) || (Number(m1Attention) || 0) > 0;
   const waiting = DOCK_WAITING_KINDS.some((kind) => (counts?.[kind] || 0) > 0);
   return {
     tone: red ? 'error' : success ? 'success' : 'fg',

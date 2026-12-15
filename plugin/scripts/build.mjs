@@ -13,11 +13,8 @@ const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 // `src/dock.css` to CSS_SOURCES.
 const CLIENT_SOURCES = [
   { path: 'src/client.js' },
-  { path: 'src/shell-command.js', esm: true },
-  { path: 'src/ui/model.js', esm: true },
-  { path: 'src/inbox.js', esm: true },
-  { path: 'src/away.js', esm: true },
-  { path: 'src/ui/sidebar.js' },
+  { path: 'src/ui/overlay-model.js', esm: true },
+  { path: 'src/ui/overlay.js' },
 ];
 const CSS_SOURCES = ['src/styles.css'];
 

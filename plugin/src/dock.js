@@ -209,7 +209,7 @@ function useDockLocale(getLocale, subscribeLocale) {
   return locale;
 }
 
-function SlateDock({ ctx, feed, openSession, getLocale, subscribeLocale, sessionId }) {
+function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, sessionId }) {
   const locale = useDockLocale(getLocale, subscribeLocale);
   const t = React.useMemo(() => SLATE_I18N.createTranslator(locale), [locale]);
   const tRef = React.useRef(t);
@@ -219,14 +219,19 @@ function SlateDock({ ctx, feed, openSession, getLocale, subscribeLocale, session
   const [lastTrigger, setLastTrigger] = React.useState(null);
   const [flashUntil, setFlashUntil] = React.useState(0);
   const [announce, setAnnounce] = React.useState('');
-  const [recent, setRecent] = React.useState(() => dockRecentMemory.list);
   const [motion, setMotion] = React.useState(null);
   const reduced = useDockReducedMotion();
-  const [frozen, setFrozen] = React.useState(null);
   const [, setTick] = React.useState(0);
+  const [overlayOpen, setOverlayOpen] = React.useState(false);
+  const [overlayTab, setOverlayTab] = React.useState('overview');
+  const [highlightHandoffId, setHighlightHandoffId] = React.useState(null);
+  const [overlayTargetProjectId, setOverlayTargetProjectId] = React.useState(null);
+  const [handoffToast, setHandoffToast] = React.useState(null);
   const hovered = React.useRef(false);
   const memo = React.useRef(null);
   const seenSnapshot = React.useRef(null);
+  const lastHandoffId = React.useRef(null);
+  const dockBtnRef = React.useRef(null);
 
   React.useEffect(() => {
     const sync = () => setFeedState(feed.getState());
@@ -234,14 +239,6 @@ function SlateDock({ ctx, feed, openSession, getLocale, subscribeLocale, session
     sync();
     return unsubscribe;
   }, [feed]);
-
-  React.useEffect(() => {
-    const sync = () => setRecent(dockRecentMemory.list);
-    dockRecentMemory.listeners.add(sync);
-    return () => {
-      dockRecentMemory.listeners.delete(sync);
-    };
-  }, []);
 
   // Another session in this composer: start over silently.
   React.useEffect(() => {
@@ -259,6 +256,18 @@ function SlateDock({ ctx, feed, openSession, getLocale, subscribeLocale, session
     if (!snapshot || snapshot === seenSnapshot.current) return;
     seenSnapshot.current = snapshot;
     const now = Date.now();
+    if (typeof ovDetectHandoffToast === 'function') {
+      const detected = ovDetectHandoffToast({
+        snapshot,
+        lastSeenId: lastHandoffId.current,
+        now,
+        fallbackName: tRef.current('overlay.defaultProject'),
+      });
+      if (detected) {
+        lastHandoffId.current = detected.id;
+        setHandoffToast(detected);
+      }
+    }
     const observed = dockObserve(memo.current, snapshot, { t: tRef.current, currentSessionId: sessionId || null, now });
     memo.current = observed.memo;
     if (observed.flash) setFlashUntil(now + DOCK_SHOW_MS);
@@ -266,7 +275,6 @@ function SlateDock({ ctx, feed, openSession, getLocale, subscribeLocale, session
     if (observed.motion) setMotion((current) => ({ kind: observed.motion, id: (current?.id || 0) + 1 }));
     const trigger = observed.trigger;
     if (!trigger) return;
-    dockRememberTrigger(trigger);
     setLastTrigger(trigger);
     setAnnounce(trigger.text);
     if (snapshot.settings?.dockDetails === true) setDwell(null);
@@ -287,18 +295,31 @@ function SlateDock({ ctx, feed, openSession, getLocale, subscribeLocale, session
     return () => clearTimeout(timer);
   }, [dwell, flashUntil]);
 
+  // Auto-hide the 4-second handoff light toast pill.
+  React.useEffect(() => {
+    if (!handoffToast) return undefined;
+    const ms = typeof HANDOFF_TOAST_MS === 'number' ? HANDOFF_TOAST_MS : 4000;
+    const timer = setTimeout(() => setHandoffToast(null), ms);
+    return () => clearTimeout(timer);
+  }, [handoffToast]);
+
   const now = Date.now();
   const view = dockView(t, { snapshot: feedState.snapshot, currentSessionId: sessionId || null, failures: feedState.failures, now, dwell, lastTrigger, flashUntil });
   if (view.hidden) return null;
-  // The card holds still while it is open; it takes the latest data once the pointer leaves.
-  const card = frozen || { view, recent };
 
-  const openPanel = () => {
-    try {
-      if (sessionId) ctx.sidebarRight?.openTabIn?.(sessionId, DOCK_TYPE_ID);
-    } catch {
-      // Navigation is optional.
-    }
+  const toggleOverlay = () => {
+    setHandoffToast(null);
+    setHighlightHandoffId(null);
+    setOverlayTargetProjectId(null);
+    setOverlayTab('overview');
+    setOverlayOpen((prev) => !prev);
+  };
+  const openOverlay = (targetTab = 'overview', handoffId = null, targetProjectId = null) => {
+    setHandoffToast(null);
+    setHighlightHandoffId(handoffId);
+    setOverlayTargetProjectId(targetProjectId || null);
+    setOverlayTab(targetTab);
+    setOverlayOpen(true);
   };
   const openSettings = () => {
     try {
@@ -307,40 +328,43 @@ function SlateDock({ ctx, feed, openSession, getLocale, subscribeLocale, session
       // Navigation is optional.
     }
   };
-  const goTo = (targetId) => {
-    if (targetId) openSession(targetId);
-    else openPanel();
-  };
   const pause = () => {
     if (hovered.current) return;
     hovered.current = true;
     setDwell((current) => dockPauseDwell(current, Date.now()));
-    setFrozen({ view, recent });
   };
   const resume = () => {
     if (!hovered.current) return;
     hovered.current = false;
     setDwell((current) => dockResumeDwell(current, Date.now()));
-    setFrozen(null);
   };
   const onBlur = (event) => {
     if (event.currentTarget.contains?.(event.relatedTarget)) return;
     resume();
   };
 
-  const cardId = `slate-dock-card-${sessionId || 'none'}`;
-  const cardView = card.view;
   return h(
     'span',
-    { className: 'slate-dock-wrap', 'data-state': view.state, onMouseEnter: pause, onMouseLeave: resume, onFocus: pause, onBlur, lang: locale },
+    {
+      className: 'slate-dock-wrap',
+      'data-state': view.state,
+      'data-session-id': sessionId || undefined,
+      'data-overlay-open': overlayOpen ? 'true' : undefined,
+      onMouseEnter: pause,
+      onMouseLeave: resume,
+      onFocus: pause,
+      onBlur,
+      lang: locale,
+    },
     h(
       'button',
       {
+        ref: dockBtnRef,
         type: 'button',
         className: 'slate-dock',
         'aria-label': view.full,
-        'aria-describedby': cardId,
-        onClick: openPanel,
+        'aria-expanded': overlayOpen ? 'true' : 'false',
+        onClick: toggleOverlay,
         'data-state': view.state,
         'data-dwell': view.dwelling ? 'true' : undefined,
         'data-details': view.details ? 'true' : undefined,
@@ -350,38 +374,32 @@ function SlateDock({ ctx, feed, openSession, getLocale, subscribeLocale, session
       h('span', { key: view.label, className: 'slate-dock-text', 'aria-hidden': 'true' }, view.label)
     ),
     h('span', { className: 'slate-sr', role: 'status', 'aria-live': 'polite' }, announce),
-    h(
-      'span',
-      { id: cardId, className: 'slate-dock-card', 'data-frozen': frozen ? 'true' : undefined },
-      h('span', { className: 'slate-dock-card-title' }, t('dock.card.title')),
-      h('span', { className: 'slate-dock-card-lead' }, cardView.full),
-      cardView.state === 'unavailable' ? h('span', { className: 'slate-dock-card-line' }, t('dock.unavailableHint')) : null,
-      card.recent.length
-        ? h(
-            'span',
-            { className: 'slate-dock-card-recent', 'data-slate-recent': 'true' },
-            card.recent.map((entry, index) =>
-              h('button', { key: `${entry.at}-${index}`, type: 'button', className: 'slate-dock-card-item', onClick: () => goTo(entry.sessionId) }, entry.text)
-            )
-          )
-        : null,
-      cardView.attentionRows.length
-        ? h(
-            'span',
-            { className: 'slate-dock-card-attention' },
-            cardView.attentionRows.map((row) =>
-              h('button', { key: row.sessionId, type: 'button', className: 'slate-dock-card-item', 'data-state': row.state, onClick: () => goTo(row.sessionId) }, row.text)
-            )
-          )
-        : null,
-      cardView.state === 'unavailable' ? null : h('span', { className: 'slate-dock-card-line' }, cardView.summaryLine),
-      h(
-        'span',
-        { className: 'slate-dock-card-foot' },
-        h('button', { type: 'button', className: 'slate-dock-link', onClick: openPanel }, t('dock.card.openPanel')),
-        h('button', { type: 'button', className: 'slate-dock-link', onClick: openSettings }, t('dock.card.settings'))
-      )
-    )
+    !overlayOpen && typeof SlateHandoffToast === 'function'
+      ? h(SlateHandoffToast, {
+          toast: handoffToast,
+          t,
+          onClick: () => openOverlay('overview', handoffToast?.id || null, handoffToast?.projectId || null),
+        })
+      : null,
+    typeof SlateStatusOverlay === 'function'
+      ? h(SlateStatusOverlay, {
+          open: overlayOpen,
+          initialTab: overlayTab,
+          initialProjectId: overlayTargetProjectId,
+          highlightHandoffId,
+          onClose: () => {
+            setOverlayOpen(false);
+            setOverlayTargetProjectId(null);
+          },
+          onOpenSettings: openSettings,
+          sessionId,
+          feedState,
+          api,
+          locale,
+          t,
+          anchorRef: dockBtnRef,
+        })
+      : null
   );
 }
 
@@ -404,7 +422,7 @@ function dictionariesWithPrefix(prefix) {
 }
 
 /** `conversation.composer.dock`, order 0: after Mem0 (-1) and Strata (-0.5). */
-function mountSlateDock(ctx, { feed, openSession, getLocale, subscribeLocale }) {
+function mountSlateDock(ctx, { feed, api, openSession, getLocale, subscribeLocale }) {
   mountSlateStyles(ctx, 'dsh-slate/dock.css', typeof DOCK_CSS === 'string' ? DOCK_CSS : '', 'dsh-slate: dock and settings styles');
   try {
     const localeService = ctx.get?.('locale');
@@ -419,7 +437,7 @@ function mountSlateDock(ctx, { feed, openSession, getLocale, subscribeLocale }) 
       ctx.slots.inject('conversation.composer.dock', () =>
         ctx.slots.register(
           { name: 'conversation.composer.dock', id: DOCK_SLOT_ID, order: 0, locale: DOCK_LOCALE_NS },
-          (props) => h(SlateDock, { ctx, feed, openSession, getLocale, subscribeLocale, sessionId: props?.sessionId })
+          (props) => h(SlateDock, { ctx, feed, api, openSession, getLocale, subscribeLocale, sessionId: props?.sessionId })
         )
       ),
     'dsh-slate: composer dock'

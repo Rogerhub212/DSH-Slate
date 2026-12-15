@@ -28,7 +28,7 @@ import { createChecklistEndpoints } from './src/checklist-rpc.js';
 import { createUserMessageCache } from './src/docs/user-messages.js';
 import { createManagedDocStore } from './src/docs/managed-store.js';
 import { mountWriteTools } from './src/docs/write-tools.js';
-import { createHandoffPlanner } from './src/handoff/brief.js';
+import { createHandoffPlanner, detectParallelFileConflicts, isConflictDismissed } from './src/handoff/brief.js';
 import { createSlateContext, SLATE_CONTEXT_SERVICE } from './src/slate-context.js';
 
 // The settings page's Config. Loaded apart so a schemastery failure leaves the
@@ -417,6 +417,8 @@ export function createSlateEngine(ctx, options) {
     return [...mountedProjects.keys()];
   };
 
+  let latestHandoff = null;
+
   hub = createSnapshotHub({
     build: () => {
       const settings = getSettings();
@@ -426,6 +428,16 @@ export function createSlateEngine(ctx, options) {
       const mem0ExcludesSlate = recallCaps.available
         ? recallCaps.excludesSlate
         : (interop.family?.mem0?.state && interop.family.mem0.state !== 'absent' ? false : null);
+      const tNow = now();
+      const m1StoreAttn = managedStore.getM1AttentionSummary();
+      const conflictPids = new Set([...projects.keys(), ...liveMountedProjects(), ...m1StoreAttn.byProject.keys()]);
+      conflictPids.delete(UNASSIGNED_ID);
+      let m1Conflicts = 0;
+      for (const pid of conflictPids) {
+        const dismissals = managedStore.getSnapshot(pid)?.meta?.conflictDismissals || [];
+        const active = detectParallelFileConflicts(pid, index, tNow).filter((c) => !isConflictDismissed(c, dismissals));
+        m1Conflicts += active.length;
+      }
       return buildSnapshotBody({
         records: index.values(),
         projects,
@@ -457,12 +469,18 @@ export function createSlateEngine(ctx, options) {
         },
         reminders,
         remind: getRemind(),
-        now: now(),
+        now: tNow,
         reconciledAt: reconciler.stats.lastReconciledAt,
         eventAt,
         userActedAt,
         extraProjectIds: liveMountedProjects(),
         checklistFor,
+        latestHandoff,
+        m1Attention: {
+          pendingEdits: m1StoreAttn.pendingEdits,
+          conflicts: m1Conflicts,
+          unsyncedBackfills: m1StoreAttn.unsyncedBackfills,
+        },
       });
     },
   });
@@ -616,6 +634,13 @@ export function createSlateEngine(ctx, options) {
         now,
         onHandoff: (brief) => {
           if (disposed) return;
+          latestHandoff = {
+            id: brief.id,
+            projectId: brief.projectId,
+            sessionId: brief.sessionId,
+            at: brief.at,
+            backfilled: Boolean(brief.backfilled),
+          };
           managedStore.appendHandoff(brief.projectId, {
             id: brief.id,
             sessionId: brief.sessionId,
@@ -625,7 +650,7 @@ export function createSlateEngine(ctx, options) {
             backfillNote: brief.backfillNote,
             synced: false,
             items: brief.items,
-          }).catch(() => {});
+          }).then(() => hub?.markDirty(), () => {});
           managedStore.appendInjection(brief.projectId, {
             id: brief.id,
             sessionId: brief.sessionId,
@@ -635,7 +660,7 @@ export function createSlateEngine(ctx, options) {
             reason: brief.backfilled ? 'first-turn-backfill' : 'first-turn-handoff',
             muted: false,
             at: brief.at,
-          }).catch(() => {});
+          }).then(() => hub?.markDirty(), () => {});
           hub?.markDirty();
         },
       });

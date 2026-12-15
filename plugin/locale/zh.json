@@ -1,7 +1,7 @@
 {
   "meta": {
-    "title": "Slate 项目",
-    "description": "在 DSH 右侧栏查看本机各工作区的会话状态：哪些需要你、哪些在跑、哪些刚完成，按项目归并。",
+    "title": "Slate",
+    "description": "通过 DSH 底部状态栏浮窗整理项目文档、开场交接与会话状态，跨工作区统一管理。",
     "detail": "docs/plugin-page.zh-CN.md"
   }
 }

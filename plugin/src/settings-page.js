@@ -96,20 +96,122 @@ function settingsFormatRunTime(t, at) {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
+function settingsFormatCommandMatch(match) {
+  if (!match || typeof match !== 'object') return '';
+  const parts = [];
+  if (typeof match.exe === 'string' && match.exe) parts.push(match.exe);
+  if (Array.isArray(match.args) && match.args.length) parts.push(...match.args.map(String));
+  if (typeof match.script === 'string' && match.script) parts.push(match.script);
+  if (typeof match.path === 'string' && match.path) parts.push(match.path);
+  return parts.join(' ').trim();
+}
+
+function settingsHumanGlobTarget(globs, t) {
+  const tr = typeof t === 'function' ? t : (k) => k;
+  const list = Array.isArray(globs) ? globs.map((g) => String(g || '').trim()).filter(Boolean) : [];
+  if (!list.length) return tr('settings.learn.target.files');
+  const formatOne = (raw) => {
+    const g = raw.replace(/^\.\//, '');
+    if (g.endsWith('/**') && !g.slice(0, -3).includes('*')) return tr('settings.learn.target.folder', { name: g.slice(0, -3) });
+    if (g.endsWith('/*') && !g.slice(0, -2).includes('*')) return tr('settings.learn.target.folder', { name: g.slice(0, -2) });
+    const extOnly = g.match(/^(?:\*\*\/)?\*(\.[A-Za-z0-9_-]+)$/);
+    if (extOnly) return tr('settings.learn.target.ext', { ext: extOnly[1] });
+    const dirExt = g.match(/^([^*?{}]+)\/\*(\.[A-Za-z0-9_-]+)$/);
+    if (dirExt) return tr('settings.learn.target.dirExt', { dir: dirExt[1], ext: dirExt[2] });
+    return g.replace(/\/\*\*$/, '').replace(/\/\*$/, '');
+  };
+  return list.map(formatOne).join(tr('settings.typesJoin'));
+}
+
 function settingsRuleSummary(rule, t) {
   if (typeof sbRuleSummaryText === 'function') return sbRuleSummaryText(rule, t);
-  return String(rule?.label || rule?.id || '');
+  if (!rule || typeof rule !== 'object') return '';
+  const tr = typeof t === 'function' ? t : (k) => k;
+  const type = rule.type;
+  const match = rule.match && typeof rule.match === 'object' ? rule.match : {};
+  const effect = rule.effect && typeof rule.effect === 'object' ? rule.effect : {};
+  if (type === 'pathClass') {
+    const glob = Array.isArray(match.glob) ? match.glob.join(', ') : '';
+    if (effect.class === 'ignore' || effect.class === 'doc' || effect.class === 'code') return tr(`project.rules.type.pathClass.${effect.class}`, { glob });
+    return tr('project.rules.type.pathClass', { glob, cls: String(effect.class || '') });
+  }
+  if (type === 'verifyCommand') {
+    const cmd = settingsFormatCommandMatch(match);
+    if (effect.tier === 'A' || effect.tier === 'B' || effect.tier === 'none') return tr(`project.rules.type.verifyCommand.${effect.tier}`, { cmd });
+    return tr('project.rules.type.verifyCommand', { cmd, tier: String(effect.tier || '') });
+  }
+  if (type === 'probeCommand') return tr('project.rules.type.probeCommand', { cmd: settingsFormatCommandMatch(match) });
+  if (type === 'runnerCoverage') {
+    const runner = typeof match.runner === 'string' ? match.runner : '';
+    const covers = Array.isArray(effect.covers) ? effect.covers.join(', ') : '';
+    return tr('project.rules.type.runnerCoverage', { runner, covers });
+  }
+  if (type === 'fileDependency') {
+    const from = Array.isArray(match.from) ? match.from.join(', ') : '';
+    const readBy = Array.isArray(effect.readBy) ? effect.readBy.join(', ') : '';
+    return tr('project.rules.type.fileDependency', { from, readBy });
+  }
+  if (type === 'projectMode') {
+    if (effect.mode === 'general' || effect.mode === 'code') return tr(`project.rules.type.projectMode.${effect.mode}`);
+    const mode = effect.mode === 'general' ? tr('project.mode.general') : tr('project.mode.code');
+    return tr('project.rules.type.projectMode', { mode });
+  }
+  return String(rule.label || rule.note || rule.id || '');
 }
 
 function settingsLearnPlainText(item, t) {
   if (typeof sbLearnPlainText === 'function') return sbLearnPlainText(item, t);
-  return settingsRuleSummary(item?.rule || item, t);
+  if (!item || typeof item !== 'object') return '';
+  const tr = typeof t === 'function' ? t : (k) => k;
+  const rule = item.rule && typeof item.rule === 'object' ? item.rule : item;
+  const isGlobal = item.scope === 'global' || rule.scope === 'global';
+  const scopeName = isGlobal ? '' : (typeof item.projectName === 'string' && item.projectName.trim() ? item.projectName.trim() : (typeof item.projectId === 'string' && item.projectId.trim() ? item.projectId.trim() : tr('sidebar.project.unassigned')));
+  const scopeKey = isGlobal ? 'global' : 'project';
+  const type = rule.type;
+  const match = rule.match && typeof rule.match === 'object' ? rule.match : {};
+  const effect = rule.effect && typeof rule.effect === 'object' ? rule.effect : {};
+  if (type === 'pathClass') {
+    const target = settingsHumanGlobTarget(match.glob, tr);
+    const cls = effect.class === 'ignore' || effect.class === 'doc' || effect.class === 'code' ? effect.class : 'ignore';
+    return tr(`settings.learn.plain.pathClass.${cls}.${scopeKey}`, { scope: scopeName, target });
+  }
+  if (type === 'verifyCommand') {
+    const cmd = settingsFormatCommandMatch(match);
+    const tier = effect.tier === 'A' || effect.tier === 'B' || effect.tier === 'none' ? effect.tier : 'none';
+    return tr(`settings.learn.plain.verifyCommand.${tier}.${scopeKey}`, { scope: scopeName, cmd });
+  }
+  if (type === 'probeCommand') return tr(`settings.learn.plain.probeCommand.${scopeKey}`, { scope: scopeName, cmd: settingsFormatCommandMatch(match) });
+  if (type === 'runnerCoverage') {
+    const runner = typeof match.runner === 'string' ? match.runner : '';
+    const target = settingsHumanGlobTarget(effect.covers, tr);
+    return tr(`settings.learn.plain.runnerCoverage.${scopeKey}`, { scope: scopeName, runner, target });
+  }
+  if (type === 'fileDependency') {
+    const target = settingsHumanGlobTarget(match.from, tr);
+    const readBy = Array.isArray(effect.readBy) ? effect.readBy.join(', ') : '';
+    return tr(`settings.learn.plain.fileDependency.${scopeKey}`, { scope: scopeName, target, readBy });
+  }
+  if (type === 'projectMode') {
+    const mode = effect.mode === 'general' ? 'general' : 'code';
+    return tr(`settings.learn.plain.projectMode.${mode}`, { scope: scopeName });
+  }
+  return settingsRuleSummary(rule, tr);
 }
 
 function settingsLearnTechExpr(item) {
   const rule = item?.rule && typeof item.rule === 'object' ? item.rule : item;
   if (typeof sbRuleTechDetail === 'function') return sbRuleTechDetail(rule);
-  return String(rule?.id || '');
+  if (!rule || typeof rule !== 'object') return '';
+  const type = rule.type || '';
+  const match = rule.match && typeof rule.match === 'object' ? rule.match : {};
+  const effect = rule.effect && typeof rule.effect === 'object' ? rule.effect : {};
+  if (type === 'pathClass') return `pathClass(${Array.isArray(match.glob) ? match.glob.join(', ') : ''}) → ${effect.class || ''}`;
+  if (type === 'verifyCommand') return `verifyCommand(${settingsFormatCommandMatch(match)}) → ${effect.tier || ''}`;
+  if (type === 'probeCommand') return `probeCommand(${settingsFormatCommandMatch(match)}) → probe`;
+  if (type === 'runnerCoverage') return `runnerCoverage(${match.runner || ''}) → ${Array.isArray(effect.covers) ? effect.covers.join(', ') : ''}`;
+  if (type === 'fileDependency') return `fileDependency(${Array.isArray(match.from) ? match.from.join(', ') : ''}) → ${Array.isArray(effect.readBy) ? effect.readBy.join(', ') : ''}`;
+  if (type === 'projectMode') return `projectMode → ${effect.mode || ''}`;
+  return String(rule.id || '');
 }
 
 function settingsLearnScopeLabel(item, t) {
@@ -1996,6 +2098,7 @@ function SlateSettingsPage({ ctx, feed, callRpc, api, openSession, getLocale, su
   const [hostSettings, setHostSettings] = React.useState(() => feed.getState().snapshot?.settings || null);
   const [projects, setProjects] = React.useState(() => feed.getState().snapshot?.projects || []);
   const [learnSummary, setLearnSummary] = React.useState(() => feed.getState().snapshot?.learnSummary || null);
+  const [savedMinRev, setSavedMinRev] = React.useState(0);
   const reduced = useDockReducedMotion();
 
   React.useEffect(() => (form?.subscribe ? form.subscribe(() => setSnapshot(form.getSnapshot())) : undefined), [form]);
@@ -2013,6 +2116,8 @@ function SlateSettingsPage({ ctx, feed, callRpc, api, openSession, getLocale, su
   }, [feed]);
   React.useEffect(() => {
     if (snapshot?.status !== 'ready') return;
+    if (savedMinRev > 0 && typeof snapshot.revision === 'number' && snapshot.revision < savedMinRev) return;
+    if (savedMinRev > 0) setSavedMinRev(0);
     const next = resolveSettings(snapshot.value);
     // Follow outside changes while nothing is being edited.
     setInitial((current) => {
@@ -2029,7 +2134,7 @@ function SlateSettingsPage({ ctx, feed, callRpc, api, openSession, getLocale, su
       if (!current || !ldraft || JSON.stringify(ldraft) === JSON.stringify(current)) setLdraft(nextL);
       return nextL;
     });
-  }, [snapshot]);
+  }, [snapshot, savedMinRev]);
 
   // As in DSH-Mem0: the saved message goes away by itself.
   React.useEffect(() => {
@@ -2074,9 +2179,11 @@ function SlateSettingsPage({ ctx, feed, callRpc, api, openSession, getLocale, su
     if (!ops.length) return;
     setResetState({ phase: 'idle', message: '' });
     setState({ phase: 'saving', message: '' });
+    const revAtSave = snapshot?.revision;
     try {
-      const accepted = await form.mutate(ops, snapshot.revision);
+      const accepted = await form.mutate(ops, revAtSave);
       if (accepted) {
+        if (typeof revAtSave === 'number') setSavedMinRev(revAtSave + 1);
         setInitial({ ...draft });
         setRinitial(normalizeRemindDraft(rdraft));
         setLinitial({ ...ldraft });
@@ -2095,9 +2202,11 @@ function SlateSettingsPage({ ctx, feed, callRpc, api, openSession, getLocale, su
     setConfirmReset(false);
     setState({ phase: 'idle', message: '' });
     setResetState({ phase: 'saving', message: '' });
+    const revAtReset = snapshot?.revision;
     try {
-      const accepted = await form.mutate(settingsDedupeOps([...settingsResetOps(), ...remindResetOps(), ...settingsLearnResetOps()]), snapshot.revision);
+      const accepted = await form.mutate(settingsDedupeOps([...settingsResetOps(), ...remindResetOps(), ...settingsLearnResetOps()]), revAtReset);
       if (accepted) {
+        if (typeof revAtReset === 'number') setSavedMinRev(revAtReset + 1);
         setDraft({ ...DEFAULT_SETTINGS });
         setInitial({ ...DEFAULT_SETTINGS });
         setRdraft(remindDefaultDraft());

@@ -220,7 +220,7 @@ async function main() {
       const radios = await sp.locator('[data-slate-refresh] [role=radio]').evaluateAll((els) => els.map((e) => [e.textContent, e.getAttribute('aria-checked')]));
       assert.deepEqual(radios, [['10 s', 'false'], ['30 s', 'false'], ['60 s', 'true'], ['5 min', 'false'], ['Manual', 'false'], ['2 hours', 'false'], ['24 hours', 'true'], ['3 days', 'false']]);
       const toggles = await sp.locator('[role=switch]').evaluateAll((els) => els.map((e) => [e.getAttribute('aria-label'), e.getAttribute('aria-checked')]));
-      assert.deepEqual(toggles, [['Remind the model', 'true'], ['Enable rule learning', 'false'], ['Pause learned rules for now (kept)', 'false'], ['Show a summary when you come back', 'true'], ['Show in status bar', 'true'], ['Show details in the status bar', 'false']], 'no interop toggles without Strata / Mem0');
+      assert.deepEqual(toggles, [['Remind the model', 'false'], ['Enable rule learning', 'false'], ['Pause learned rules for now (kept)', 'false'], ['Show a summary when you come back', 'true'], ['Show in status bar', 'true'], ['Show details in the status bar', 'false']], 'no interop toggles without Strata / Mem0');
       // M10 (§4.9.2) + 0.2.x FR-38: card order, level bar, rule learning card, "when another session has a problem".
       const cards = await sp.locator('.slate-card-title').allInnerTexts();
       assert.deepEqual(cards, ['Remind the model', 'Rule learning', 'Board', 'Refresh', 'Status bar', 'Works with'], 'card order');
@@ -257,6 +257,9 @@ async function main() {
       assert.equal(bar.height, 58);
       assert.equal(bar.weight, '600');
       note('AC-18 M10: card order, level bar (current = solid + hollow centre + halo, Default under Standard), other-session segments');
+
+      // 0.3.0 defaults remindEnabled to false: turn it on for level bar & custom checks.
+      await sp.getByRole('switch', { name: 'Remind the model' }).click();
 
       // Keyboard: arrows / Home / End move between stops; only the current stop is tabbable.
       await sp.locator('.slate-step[data-st=current]').focus();
@@ -308,9 +311,10 @@ async function main() {
       assert.match(await sp.locator('[data-slate-level-line]').innerText(), /^Active: /);
       await shootSettings(page, sp, join(SHOTS_DIR, 'settings-custom-en-light.png'), '[data-slate-remind]');
       await sp.locator('[data-slate-custom-toggle]').click();
-      // Back to Standard so the save checks below start from the defaults.
+      // Back to Standard and default remindEnabled=false so the save checks below start from defaults.
       await sp.locator('.slate-step[data-level=standard]').click();
       await page.waitForFunction(() => document.querySelector('.slate-step[data-level=standard]')?.dataset.st === 'current');
+      await sp.getByRole('switch', { name: 'Remind the model' }).click();
       assert.equal(await sp.locator('.slate-savebar').count(), 0, 'back at the defaults: no save bar');
       note('AC-18 custom: per-kind switches, Custom (from …) line, back to the preset clears it');
       const text = await sp.innerText();
@@ -399,6 +403,7 @@ async function main() {
       assert.equal(await sp.locator('.slate-ok').innerText(), 'Defaults restored');
       patch = await readFile(patchPath, 'utf8');
       assert.equal(/dockDetails: true|refreshSeconds: (?!60\b)/.test(patch), false, `restore defaults unsets every key:\n${patch}`);
+      await page.waitForTimeout(600);
       note('restore defaults: confirm step, all keys unset, Host back to defaults');
 
       // M10 × M8: the new cards write M8's keys; the Host merges them into the effective
@@ -412,14 +417,26 @@ async function main() {
           const total = ms === null ? null : Date.now() - t0;
           assert.notEqual(ms, null, `${label}: never reached the Host snapshot (${JSON.stringify((await rpc(page, 'getSnapshot')).value.settings)})`);
           assert.ok(total <= 1000, `${label}: took ${total} ms (> 1 s)`);
-          await sp.locator('[data-slate-savebar=ok]').waitFor();
+          await sp.locator('[data-slate-savebar=ok]').waitFor({ timeout: 6000 }).catch(async (err) => {
+            const sb = await sp.evaluate(() => {
+              const el = document.querySelector('[data-slate-savebar]');
+              const switches = [...document.querySelectorAll('[data-slate-settings] [role=switch]')].map((s) => [s.getAttribute('aria-label'), s.getAttribute('aria-checked')]);
+              const level = document.querySelector('.slate-steps')?.getAttribute('data-slate-level');
+              const radios = [...document.querySelectorAll('[data-slate-settings] [role=radio][aria-checked="true"]')].map((r) => r.textContent);
+              return { sb: el ? { tone: el.getAttribute('data-slate-savebar'), text: el.innerText } : null, switches, level, radios };
+            });
+            throw new Error(`${label}: state=${JSON.stringify(sb)}`, { cause: err });
+          });
+          await page.waitForTimeout(500);
           return total;
         };
         const hot = {};
+        // 0.3.0 defaults remindEnabled to false: turn it on first so level/custom/wake reach settings.remind.
+        await sp.getByRole('switch', { name: 'Remind the model' }).click();
         await sp.locator('.slate-step[data-level=restrained]').click();
         await sp.getByRole('radio', { name: 'Board only' }).click();
         await sp.getByRole('switch', { name: 'Show a summary when you come back' }).click();
-        hot.level = await saveAndWait('level restrained', (s) => s.remind?.level === 'restrained' && s.remind.types.regress === true && s.remind.types.recon === false && s.remind.types.relay === false && s.remind.custom === false && s.otherSessionAction === 'board' && s.awaySummary === false);
+        hot.level = await saveAndWait('level restrained', (s) => s.remind?.enabled === true && s.remind?.level === 'restrained' && s.remind.types.regress === true && s.remind.types.recon === false && s.remind.types.relay === false && s.remind.custom === false && s.otherSessionAction === 'board' && s.awaySummary === false);
         let patch = await readFile(patchPath, 'utf8');
         assert.match(patch, /remindLevel: restrained/);
         assert.match(patch, /otherSessionAction: board/);
@@ -458,18 +475,17 @@ async function main() {
         await sp.locator('.slate-step[data-level=restrained]').click();
         assert.equal(await sp.locator('[data-slate-wake]').count(), 0);
 
-        // Master switch off: reminders off on the Host, the chosen level kept.
+        // Master switch off (back to 0.3.0 default false): reminders off on the Host, the chosen level kept.
         await sp.getByRole('switch', { name: 'Remind the model' }).click();
         hot.off = await saveAndWait('switch off', (s) => s.remind?.enabled === false && s.remind.level === 'off' && Object.values(s.remind.types).every((on) => on === false));
-        assert.match(await readFile(patchPath, 'utf8'), /remindEnabled: false/);
         assert.match(await readFile(patchPath, 'utf8'), /remindLevel: restrained/, 'the chosen level is kept');
 
         const reset2 = sp.locator('[data-slate-reset]');
         await reset2.click();
         await reset2.click();
-        assert.notEqual(await waitSettings((s) => s.remind?.enabled === true && s.remind.level === 'standard' && s.remind.wake?.first === 30 && s.remind.wake.step === 30 && s.remind.wake.maxHours === 6 && s.remind.wake.max === 5 && s.otherSessionAction === 'send' && s.awaySummary === true), null, 'restore defaults reaches the Host');
+        assert.notEqual(await waitSettings((s) => s.remind?.enabled === false && s.remind.level === 'off' && s.remind.wake?.first === 30 && s.remind.wake.step === 30 && s.remind.wake.maxHours === 6 && s.remind.wake.max === 5 && s.otherSessionAction === 'send' && s.awaySummary === true), null, 'restore defaults reaches the Host');
         patch = await readFile(patchPath, 'utf8');
-        assert.equal(/remindEnabled: false|remindLevel: restrained|otherSessionAction: board|awaySummary: false|remindTypes|remindLoopThreshold|remindWakeFirstMinutes: 15|remindWakeStepMinutes: 0|remindWakeMaxHours: 2|remindWakeMax: 8/.test(patch), false, `restore defaults unsets the reminder keys:\n${patch}`);
+        assert.equal(/remindEnabled: true|remindLevel: restrained|otherSessionAction: board|awaySummary: false|remindTypes|remindLoopThreshold|remindWakeFirstMinutes: 15|remindWakeStepMinutes: 0|remindWakeMaxHours: 2|remindWakeMax: 8/.test(patch), false, `restore defaults unsets the reminder keys:\n${patch}`);
         note('M10 × M8 hot settings: level, custom, back to preset, waking (Active), switch off, restore defaults reach settings.remind on the Host', `${hot.level} / ${hot.custom} / ${hot.preset} / ${hot.wake} / ${hot.off} ms after Save`);
       }
 
@@ -538,6 +554,8 @@ async function main() {
       assert.match(await sp.innerText(), /^Slate\n+监控本机各工作区的会话状态与验证记录，按项目归并；发现问题时提醒正在工作的模型。/);
       if (colorScheme === 'dark') assert.equal(await page.evaluate(() => document.body.hasAttribute('data-ds-dark-theme')), true, 'host dark theme');
       await shootSettings(page, sp, join(SHOTS_DIR, `settings-zh-${colorScheme}.png`));
+      // 0.3.0 defaults remindEnabled to false: turn it on for level / custom / wake checks.
+      await sp.locator('[data-slate-remind]').getByRole('switch').first().click();
       // User 2026-12-03: the three level lines and the Active-only waking block (draft only).
       for (const level of ['restrained', 'active']) {
         await sp.locator(`.slate-step[data-level=${level}]`).click();
@@ -1184,6 +1202,7 @@ async function main() {
     {
       const page = await newPage({ fakeSse: true, height: 2400 });
       const sp = await openSettings(page);
+      await sp.locator('[data-slate-remind]').getByRole('switch').first().click();
       assert.equal(await sp.locator('[data-slate-remind-unloaded]').count(), 0, 'hooks loaded: no note');
       await page.evaluate((s) => window.__slateEmit(s), snapshotWith((s) => ({ ...s, capabilities: { ...s.capabilities, remind: false } })));
       const line = sp.locator('[data-slate-remind] [data-slate-remind-unloaded]');
@@ -1477,28 +1496,18 @@ async function main() {
       await page.waitForFunction(() => document.querySelector('.slate-dock')?.dataset.dwell === 'true');
       assert.equal(await label(), 'Slate · 排查旧版单帧解压截断问题并补充回… needs approval');
       await page.screenshot({ path: join(SHOTS_DIR, 'dock-dwell-en-light.png'), clip: await composerClip(page) });
-      // Hover pauses it: still on show after 9 s.
+      // Hover pauses dwell; old hover card is retired.
       await dock.hover();
       await page.waitForTimeout(Math.max(0, 9000 - (Date.now() - tTrig)));
       assert.equal(await dock.getAttribute('data-dwell'), 'true', 'paused while hovered');
-      const card = page.locator('.slate-dock-card');
-      assert.equal(await card.isVisible(), true);
-      const recentText = await page.locator('[data-slate-recent] .slate-dock-card-item').allInnerTexts();
-      assert.equal(recentText.length, 1);
-      assert.match(recentText[0], /^\d{2}:\d{2} 排查旧版单帧解压截断问题并补充回… needs approval$/);
-      // Card holds still while open (AC-12 style): a new snapshot does not change it.
-      const cardBefore = await card.innerHTML();
-      await emit(snapshotWith((s) => setSession(setSession(s, 'ses_fx06running', { state: 'approval', stateAt: new Date(tTrig).toISOString(), title: '排查旧版单帧解压截断问题并补充回归测试' }), 'ses_fx07running', { state: 'done', doneAt: new Date(Date.now() - 60_000).toISOString(), stateAt: new Date(Date.now() - 60_000).toISOString() })));
-      await page.waitForTimeout(300);
-      assert.equal(await card.innerHTML(), cardBefore, 'hover card frozen while open');
-      await page.screenshot({ path: join(SHOTS_DIR, 'dock-card-en-light.png'), clip: await composerClip(page, 260) });
+      assert.equal(await page.locator('.slate-dock-card').count(), 0, 'retired hover card removed');
       // Leave: the remaining ~8 s continue, then the short line returns.
       await page.mouse.move(5, 5);
       await page.waitForTimeout(300);
       assert.equal(await dock.getAttribute('data-dwell'), 'true', 'remaining time continues after leaving');
       await page.waitForFunction(() => !document.querySelector('.slate-dock')?.dataset.dwell, null, { timeout: 9000 });
       assert.equal(await label(), '1 error');
-      note('AC-17 dwell: full sentence, paused on hover (> 9 s), card frozen, back to the short line after leaving');
+      note('AC-17 dwell: full sentence, paused on hover (> 9 s), retired hover card removed, back to the short line after leaving');
 
       // Flash: a live running → done, fresh.
       await emit(snapshotWith((s) => noRed(setSession(setSession(s, 'ses_fx06running', { state: 'approval', stateAt: new Date(tTrig).toISOString(), title: '排查旧版单帧解压截断问题并补充回归测试' }), 'ses_fx07running', { state: 'running' }))));
@@ -1512,26 +1521,15 @@ async function main() {
       await page.waitForFunction(() => !document.querySelector('.slate-glyph.is-success'), null, { timeout: 9500 });
       note('AC-17 flash: live running → done shows #38bdf8 on the glyph, gone after 8 s');
 
-      // Recent list: newest first; replaced notice kept.
-      await dock.hover();
-      const recent2 = await page.locator('[data-slate-recent] .slate-dock-card-item').allInnerTexts();
-      assert.equal(recent2.length, 2);
-      assert.match(recent2[0], /随手问一个 shell 问题 is done$/);
-      assert.match(recent2[1], /needs approval$/);
-      await page.mouse.move(5, 5);
-
-      // Reload: recent list cleared; old done event does not flash or dwell.
+      // Reload: old done event does not flash or dwell.
       await page.reload({ waitUntil: 'networkidle' });
       await sessionTitleInList.click().catch(() => {});
       await page.locator('.slate-dock').waitFor({ timeout: 20_000 });
       await emit(snapshotWith((s) => noRed(setSession(s, 'ses_fx07running', { state: 'done', live: true, doneAt: new Date(Date.now() - 30_000).toISOString(), stateAt: new Date(Date.now() - 30_000).toISOString() }))));
       await page.waitForTimeout(500);
-      await page.locator('.slate-dock').hover();
-      assert.equal(await page.locator('[data-slate-recent]').count(), 0, 'reload clears the recent list');
       assert.equal(await page.locator('.slate-glyph.is-success').count(), 0, 'reload does not flash');
       assert.equal(await page.locator('.slate-dock').getAttribute('data-dwell'), null);
-      await page.mouse.move(5, 5);
-      note('AC-17 recent list: newest first, replaced notice kept, cleared on reload; reload neither flashes nor dwells');
+      note('AC-17 reload: old done event neither flashes nor dwells');
 
       // dockDetails on: always the full sentence.
       await emit(snapshotWith((s) => s, { dockDetails: true }));
@@ -1544,6 +1542,25 @@ async function main() {
       await page.waitForFunction(() => !document.querySelector('.slate-dock'));
       await emit(snapshotWith());
       await page.locator('.slate-dock').waitFor();
+
+      // Clicking dock opens 4-tab overlay; Escape closes it; zero right-sidebar tab registered; M1 attention lights red dot.
+      assert.equal(await page.locator('[data-sidebar-right-guide-entry="dsh-slate"]').count(), 0, 'right sidebar tab retired');
+      await emit(snapshotWith((s) => {
+        const clean = noRed(s);
+        for (const sess of clean.sessions) {
+          if (['approval', 'question', 'interrupted'].includes(sess.state)) sess.state = 'idle';
+          sess.escalated = false;
+        }
+        return { ...clean, m1Attention: { pendingEdits: 2, conflicts: 0, unsyncedBackfills: 0, total: 2 } };
+      }));
+      await page.locator('.slate-glyph.is-error').waitFor({ timeout: 3000 });
+      assert.equal(await page.locator('.slate-dock-text').innerText(), '2 pending');
+      await dock.click();
+      await page.locator('[data-slate-overlay]').waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await page.locator('[data-slate-ov-tab]').count(), 4, 'overlay has 4 tabs');
+      await page.keyboard.press('Escape');
+      await page.locator('[data-slate-overlay]').waitFor({ state: 'detached', timeout: 5000 });
+      note('M1 overlay smoke: m1Attention red dot, dock click opens 4-tab overlay, Escape closes, no right sidebar tab');
 
       // 0.2.2 (user 2026-12-05, E2): a failing Slate still handles (`failingOwned`, not escalated)
       // is neither red nor counted; one that came straight to you is. Only the failing session
