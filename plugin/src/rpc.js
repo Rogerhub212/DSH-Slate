@@ -24,7 +24,8 @@ import { sessionWorkingDirectory } from './vendor/project-scope.js';
 import { buildDecisionSetupPrompt, listAssistWorkspaces } from './dispatch.js';
 import { isProjectId } from './store.js';
 import { emitDecisionSuperseded, sanitizeExportText } from './slate-context.js';
-import { detectParallelFileConflicts } from './handoff/brief.js';
+import { detectParallelFileConflicts, isConflictDismissed } from './handoff/brief.js';
+import { TURN_NOTICE_MAX_CHARS } from './remind/deliver.js';
 
 export const RPC_PATH = '/api/dsh-slate/rpc';
 export const SSE_PATH = '/api/dsh-slate/events';
@@ -480,6 +481,239 @@ export function createEngineEndpoints(engine) {
     engine.hub.flushNow?.();
     return { sessionId: result.sessionId, replied: Boolean(cause) || others.length > 0, escalated };
 }
+
+  function sanitizeDocItemForOverlay(item) {
+    if (!item || typeof item !== 'object') return item;
+    return {
+      ...item,
+      text: sanitizeExportText(item.text ?? '', 500),
+      ...(item.quote ? { quote: sanitizeExportText(item.quote, 300) } : {}),
+      ...(item.sourceRef ? { sourceRef: sanitizeExportText(item.sourceRef, 120) } : {}),
+    };
+  }
+
+  function sanitizeDocForOverlay(doc) {
+    if (!doc || typeof doc !== 'object') {
+      return { version: 1, spec: [], context: [], decision: [], progress: [] };
+    }
+    return {
+      ...doc,
+      spec: Array.isArray(doc.spec) ? doc.spec.map(sanitizeDocItemForOverlay) : [],
+      context: Array.isArray(doc.context) ? doc.context.map(sanitizeDocItemForOverlay) : [],
+      decision: Array.isArray(doc.decision) ? doc.decision.map(sanitizeDocItemForOverlay) : [],
+      progress: Array.isArray(doc.progress) ? doc.progress.map(sanitizeDocItemForOverlay) : [],
+    };
+  }
+
+  function sanitizeSegmentForOverlay(seg) {
+    if (Array.isArray(seg)) return seg.map(sanitizeDocItemForOverlay);
+    if (!seg || typeof seg !== 'object') return seg;
+    if ('spec' in seg || 'context' in seg || 'decision' in seg || 'progress' in seg) {
+      return sanitizeDocForOverlay(seg);
+    }
+    if ('text' in seg) return sanitizeDocItemForOverlay(seg);
+    return seg;
+  }
+
+  function sanitizeEditForOverlay(edit) {
+    if (!edit || typeof edit !== 'object') return edit;
+    return {
+      ...edit,
+      before: sanitizeSegmentForOverlay(edit.before),
+      after: sanitizeSegmentForOverlay(edit.after),
+      summary: sanitizeExportText(edit.summary ?? '', 200),
+      note: sanitizeExportText(edit.note ?? '', 240),
+      ...(edit.quote ? { quote: sanitizeExportText(edit.quote, 300) } : {}),
+      ...(edit.sourceRef ? { sourceRef: sanitizeExportText(edit.sourceRef, 120) } : {}),
+      delLines: Array.isArray(edit.delLines) ? edit.delLines.map((l) => sanitizeExportText(l, 200)) : [],
+      addLines: Array.isArray(edit.addLines) ? edit.addLines.map((l) => sanitizeExportText(l, 200)) : [],
+      ...(edit.supersededEvent ? {
+        supersededEvent: {
+          ...edit.supersededEvent,
+          oldSummary: sanitizeExportText(edit.supersededEvent.oldSummary ?? '', 300),
+          ...(edit.supersededEvent.replacementSummary
+            ? { replacementSummary: sanitizeExportText(edit.supersededEvent.replacementSummary, 300) }
+            : {}),
+        },
+      } : {}),
+    };
+  }
+
+  function sanitizeHandoffForOverlay(h) {
+    if (!h || typeof h !== 'object') return h;
+    return {
+      ...h,
+      sessionTitle: sanitizeExportText(h.sessionTitle ?? '', 60),
+      backfillNote: sanitizeExportText(h.backfillNote ?? '', 160),
+      items: Array.isArray(h.items)
+        ? h.items.map((it) => ({
+          ...it,
+          text: sanitizeExportText(it.text ?? '', 240),
+          sourceTag: sanitizeExportText(it.sourceTag ?? '', 40),
+        }))
+        : [],
+    };
+  }
+
+  function sanitizeRuleForOverlay(r) {
+    if (!r || typeof r !== 'object') return r;
+    return { ...r, text: sanitizeExportText(r.text ?? '', 240) };
+  }
+
+  function sanitizeInjectionForOverlay(inj) {
+    if (!inj || typeof inj !== 'object') return inj;
+    return {
+      ...inj,
+      summary: sanitizeExportText(inj.summary ?? '', 160),
+      body: sanitizeExportText(inj.body ?? '', 800),
+      reason: sanitizeExportText(inj.reason ?? '', 80),
+    };
+  }
+
+  function sanitizeConflictForOverlay(c) {
+    if (!c || typeof c !== 'object') return c;
+    return {
+      ...c,
+      file: sanitizeExportText(c.file ?? '', 160),
+      sessions: Array.isArray(c.sessions)
+        ? c.sessions.map((s) => ({ ...s, title: sanitizeExportText(s.title ?? '', 48) }))
+        : [],
+    };
+  }
+
+  function knownProjectIdsSet() {
+    const known = new Set([...engine.projects.keys()]);
+    const mountedIter = engine.mountedProjects instanceof Map
+      ? engine.mountedProjects.keys()
+      : (engine.mountedProjects || []);
+    for (const pid of mountedIter) {
+      if (isProjectId(pid)) known.add(pid);
+    }
+    for (const rec of engine.index.values()) {
+      if (!rec.hidden && rec.projectId && isProjectId(rec.projectId)) known.add(rec.projectId);
+    }
+    return known;
+  }
+
+  function aliasesSetOf(projectId) {
+    const out = new Set();
+    if (!projectId) return out;
+    out.add(projectId);
+    const resolved = engine.managedStore?.resolveId?.(projectId);
+    if (resolved) out.add(resolved);
+    for (const a of engine.identity?.aliasesOf?.(projectId) || []) out.add(a);
+    const snap = engine.managedStore?.getSnapshot?.(projectId);
+    if (snap?.projectId) out.add(snap.projectId);
+    for (const a of snap?.meta?.aliases || []) out.add(a);
+    return out;
+  }
+
+  function projectsShareIdentity(pidA, pidB) {
+    if (!pidA || !pidB) return false;
+    if (pidA === pidB) return true;
+    const setA = aliasesSetOf(pidA);
+    const setB = aliasesSetOf(pidB);
+    for (const id of setA) if (setB.has(id)) return true;
+    return false;
+  }
+
+  function requireM1Project(rawProjectId) {
+    if (typeof rawProjectId !== 'string' || !rawProjectId.trim() || !isProjectId(rawProjectId.trim())) {
+      throw rpcError('slate/invalid-project', 'Unknown project');
+    }
+    const pid = rawProjectId.trim();
+    const resolved = engine.managedStore?.resolveId?.(pid) || pid;
+    if (engine.managedStore?.getSnapshot?.(resolved)) return resolved;
+    const known = knownProjectIdsSet();
+    for (const candidate of known) {
+      if (projectsShareIdentity(pid, candidate)) return resolved;
+    }
+    throw rpcError('slate/invalid-project', 'Unknown project');
+  }
+
+  function requirePayloadObject(payload) {
+    if (payload === undefined || payload === null) return {};
+    if (typeof payload !== 'object' || Array.isArray(payload)) {
+      throw rpcError('slate/invalid-params', 'payload must be an object');
+    }
+    return payload;
+  }
+
+  function requireNonEmptyString(val, field) {
+    if (typeof val !== 'string' || !val.trim()) {
+      throw rpcError('slate/invalid-params', `${field} must be a non-empty string`);
+    }
+    return val.trim();
+  }
+
+  function optionalNonEmptyString(val, field) {
+    if (val === undefined || val === null) return '';
+    if (typeof val !== 'string' || !val.trim()) {
+      throw rpcError('slate/invalid-params', `${field} must be a non-empty string when provided`);
+    }
+    return val.trim();
+  }
+
+  async function getOverlayStateHandler(payload) {
+    if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+    const body = requirePayloadObject(payload);
+    const settings = engine.getSettings ? engine.getSettings() : DEFAULT_SETTINGS;
+    let projectId = '';
+    if (body.projectId !== undefined && body.projectId !== null) {
+      projectId = requireM1Project(body.projectId);
+    }
+    const projectIds = knownProjectIdsSet();
+    if (!projectId) {
+      for (const pid of projectIds) {
+        if (engine.managedStore.isManaged(pid)) {
+          projectId = pid;
+          break;
+        }
+      }
+      if (!projectId) projectId = [...projectIds][0] || '';
+    }
+    const projectsList = [...projectIds].map((pid) => ({
+      projectId: pid,
+      name: sanitizeExportText(projectNameOf(pid) || pid, 60),
+      managed: engine.managedStore.isManaged(pid),
+      autonomy: engine.managedStore.getAutonomy(pid, settings.autonomyLevel || 'default'),
+    }));
+    if (!projectId) {
+      return {
+        projectId: null,
+        managed: false,
+        autonomy: settings.autonomyLevel || 'default',
+        doc: { version: 1, spec: [], context: [], decision: [], progress: [] },
+        edits: [],
+        handoffs: [],
+        rules: [],
+        injections: [],
+        conflicts: [],
+        projects: projectsList,
+      };
+    }
+    const state = await engine.managedStore.readProject(projectId);
+    const snap = engine.managedStore.getSnapshot(projectId);
+    const dismissals = state.meta?.conflictDismissals || [];
+    const conflicts = detectParallelFileConflicts(projectId, engine.index, now())
+      .filter((c) => !isConflictDismissed(c, dismissals))
+      .map(sanitizeConflictForOverlay);
+    return {
+      projectId,
+      managed: engine.managedStore.isManaged(projectId),
+      docsDetected: Boolean(snap?.docsDetected),
+      autonomy: state.meta?.autonomy || settings.autonomyLevel || 'default',
+      expectedPassCount: state.meta?.expectedPassCount ?? null,
+      doc: sanitizeDocForOverlay(state.doc),
+      edits: (state.edits || []).map(sanitizeEditForOverlay),
+      handoffs: (state.handoffs || []).map(sanitizeHandoffForOverlay),
+      rules: (state.rules || []).map(sanitizeRuleForOverlay),
+      injections: (state.injections || []).map(sanitizeInjectionForOverlay),
+      conflicts,
+      projects: projectsList,
+    };
+  }
+
   return {
     getSnapshot: () => engine.hub.current(),
 
@@ -1210,215 +1444,224 @@ export function createEngineEndpoints(engine) {
 
     // ---- 0.3.0 M1 status-bar overlay & managed doc endpoints (PR-M1-B) ----
 
-    async getOverlayState(payload = {}) {
-      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const settings = engine.getSettings ? engine.getSettings() : DEFAULT_SETTINGS;
-      let projectId = typeof payload?.projectId === 'string' && payload.projectId.trim() ? payload.projectId.trim() : '';
-      if (projectId && !isProjectId(projectId)) {
-        throw rpcError('slate/invalid-project', 'Unknown project');
-      }
-      const projectIds = new Set([...engine.projects.keys()]);
-      for (const rec of engine.index.values()) {
-        if (!rec.hidden && rec.projectId && isProjectId(rec.projectId)) projectIds.add(rec.projectId);
-      }
-      if (!projectId) {
-        for (const pid of projectIds) {
-          if (engine.managedStore.isManaged(pid)) {
-            projectId = pid;
-            break;
-          }
-        }
-        if (!projectId) projectId = [...projectIds][0] || '';
-      }
-      const projectsList = [...projectIds].map((pid) => ({
-        projectId: pid,
-        name: sanitizeExportText(projectNameOf(pid) || pid, 60),
-        managed: engine.managedStore.isManaged(pid),
-        autonomy: engine.managedStore.getAutonomy(pid, settings.autonomyLevel || 'default'),
-      }));
-      if (!projectId) {
-        return {
-          projectId: null,
-          managed: false,
-          autonomy: settings.autonomyLevel || 'default',
-          doc: { version: 1, spec: [], context: [], decision: [], progress: [] },
-          edits: [],
-          handoffs: [],
-          rules: [],
-          injections: [],
-          conflicts: [],
-          projects: projectsList,
-        };
-      }
-      const state = await engine.managedStore.readProject(projectId);
-      const snap = engine.managedStore.getSnapshot(projectId);
-      const dismissals = new Map((state.meta?.conflictDismissals || []).map((d) => [d.file, d]));
-      const conflicts = detectParallelFileConflicts(projectId, engine.index, now())
-        .filter((c) => !dismissals.has(c.file));
-      return {
-        projectId,
-        managed: engine.managedStore.isManaged(projectId),
-        docsDetected: Boolean(snap?.docsDetected),
-        autonomy: state.meta?.autonomy || settings.autonomyLevel || 'default',
-        expectedPassCount: state.meta?.expectedPassCount ?? null,
-        doc: state.doc,
-        edits: state.edits,
-        handoffs: state.handoffs,
-        rules: state.rules,
-        injections: state.injections,
-        conflicts,
-        projects: projectsList,
-      };
-    },
+    getOverlayState: getOverlayStateHandler,
 
-    async undoDocEdit(payload = {}) {
+    async undoDocEdit(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
-      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
-      const editId = typeof payload.editId === 'string' ? payload.editId.trim() : '';
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const editId = optionalNonEmptyString(body.editId, 'editId');
       const res = await engine.managedStore.undoLastEdit(projectId, editId ? { editId } : {});
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
-      return res;
+      return {
+        ...res,
+        ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc) } : {}),
+        ...(res.undoneEdit ? { undoneEdit: sanitizeEditForOverlay(res.undoneEdit) } : {}),
+      };
     },
 
-    async approvePendingEdit(payload = {}) {
+    async approvePendingEdit(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
-      const editId = typeof payload.editId === 'string' ? payload.editId.trim() : '';
-      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
-      if (!editId) throw rpcError('slate/invalid-params', 'editId is required');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const editId = requireNonEmptyString(body.editId, 'editId');
       const res = await engine.managedStore.approvePendingEdit(projectId, editId);
       if (res.ok && res.edit?.op === 'supersede:decision') {
-        emitDecisionSuperseded(engine.ctx, {
-          projectId,
-          decisionId: res.edit.id,
-          oldSummary: res.edit.delLines?.[0] || res.edit.summary || '',
-          replacementSummary: res.edit.addLines?.[0] || '',
-          at: now(),
-        }, now());
+        const eventAt = now();
+        const evPayload = res.edit.supersededEvent?.decisionId && res.edit.supersededEvent?.oldSummary
+          ? { ...res.edit.supersededEvent, projectId, at: eventAt }
+          : null;
+        if (evPayload) {
+          emitDecisionSuperseded(engine.ctx, evPayload, eventAt);
+        }
       }
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
-      return res;
+      return {
+        ...res,
+        ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc) } : {}),
+        ...(res.edit ? { edit: sanitizeEditForOverlay(res.edit) } : {}),
+      };
     },
 
-    async rejectPendingEdit(payload = {}) {
+    async rejectPendingEdit(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
-      const editId = typeof payload.editId === 'string' ? payload.editId.trim() : '';
-      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
-      if (!editId) throw rpcError('slate/invalid-params', 'editId is required');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const editId = requireNonEmptyString(body.editId, 'editId');
       const res = await engine.managedStore.rejectPendingEdit(projectId, editId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
-      return res;
+      return {
+        ...res,
+        ...(res.edit ? { edit: sanitizeEditForOverlay(res.edit) } : {}),
+      };
     },
 
-    async syncBackfill(payload = {}) {
+    async syncBackfill(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
-      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
-      const handoffId = typeof payload.handoffId === 'string' ? payload.handoffId.trim() : '';
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const handoffId = optionalNonEmptyString(body.handoffId, 'handoffId');
       const res = await engine.managedStore.syncBackfillHandoff(projectId, handoffId || undefined);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
-      return res;
+      return {
+        ...res,
+        ...(res.handoff ? { handoff: sanitizeHandoffForOverlay(res.handoff) } : {}),
+        ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc) } : {}),
+      };
     },
 
-    async addManualRule(payload = {}) {
+    async addManualRule(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
-      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
-      const text = sanitizeExportText(payload.text ?? '', 240);
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const rawText = requireNonEmptyString(body.text, 'text');
+      const text = sanitizeExportText(rawText, 240);
       if (!text) throw rpcError('slate/invalid-params', 'text is required');
       const rules = await engine.managedStore.addRule(projectId, { text, source: 'manual', active: true });
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
-      return { ok: true, rules };
+      return { ok: true, rules: rules.map(sanitizeRuleForOverlay) };
     },
 
-    async toggleRule(payload = {}) {
+    async toggleRule(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
-      const ruleId = typeof payload.ruleId === 'string' ? payload.ruleId.trim() : '';
-      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
-      if (!ruleId || typeof payload.active !== 'boolean') {
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const ruleId = requireNonEmptyString(body.ruleId, 'ruleId');
+      if (typeof body.active !== 'boolean') {
         throw rpcError('slate/invalid-params', 'ruleId and boolean active are required');
       }
-      const res = await engine.managedStore.toggleRule(projectId, ruleId, payload.active);
+      const res = await engine.managedStore.toggleRule(projectId, ruleId, body.active);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
-      return res;
+      return {
+        ...res,
+        ...(res.rule ? { rule: sanitizeRuleForOverlay(res.rule) } : {}),
+        ...(Array.isArray(res.rules) ? { rules: res.rules.map(sanitizeRuleForOverlay) } : {}),
+      };
     },
 
-    async muteInjection(payload = {}) {
+    async muteInjection(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
-      const injectionId = typeof payload.injectionId === 'string' ? payload.injectionId.trim() : '';
-      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
-      if (!injectionId) throw rpcError('slate/invalid-params', 'injectionId is required');
-      const res = await engine.managedStore.muteInjection(projectId, injectionId, payload.muted !== false);
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const injectionId = requireNonEmptyString(body.injectionId, 'injectionId');
+      if (body.muted !== undefined && typeof body.muted !== 'boolean') {
+        throw rpcError('slate/invalid-params', 'muted must be a boolean');
+      }
+      const muted = body.muted === undefined ? true : body.muted;
+      const res = await engine.managedStore.muteInjection(projectId, injectionId, muted);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
-      return res;
+      return {
+        ...res,
+        ...(res.injection ? { injection: sanitizeInjectionForOverlay(res.injection) } : {}),
+      };
     },
 
-    async promoteInjectionToRule(payload = {}) {
+    async promoteInjectionToRule(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
-      const injectionId = typeof payload.injectionId === 'string' ? payload.injectionId.trim() : '';
-      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
-      if (!injectionId) throw rpcError('slate/invalid-params', 'injectionId is required');
-      const text = typeof payload.text === 'string' ? sanitizeExportText(payload.text, 240) : '';
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const injectionId = requireNonEmptyString(body.injectionId, 'injectionId');
+      if (body.text !== undefined && body.text !== null && typeof body.text !== 'string') {
+        throw rpcError('slate/invalid-params', 'text must be a string');
+      }
+      const text = typeof body.text === 'string' ? sanitizeExportText(body.text, 240) : '';
       const res = await engine.managedStore.promoteInjectionToRule(projectId, injectionId, text);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
-      return res;
+      return {
+        ...res,
+        ...(res.rule ? { rule: sanitizeRuleForOverlay(res.rule) } : {}),
+        ...(res.injection ? { injection: sanitizeInjectionForOverlay(res.injection) } : {}),
+      };
     },
 
-    async reinjectReminder(payload = {}) {
+    async reinjectReminder(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
-      const sessionId = typeof payload.sessionId === 'string' ? payload.sessionId.trim() : '';
-      const injectionId = typeof payload.injectionId === 'string' ? payload.injectionId.trim() : '';
-      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
-      if (!sessionId || !injectionId) throw rpcError('slate/invalid-params', 'sessionId and injectionId are required');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const sessionId = requireNonEmptyString(body.sessionId, 'sessionId');
+      const injectionId = requireNonEmptyString(body.injectionId, 'injectionId');
+      if (body.force !== undefined && typeof body.force !== 'boolean') {
+        throw rpcError('slate/invalid-params', 'force must be a boolean');
+      }
+      const rec = requireSession(sessionId);
+      if (!projectsShareIdentity(projectId, rec.projectId)) {
+        throw rpcError('slate/invalid-project', 'Session does not belong to project');
+      }
       const state = await engine.managedStore.readProject(projectId);
       const inj = (state.injections || []).find((i) => i && i.id === injectionId);
       if (!inj) throw rpcError('slate/invalid-params', 'Injection not found');
       if (!engine.deliverer || typeof engine.deliverer.queue !== 'function') {
         return { ok: false, reason: 'deliverer-unavailable' };
       }
-      const text = sanitizeExportText(inj.body || inj.summary || '', 800);
+      const text = sanitizeExportText(inj.body || inj.summary || '', TURN_NOTICE_MAX_CHARS);
       if (!text) return { ok: false, reason: 'empty-notice' };
-      const queued = engine.deliverer.queue(sessionId, {
+      const rawNotice = {
         role: 'user',
         id: `re_${injectionId}_${now()}`,
         content: [{ type: 'text', text }],
         source: { kind: 'dsh-slate', form: 'notice', purpose: 'reinject', injectionId },
-      });
+      };
+      const reserved = typeof engine.deliverer.reserveTurnNotice === 'function'
+        ? engine.deliverer.reserveTurnNotice(sessionId, rawNotice, {
+          key: injectionId,
+          allowRepeat: body.force === true,
+          maxChars: TURN_NOTICE_MAX_CHARS,
+        })
+        : { ok: true, notice: rawNotice };
+      if (!reserved.ok) {
+        return { ok: false, reason: reserved.reason };
+      }
+      const queued = engine.deliverer.queue(sessionId, reserved.notice);
       return { ok: Boolean(queued) };
     },
 
-    async resolveFileConflict(payload = {}) {
+    async resolveFileConflict(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
-      const file = sanitizeExportText(payload.file ?? '', 160);
-      const action = payload.action === 'ignore' || payload.action === 'pause-suggestion' ? payload.action : 'ack';
-      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const rawFile = requireNonEmptyString(body.file, 'file');
+      const file = sanitizeExportText(rawFile, 160);
       if (!file) throw rpcError('slate/invalid-params', 'file is required');
-      const meta = await engine.managedStore.recordConflictDismissal(projectId, file, action);
+      const allowedActions = new Set(['ack', 'ignore', 'pause-suggestion']);
+      let action = 'ack';
+      if (body.action !== undefined) {
+        if (typeof body.action !== 'string' || !allowedActions.has(body.action)) {
+          throw rpcError('slate/invalid-params', 'action must be ack, ignore, or pause-suggestion');
+        }
+        action = body.action;
+      }
+      const active = detectParallelFileConflicts(projectId, engine.index, now()).find((c) => c.file === file);
+      const sessionIds = active
+        ? active.sessions.map((s) => s.sessionId)
+        : (Array.isArray(body.sessionIds) ? body.sessionIds : []);
+      const latestConflictAt = active
+        ? active.sessions.reduce((m, s) => Math.max(m, s.at || 0), 0)
+        : (typeof body.conflictAt === 'number' && Number.isFinite(body.conflictAt) ? body.conflictAt : now());
+      const meta = await engine.managedStore.recordConflictDismissal(projectId, file, action, {
+        sessionIds,
+        latestConflictAt,
+      });
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
-      return { ok: true, dismissals: meta.conflictDismissals };
+      return {
+        ok: true,
+        dismissals: (meta.conflictDismissals || []).map((d) => ({ ...d, file: sanitizeExportText(d.file ?? '', 160) })),
+      };
     },
 
-    async setAutonomy(payload = {}) {
+    async setAutonomy(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const projectId = typeof payload.projectId === 'string' ? payload.projectId.trim() : '';
-      const autonomy = payload.autonomy;
-      if (!isProjectId(projectId)) throw rpcError('slate/invalid-project', 'Invalid projectId');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const autonomy = body.autonomy;
       if (autonomy !== 'auto' && autonomy !== 'default' && autonomy !== 'confirm' && autonomy !== null) {
         throw rpcError('slate/invalid-params', 'autonomy must be auto, default, confirm, or null');
       }

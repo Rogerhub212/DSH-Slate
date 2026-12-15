@@ -79,24 +79,43 @@ export function detectParallelFileConflicts(projectId, index, nowMs = Date.now()
   return conflicts;
 }
 
-function collectBackfill({ projectId, sessionId, index, nowMs }) {
+export function isConflictDismissed(conflict, dismissals) {
+  if (!conflict || !Array.isArray(dismissals) || dismissals.length === 0) return false;
+  const d = dismissals.find((item) => item && item.file === conflict.file);
+  if (!d) return false;
+  const conflictSessions = (conflict.sessions || []).map((s) => s.sessionId).filter(Boolean);
+  const dismissedSessions = new Set(Array.isArray(d.sessionIds) ? d.sessionIds : []);
+  const latestAt = (conflict.sessions || []).reduce((m, s) => Math.max(m, s.at || 0), 0);
+  if (dismissedSessions.size === 0 || conflictSessions.some((id) => !dismissedSessions.has(id))) {
+    return false;
+  }
+  if (d.action === 'ignore') return true;
+  const cutoff = Math.max(d.at || 0, d.latestConflictAt || 0);
+  return latestAt <= cutoff;
+}
+
+function collectBackfill({ projectId, sessionId, index, projects }) {
   if (!projectId || projectId === UNASSIGNED_ID || !index) return [];
+  const currentRec = sessionId ? index.get(sessionId) : null;
   const peers = [...index.values()]
     .filter((r) => r && !r.hidden && r.id !== sessionId && r.projectId === projectId)
     .sort((a, b) => (b.lastEventAt || b.updatedAt || 0) - (a.lastEventAt || a.updatedAt || 0));
 
   const out = [];
   for (const peer of peers.slice(0, 3)) {
-    const at = peer.lastEventAt || peer.updatedAt || 0;
+    const peerAt = peer.lastEventAt || peer.updatedAt || 0;
     const title = sanitizeExportText(peer.eventTitle || peer.listTitle || peer.firstUserText || peer.id, 40);
     const evList = Array.isArray(peer.evidence) ? peer.evidence : [];
     const latestEv = evList[evList.length - 1];
     if (latestEv) {
+      const evAt = (typeof latestEv.at === 'number' && Number.isFinite(latestEv.at) && latestEv.at > 0)
+        ? latestEv.at
+        : peerAt;
       const evSummary = sanitizeExportText(latestEv.summary || latestEv.command || '', 110);
       if (evSummary) {
         out.push({
           kind: 'evidence',
-          at,
+          at: evAt,
           text: `${title}: ${evSummary} (exit ${latestEv.exitCode ?? 0})`,
           sourceTag: 'recent-capture',
         });
@@ -106,7 +125,7 @@ function collectBackfill({ projectId, sessionId, index, nowMs }) {
       if (prog) {
         out.push({
           kind: 'progress',
-          at,
+          at: peerAt,
           text: `${title}: ${prog}`,
           sourceTag: 'recent-capture',
         });
@@ -115,11 +134,27 @@ function collectBackfill({ projectId, sessionId, index, nowMs }) {
     if (peer.state === 'error' || peer.state === 'failing' || peer.state === 'interrupted') {
       out.push({
         kind: 'issue',
-        at,
+        at: peerAt,
         text: `${title} ended with ${peer.state}`,
         sourceTag: 'session-state',
       });
     }
+  }
+
+  let bestCommit = projects?.get?.(projectId)?.lastCommit || currentRec?.lastCommit || null;
+  for (const peer of peers) {
+    if (peer.lastCommit && peer.lastCommit.at > (bestCommit?.at || 0)) {
+      bestCommit = peer.lastCommit;
+    }
+  }
+  if (bestCommit && Number.isFinite(bestCommit.at) && bestCommit.at > 0) {
+    const subj = sanitizeExportText(bestCommit.subject || '', 90);
+    out.push({
+      kind: 'commit',
+      at: bestCommit.at,
+      text: subj ? `Recent commit: ${subj}` : 'Recent git commit',
+      sourceTag: 'git-commit',
+    });
   }
   return out;
 }
@@ -136,9 +171,13 @@ export function buildHandoffBrief({
   managedStore,
   identity,
   index,
+  projects = null,
   nowMs = Date.now(),
   maxChars = HANDOFF_MAX_CHARS,
 }) {
+  const effectiveMax = Math.max(0, Math.min(HANDOFF_MAX_CHARS, Math.floor(maxChars)));
+  if (effectiveMax < 60) return null;
+
   const rec = sessionId && index ? index.get(sessionId) : null;
   const cwd = explicitCwd || rec?.cwd || session?.cwd || '';
   let projectId = explicitPid || rec?.projectId || '';
@@ -155,23 +194,26 @@ export function buildHandoffBrief({
   }
   const doc = snap?.doc || { spec: [], context: [], decision: [], progress: [] };
   const rules = Array.isArray(snap?.rules) ? snap.rules.filter((r) => r && r.active !== false) : [];
-  const docUpdatedAt = snap?.meta?.updatedAt || 0;
 
-  const backfill = collectBackfill({ projectId, sessionId, index, nowMs });
-  const conflicts = detectParallelFileConflicts(projectId, index, nowMs);
+  const backfill = collectBackfill({ projectId, sessionId, index, projects });
+  const dismissals = snap?.meta?.conflictDismissals || [];
+  const conflicts = detectParallelFileConflicts(projectId, index, nowMs)
+    .filter((c) => !isConflictDismissed(c, dismissals));
 
   const activeProgress = (doc.progress || []).filter((p) => p && p.status !== 'superseded');
   const activeDecisions = (doc.decision || []).filter((d) => d && d.status !== 'superseded');
   const activeSpecs = (doc.spec || []).filter((s) => s && s.status !== 'superseded');
 
-  const newerCapture = backfill.some((b) => b.at > docUpdatedAt);
-  const docStale = !managed || !docUpdatedAt || (nowMs - docUpdatedAt > BACKFILL_STALE_MS);
-  const needsBackfill = (docStale || newerCapture || activeProgress.length === 0)
-    && backfill.some((b) => b.kind === 'evidence' || b.kind === 'progress');
+  const latestProg = activeProgress[activeProgress.length - 1];
+  const progressUpdatedAt = snap?.meta?.progressUpdatedAt || latestProg?.updatedAt || latestProg?.createdAt || 0;
+
+  const newerCapture = backfill.some((b) => b.at > progressUpdatedAt);
+  const docStale = activeProgress.length === 0 || !progressUpdatedAt || (nowMs - progressUpdatedAt > BACKFILL_STALE_MS);
+  const hasStageBackfill = backfill.some((b) => b.kind === 'evidence' || b.kind === 'progress' || b.kind === 'commit');
+  const needsBackfill = (docStale || newerCapture) && hasStageBackfill;
 
   const items = [];
   // 1. Stage
-  const latestProg = activeProgress[activeProgress.length - 1];
   if (latestProg && !needsBackfill) {
     items.push({
       section: 'stage',
@@ -180,15 +222,27 @@ export function buildHandoffBrief({
       isBackfill: false,
     });
   } else if (needsBackfill) {
-    const bf = backfill.find((b) => b.kind === 'evidence' || b.kind === 'progress');
-    if (bf) {
+    const primary = backfill.find((b) => (b.kind === 'evidence' || b.kind === 'progress') && (docStale || b.at > progressUpdatedAt))
+      || backfill.find((b) => b.kind === 'commit' && (docStale || b.at > progressUpdatedAt))
+      || backfill.find((b) => b.kind === 'evidence' || b.kind === 'progress' || b.kind === 'commit');
+    if (primary) {
       items.push({
         section: 'stage',
-        text: sanitizeExportText(bf.text, 180),
-        sourceTag: bf.sourceTag,
+        text: sanitizeExportText(primary.text, 180),
+        sourceTag: primary.sourceTag,
         isBackfill: true,
       });
-    } else if (latestProg) {
+    }
+    const commitBf = backfill.find((b) => b.kind === 'commit' && (docStale || b.at > progressUpdatedAt));
+    if (commitBf && commitBf !== primary) {
+      items.push({
+        section: 'stage',
+        text: sanitizeExportText(commitBf.text, 140),
+        sourceTag: commitBf.sourceTag,
+        isBackfill: true,
+      });
+    }
+    if (!primary && latestProg) {
       items.push({
         section: 'stage',
         text: sanitizeExportText(latestProg.text, 180),
@@ -251,18 +305,25 @@ export function buildHandoffBrief({
     ? { stage: '当前阶段', redline: '定死约定', issue: '未决与冲突' }
     : { stage: 'Current stage', redline: 'Agreed rules', issue: 'Open & conflicts' };
 
-  const lines = [HANDOFF_DECLARATION[lang]];
+  const header = HANDOFF_DECLARATION[lang];
+  const lines = [header];
+  const includedItems = [];
   for (const it of items) {
     const line = `- [${labels[it.section]}] ${it.text} (${it.sourceTag})`;
     const candidate = `${lines.join('\n')}\n${line}`;
-    if (Array.from(candidate).length > maxChars) break;
+    if (Array.from(candidate).length > effectiveMax) continue;
     lines.push(line);
+    includedItems.push(it);
   }
-  if (lines.length === 1) {
-    lines.push(`- [${labels[items[0].section]}] ${items[0].text}`);
+  if (includedItems.length === 0) {
+    const first = items[0];
+    const avail = effectiveMax - Array.from(header).length - 1;
+    if (avail < 12) return null;
+    lines.push(clampChars(`- [${labels[first.section]}] ${first.text} (${first.sourceTag})`, avail));
+    includedItems.push(first);
   }
-  const text = clampChars(lines.join('\n'), maxChars);
-  const backfilled = items.some((i) => i.isBackfill);
+  const text = clampChars(lines.join('\n'), effectiveMax);
+  const backfilled = includedItems.some((i) => i.isBackfill);
   const id = `ho_${createHash('sha256').update(`${projectId}:${sessionId}:${nowMs}`).digest('hex').slice(0, 12)}`;
   const sessionTitle = sanitizeExportText(rec?.eventTitle || rec?.listTitle || rec?.firstUserText || sessionId, 60);
 
@@ -275,7 +336,7 @@ export function buildHandoffBrief({
     backfilled,
     backfillNote: backfilled ? (zh ? '文档落后，已自动附带最近捕捉进度与测试证据' : 'Backfilled from recent captures') : '',
     synced: false,
-    items,
+    items: includedItems,
     text,
     notice: {
       role: 'user',
@@ -286,7 +347,9 @@ export function buildHandoffBrief({
         form: NOTICE_FORM,
         purpose: 'handoff',
         handoffId: id,
-        summary: zh ? `交接：${snap?.meta?.name || projectId}` : `Handoff: ${snap?.meta?.name || projectId}`,
+        summary: zh
+          ? (backfilled ? '新对话首轮交接（含自动补齐）' : '新对话首轮交接')
+          : (backfilled ? 'First-turn project handoff (backfilled)' : 'First-turn project handoff'),
       },
     },
   };
@@ -297,7 +360,7 @@ export function buildHandoffBrief({
  * Injects at most once per session and only when no other plugin notice occupies this step.
  */
 export function createHandoffPlanner(deps) {
-  const { managedStore, identity, index, getSettings } = deps;
+  const { managedStore, identity, index, projects = null, getSettings } = deps;
   const now = typeof deps.now === 'function' ? deps.now : Date.now;
   const onHandoff = typeof deps.onHandoff === 'function' ? deps.onHandoff : null;
   /** Session ids already checked/served so later steps cost O(1). */
@@ -310,7 +373,7 @@ export function createHandoffPlanner(deps) {
     }
   }
 
-  return function planStepHandoff(sid, session, messages) {
+  return function planStepHandoff(sid, session, messages, stepOpts = {}) {
     if (!sid || settled.has(sid)) return null;
     if (getSettings?.()?.handoffEnabled === false) return null;
     const rec = index ? index.get(sid) : null;
@@ -322,14 +385,19 @@ export function createHandoffPlanner(deps) {
     const hasExistingSlateNotice = list.some((m) => m?.source?.kind === NOTICE_SOURCE_KIND && m?.source?.form === NOTICE_FORM);
     if (hasExistingSlateNotice) return null;
 
+    const maxChars = Number.isFinite(stepOpts?.maxChars)
+      ? Math.min(HANDOFF_MAX_CHARS, stepOpts.maxChars)
+      : HANDOFF_MAX_CHARS;
+
     const brief = buildHandoffBrief({
       sessionId: sid,
       session,
       managedStore,
       identity,
       index,
+      projects,
       nowMs: now(),
-      maxChars: HANDOFF_MAX_CHARS,
+      maxChars,
     });
     markSettled(sid);
     if (!brief) return null;

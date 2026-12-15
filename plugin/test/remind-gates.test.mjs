@@ -15,6 +15,18 @@ test('X2: steer( and send(…next-turn) are caught anywhere; tools.register only
   assert.match(probe('agent.steer(n)', DELIVER_FILE).join(), /steer\(/);
   assert.match(probe('ctx.tools.register({})').join(), /tools\.register/);
   assert.deepEqual(probe('ctx.tools.register({})', WRITE_TOOLS_FILE), [], 'allowed in write-tools.js');
+  assert.match(
+    probe("const tools = [{ name: 'slate_propose' }, { name: 'slate_record' }, { name: 'extra_tool' }]; tools.map((t) => ctx.tools.register(t));", WRITE_TOOLS_FILE).join(),
+    /X2.*unexpected tool/,
+  );
+  assert.match(
+    probe("ctx.tools.register(a); ctx.tools.register(b); ctx.tools.register(c);", WRITE_TOOLS_FILE).join(),
+    /X2.*excess tools\.register/,
+  );
+  assert.match(
+    probe("on('agent/pre-step', f, true); on('agent/pre-step', g, true);", DELIVER_FILE).join(),
+    /X2.*duplicate agent\/pre-step/,
+  );
   assert.match(probe("ctx.systemPrompt.section('x')").join(), /systemPrompt/);
   assert.match(probe("ctx.systemPrompt.section('x')", WRITE_TOOLS_FILE).join(), /systemPrompt/);
   assert.match(probe("ctx.on('system-prompt/assemble', f)").join(), /assemble/);

@@ -82,6 +82,30 @@ export function checkRemindGates(files) {
     for (const [re, label] of X20) if (re.test(text)) out.push(`X20 ${rel}: ${label}`);
 
     const code = stripComments(text);
+
+    // X2 registration count limits inside allowed files.
+    if (isDeliver) {
+      for (const [evRe, evLabel] of [
+        [/\bon\(\s*['"`]agent\/pre-step['"`]/g, 'agent/pre-step'],
+        [/\bon\(\s*['"`]tools\/post-execute['"`]/g, 'tools/post-execute'],
+        [/\bon\(\s*['"`]agent\/turn-stopping['"`]/g, 'agent/turn-stopping'],
+        [/\bon\(\s*['"`]agent\/created['"`]/g, 'agent/created'],
+      ]) {
+        const count = (code.match(evRe) || []).length;
+        if (count > 1) out.push(`X2 ${rel}: duplicate ${evLabel} listener (${count} > 1)`);
+      }
+    }
+    if (isWriteTools) {
+      const regCalls = (code.match(/\btools\.register\s*\(/g) || []).length;
+      const looped = /\.(?:map|forEach)\s*\([\s\S]*?tools\.register\s*\(|for\s*\([\s\S]*?tools\.register\s*\(/.test(code);
+      if (regCalls > 2 || (looped && regCalls > 1)) {
+        out.push(`X2 ${rel}: excess tools.register calls (${regCalls})`);
+      }
+      const toolNames = [...code.matchAll(/\bname\s*:\s*['"`]([^'"`]+)['"`]/g)].map((m) => m[1]);
+      if (toolNames.length > 2 || toolNames.some((n) => n !== 'slate_propose' && n !== 'slate_record')) {
+        out.push(`X2 ${rel}: unexpected tool registrations (${toolNames.join(', ')})`);
+      }
+    }
     // X22: out-of-session LLM calls only in src/learn/llm.js, with purpose and without sessionId.
     if (!isLlm) {
       for (const [re, label] of X22_STREAM) {

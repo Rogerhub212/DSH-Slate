@@ -45,10 +45,81 @@ export const IDLE_WAIT_MS = 60000;
  * @param {object} ctx
  * @param {{ setTimer?: typeof setTimeout, clearTimer?: typeof clearTimeout }} [opts]
  */
+export const TURN_NOTICE_MAX_CHARS = 800;
+
+function noticeTextChars(notice) {
+  const c = notice?.content;
+  const text = typeof c === 'string'
+    ? c
+    : (Array.isArray(c) ? c.map((p) => (typeof p?.text === 'string' ? p.text : '')).join('\n') : '');
+  return Array.from(text).length;
+}
+
+function clampNoticeChars(notice, maxChars) {
+  if (!notice || typeof notice !== 'object') return notice;
+  if (!Array.isArray(notice.content) || !notice.content[0] || typeof notice.content[0].text !== 'string') return notice;
+  const chars = Array.from(notice.content[0].text);
+  if (chars.length <= maxChars) return notice;
+  const clamped = maxChars <= 1
+    ? chars.slice(0, Math.max(0, maxChars)).join('')
+    : `${chars.slice(0, maxChars - 1).join('').trimEnd()}…`;
+  return {
+    ...notice,
+    content: [{ ...notice.content[0], text: clamped }, ...notice.content.slice(1)],
+  };
+}
+
 export function createDeliverer(ctx, { setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   const stats = { inject: 0, followup: 0, failed: 0, idleTimeouts: 0 };
   /** sessionId → calls waiting for its idle. */
   const waiting = new Map();
+  /** sessionId → { queuedChars, sentIds } shared across handoff & manual reinject. */
+  const turnNotices = new Map();
+  function getTurnState(sessionId) {
+    let st = turnNotices.get(sessionId);
+    if (!st) {
+      st = { queuedChars: 0, sentIds: new Set() };
+      turnNotices.set(sessionId, st);
+      while (turnNotices.size > 500) turnNotices.delete(turnNotices.keys().next().value);
+    }
+    return st;
+  }
+  function reserveTurnNotice(sessionId, notice, { key = '', allowRepeat = false, maxChars = TURN_NOTICE_MAX_CHARS } = {}) {
+    if (!sessionId || !notice) return { ok: false, reason: 'invalid' };
+    const st = getTurnState(sessionId);
+    if (key && !allowRepeat && st.sentIds.has(key)) {
+      return { ok: false, reason: 'already-sent' };
+    }
+    const remaining = Math.max(0, maxChars - st.queuedChars);
+    if (remaining < 24) {
+      return { ok: false, reason: 'turn-budget-exceeded' };
+    }
+    const bounded = clampNoticeChars(notice, remaining);
+    const used = noticeTextChars(bounded);
+    if (used === 0) return { ok: false, reason: 'empty-notice' };
+    st.queuedChars += used;
+    if (key) st.sentIds.add(key);
+    return { ok: true, notice: bounded, remaining: Math.max(0, maxChars - st.queuedChars) };
+  }
+  function notePreStep(sessionId, activeMessages = []) {
+    if (!sessionId) return TURN_NOTICE_MAX_CHARS;
+    const st = getTurnState(sessionId);
+    let inMsgChars = 0;
+    for (const m of activeMessages) {
+      if (m?.source?.kind === 'dsh-slate' && m?.source?.form === 'notice') {
+        inMsgChars += noticeTextChars(m);
+        const key = m.source.injectionId || m.source.handoffId || m.id || '';
+        if (key) st.sentIds.add(key);
+      }
+    }
+    const used = Math.max(inMsgChars, st.queuedChars);
+    st.queuedChars = 0;
+    return Math.max(0, TURN_NOTICE_MAX_CHARS - used);
+  }
+  function markNoticeSent(sessionId, key) {
+    if (!sessionId || !key) return;
+    getTurnState(sessionId).sentIds.add(key);
+  }
   const agents = () => {
     try {
       return ctx.get?.('agents') || null;
@@ -200,6 +271,9 @@ export function createDeliverer(ctx, { setTimer = setTimeout, clearTimer = clear
     onStatus,
     onGone,
     dispose,
+    reserveTurnNotice,
+    notePreStep,
+    markNoticeSent,
     /** Calls waiting for an idle (tests). */
     waitingCount: () => [...waiting.values()].reduce((n, list) => n + list.length, 0),
     /** Queue for the session's next step; never wakes an idle session (P22). */
@@ -261,9 +335,11 @@ export function mountReminderHooks(ctx, engine, deliverer, opts = {}) {
         return src && typeof src === 'object' && src.form === 'notice' && src.kind !== 'dsh-slate';
       });
       const hasSlateNotice = activeList.some((m) => m?.source?.kind === 'dsh-slate' && m?.source?.form === 'notice');
-      if (!hasOtherNotice && !hasSlateNotice && typeof opts?.handoffPlanner === 'function') {
-        const handoffNotice = opts.handoffPlanner(sid, agent?.session || null, activeList);
+      const remainingChars = deliverer?.notePreStep ? deliverer.notePreStep(sid, activeList) : TURN_NOTICE_MAX_CHARS;
+      if (!hasOtherNotice && !hasSlateNotice && remainingChars >= 24 && typeof opts?.handoffPlanner === 'function') {
+        const handoffNotice = opts.handoffPlanner(sid, agent?.session || null, activeList, { maxChars: remainingChars });
         if (handoffNotice) {
+          deliverer?.markNoticeSent?.(sid, handoffNotice.source?.handoffId || handoffNotice.id || '');
           outMessages = [...activeList, handoffNotice];
         }
       }

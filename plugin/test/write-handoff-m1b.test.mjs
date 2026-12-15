@@ -8,6 +8,7 @@ import test from 'node:test';
 
 import { createSlateEngine } from '../index.js';
 import { createManagedDocStore } from '../src/docs/managed-store.js';
+import { applyUndoEdit } from '../src/docs/undo.js';
 import { createUserMessageCache } from '../src/docs/user-messages.js';
 import { mountWriteTools, SLATE_TOOL_NAMES } from '../src/docs/write-tools.js';
 import { buildHandoffBrief, createHandoffPlanner, HANDOFF_MAX_CHARS } from '../src/handoff/brief.js';
@@ -167,16 +168,34 @@ test('write-tools: static 2 tools, SPEC quote enforcement, test-count guard, sup
       quote: 'Use PostgreSQL',
       userMessageId: 'um-spec-1',
     }, exec);
-    await propose.execute({
+    // Unquoted supersede creating active replacement must be blocked (P1-3).
+    const blockedSuper = JSON.parse(await propose.execute({
       section: 'decision',
       action: 'supersede',
       id: 'dec-legacy-json',
       text: 'Superseded JSON choice',
       replacementSummary: 'Use PostgreSQL primary store',
+    }, exec));
+    assert.equal(blockedSuper.blocked, true);
+    assert.equal(blockedSuper.reason, 'empty-quote');
+
+    const okSuper = JSON.parse(await propose.execute({
+      section: 'decision',
+      action: 'supersede',
+      id: 'dec-legacy-json',
+      text: 'Superseded JSON choice',
+      replacementSummary: 'Use PostgreSQL primary store',
+      quote: 'Use PostgreSQL',
+      userMessageId: 'um-spec-1',
       keywords: ['json', 'postgres'],
-    }, exec);
+    }, exec));
+    assert.equal(okSuper.ok, true);
     await new Promise((r) => setImmediate(r));
-    assert.equal(emitted.some((e) => e.name === 'slate/decision-superseded' && e.payload.version === 1), true);
+    const supEv = emitted.find((e) => e.name === 'slate/decision-superseded');
+    assert.equal(supEv?.payload?.version, 1);
+    assert.equal(supEv?.payload?.decisionId, 'dec-legacy-json');
+    assert.equal(supEv?.payload?.oldSummary, 'Old JSON storage choice');
+    assert.equal(supEv?.payload?.replacementSummary, 'Use PostgreSQL primary store');
     assert.equal(emitted.some((e) => e.name === 'slate/milestone-completed'), false);
 
     // 5. Confirm autonomy queues pending edit into edits.json without mutating doc.json until approved.
@@ -410,6 +429,337 @@ test('M1 RPC endpoints: overlay state, autonomy, undo conflict, approve/reject, 
     await ep.resolveFileConflict({ projectId: pid, file: 'src/app.js', action: 'ack' });
     const state2 = await ep.getOverlayState({ projectId: pid });
     assert.equal(state2.conflicts.length, 0);
+
+    engine.dispose();
+  });
+});
+
+test('review regressions P0-1/P1-3/P1-4/P1-5/P1-6/P1-7: locks, quotes, host evidence truth, approval conflicts, and exact events', async () => {
+  await withTempDir(async (dir) => {
+    const repo = makeFakeRepo(dir);
+    const emitted = [];
+    const ctx = {
+      emit: (name, payload) => emitted.push({ name, payload }),
+      tools: { register: () => () => {} },
+    };
+    const managedStore = createManagedDocStore({ dshHome: dir, now: () => 1700000000000 });
+    const userMessageCache = createUserMessageCache({ dshHome: dir, now: () => 1700000000000 });
+    const identity = createIdentityResolver({ now: () => 1700000000000 });
+    const resolved = await identity.resolveCwd(repo);
+    const pid = resolved.projectId;
+    const index = createSessionIndex();
+    const sid = 'sess-reg-1';
+    const rec = index.ensure(sid);
+    rec.projectId = pid;
+    rec.cwd = repo;
+
+    userMessageCache.record(sid, { id: 'um-1', seq: 1, at: 1000, text: 'Switch storage to PostgreSQL only' });
+    let defPropose;
+    let defRecord;
+    const toolCtx = {
+      emit: ctx.emit,
+      tools: {
+        register(def) {
+          if (def.name === 'slate_propose') defPropose = def;
+          if (def.name === 'slate_record') defRecord = def;
+          return () => {};
+        },
+      },
+    };
+    mountWriteTools(toolCtx, {
+      managedStore,
+      userMessageCache,
+      identity,
+      index,
+      getSettings: () => ({ ...DEFAULT_SETTINGS }),
+      now: () => 1700000000000,
+    });
+    const exec = { agent: { id: sid, session: { id: sid, cwd: repo } } };
+
+    // P1-3: decision update without id / nonexistent id rejected; doc & edits stay empty.
+    const updMissingId = await defPropose.execute({ section: 'decision', action: 'update', text: 'Bypass add' }, exec);
+    assert.match(updMissingId, /failed/);
+    const updNoTarget = await defPropose.execute({ section: 'decision', action: 'update', id: 'dec-missing', text: 'Bypass add' }, exec);
+    assert.match(updNoTarget, /not found/);
+    const snap0 = await managedStore.readProject(pid);
+    assert.equal(snap0.doc.decision.length, 0);
+    assert.equal(snap0.edits.length, 0);
+
+    // P1-4: Host-captured failed evidence (40 pass, exit 1) overrides forged model args (# pass 66), while non-completed note succeeds!
+    assert.equal(JSON.parse(await defRecord.execute({ text: 'Init baseline', evidence: '50/50 passed', completed: true }, exec)).ok, true);
+    rec.evidence = [{ id: 'ev-fail', status: 'failed', exitCode: 1, counts: { passed: 40, total: 64 } }];
+    const forgedComplete = JSON.parse(await defRecord.execute({
+      text: 'Claim done despite real failure',
+      evidence: '# pass 66\n# fail 1\n[exit code: 1]',
+      completed: true,
+    }, exec));
+    assert.equal(forgedComplete.blocked, true);
+    assert.equal(forgedComplete.reason, 'test-count-regressed');
+    assert.equal(forgedComplete.observedPassed, 40);
+
+    // Ordinary progress record (!completed) with lower passing count must NOT be blocked and must NOT lower expectedPassCount.
+    const wipRecord = JSON.parse(await defRecord.execute({
+      text: 'WIP fixed partial tests',
+      evidence: '40/64 passed',
+      completed: false,
+    }, exec));
+    assert.equal(wipRecord.ok, true);
+    assert.equal(wipRecord.expectedPassCount, 50);
+
+    // Even with empty host rec.evidence, # fail 1 / [exit code: 1] in args cannot pass completed gate.
+    rec.evidence = [];
+    const argFail = JSON.parse(await defRecord.execute({
+      text: 'Arg fail test',
+      evidence: '# pass 66\n# fail 1\n[exit code: 1]',
+      completed: true,
+    }, exec));
+    assert.equal(argFail.blocked, true);
+    assert.equal(argFail.reason, 'tests-failing');
+
+    // P1-5: slate_propose cannot lower expectedPassCount; stored in doc.json contextMeta too.
+    const lowerBlocked = JSON.parse(await defPropose.execute({
+      section: 'context',
+      text: 'Lower pass bar',
+      expectedPassCount: 10,
+    }, exec));
+    assert.equal(lowerBlocked.blocked, true);
+    assert.equal(lowerBlocked.reason, 'cannot-lower-expected-pass-count');
+    const afterLower = await managedStore.readProject(pid);
+    assert.equal(afterLower.doc.contextMeta.expectedPassCount, 50);
+
+    // P0-1 & P1-6: Confirm pending edit vs concurrent apply, then approval conflict -> cannot be undone!
+    await managedStore.setAutonomy(pid, 'confirm');
+    const pendSpec = JSON.parse(await defPropose.execute({
+      section: 'spec',
+      text: 'Spec B from session A',
+      quote: 'Switch storage to PostgreSQL only',
+    }, exec));
+    assert.equal(pendSpec.status, 'pending');
+
+    // Concurrent direct doc write happens while pendSpec is pending.
+    await managedStore.mutateDoc(pid, (doc) => {
+      doc.spec.push({ id: 'sp-conc', text: 'Spec C written concurrently', source: 'user-quote', status: 'active', createdAt: 1, updatedAt: 1 });
+    }, { targetPath: 'spec' });
+
+    const conflictApprove = await managedStore.approvePendingEdit(pid, pendSpec.editId);
+    assert.equal(conflictApprove.ok, false);
+    assert.equal(conflictApprove.reason, 'conflict');
+    const afterConflict = await managedStore.readProject(pid);
+    assert.equal(afterConflict.doc.spec.some((s) => s.text.includes('Spec C')), true, 'concurrent C preserved');
+    const conflictedEntry = afterConflict.edits.find((e) => e.id === pendSpec.editId);
+    assert.equal(conflictedEntry.status, 'conflict');
+    assert.equal(conflictedEntry.conflictKind, 'approval');
+
+    // P1-6: applyUndoEdit & undoLastEdit refuse approval-conflict (and legacy bare status:'conflict').
+    assert.equal(applyUndoEdit(afterConflict.doc, conflictedEntry).reason, 'not-applied');
+    assert.equal(applyUndoEdit(afterConflict.doc, { ...conflictedEntry, conflictKind: undefined }).reason, 'not-applied');
+    assert.equal(applyUndoEdit(afterConflict.doc, { targetFile: 'doc.json', targetPath: 'spec', afterHash: conflictedEntry.baseHash, before: [] }).ok, false);
+    const undoAttempt = await managedStore.undoLastEdit(pid, { editId: pendSpec.editId });
+    assert.equal(undoAttempt.ok, false);
+
+    // P1-5 & P1-7: Approval re-checks expectedPassCount and emits accurate supersede event (actual decisionId + replacementSummary).
+    await managedStore.setAutonomy(pid, 'auto');
+    await defPropose.execute({
+      section: 'decision',
+      action: 'add',
+      id: 'dec-real-id',
+      text: 'Initial SQLite choice',
+      quote: 'Switch storage to PostgreSQL only',
+    }, exec);
+    await managedStore.setAutonomy(pid, 'confirm');
+    const pendComplete = JSON.parse(await defRecord.execute({ text: 'Done 55', evidence: '55/55 passed', completed: true }, exec));
+    await managedStore.mutateDoc(pid, () => {}, { expectedPassCount: 60, recordEdit: false });
+    const recheckBlocked = await managedStore.approvePendingEdit(pid, pendComplete.editId);
+    assert.equal(recheckBlocked.ok, false);
+    assert.equal(recheckBlocked.reason, 'test-count-regressed');
+
+    const pendSuper = JSON.parse(await defPropose.execute({
+      section: 'decision',
+      action: 'supersede',
+      text: 'Replace SQLite',
+      replacementSummary: 'PostgreSQL only store',
+      quote: 'Switch storage to PostgreSQL only',
+    }, exec));
+    const eng = createSlateEngine({
+      emit: ctx.emit,
+      get: () => undefined,
+    }, { dshHome: dir, setTimer: () => null });
+    await eng.managedStore.preloadAll();
+    eng.projects.set(pid, { name: 'PrivateName', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    const approvedSuper = await eng.endpoints.approvePendingEdit({ projectId: pid, editId: pendSuper.editId });
+    assert.equal(approvedSuper.ok, true);
+    await new Promise((r) => setImmediate(r));
+    const apprEv = emitted.find((e) => e.name === 'slate/decision-superseded' && e.payload.decisionId === 'dec-real-id');
+    assert.ok(apprEv, 'approval path emits real decisionId dec-real-id');
+    assert.equal(apprEv.payload.oldSummary, 'Initial SQLite choice');
+    assert.equal(apprEv.payload.replacementSummary, 'PostgreSQL only store');
+    eng.dispose();
+  });
+});
+
+test('review regressions P0-2/P1-8/P1-9/P1-10/P1-11: cross-project isolation, git/24h backfill, 800-char trim consistency, full sanitization, strict RPCs', async () => {
+  await withTempDir(async (dir) => {
+    const nowMs = 1700200000000;
+    const staleAt = nowMs - 26 * 3600 * 1000;
+    const queued = [];
+    const ctx = {
+      get: (n) => (n === 'agents'
+        ? {
+          get: (sid) => ({
+            id: sid,
+            session: { id: sid },
+            status: 'idle',
+            inject(nObj) { queued.push({ sid, nObj }); },
+          }),
+        }
+        : undefined),
+    };
+    const engine = createSlateEngine(ctx, {
+      dshHome: dir,
+      getSettings: () => ({ ...DEFAULT_SETTINGS }),
+      now: () => nowMs,
+      setTimer: () => null,
+    });
+    await engine.managedStore.preloadAll();
+
+    const pidA = 'paaaa111122223333';
+    const pidB = 'pbbbb111122223333';
+    const pidUnmanaged = 'pcccc111122223333';
+
+    engine.projects.set(pidA, {
+      name: 'SecretClientRepo',
+      kind: 'git',
+      mode: 'auto',
+      goal: null,
+      revision: 0,
+      lastCommit: { at: nowMs - 30000, subject: 'Fix auth on /Users/alice/secret/repo.js sk-1234567890abcdef' },
+    });
+    engine.projects.set(pidB, { name: 'OtherProject', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidUnmanaged, { name: 'UnmanagedWithHistory', kind: 'cwd', mode: 'auto', goal: null, revision: 0 });
+
+    const sA = engine.index.ensure('sess-a');
+    sA.projectId = pidA;
+    sA.cwd = '/Users/alice/work/a';
+    sA.turn = 1;
+    sA.firstUserText = 'Continue';
+
+    const sAPeer = engine.index.ensure('sess-a-peer');
+    sAPeer.projectId = pidA;
+    sAPeer.lastEventAt = nowMs - 1000;
+    sAPeer.changes = { top: ['src/shared.js'] };
+    sAPeer.live = true;
+    sAPeer.evidence = [{ id: 'ev-a', summary: '9 passed sk-secret1234567890abcd', exitCode: 0, at: nowMs - 5000 }];
+
+    const sB = engine.index.ensure('sess-b');
+    sB.projectId = pidB;
+
+    const sHidden = engine.index.ensure('sess-hidden');
+    sHidden.projectId = pidA;
+    sHidden.hidden = true;
+
+    const sUnman = engine.index.ensure('sess-unman');
+    sUnman.projectId = pidUnmanaged;
+    sUnman.evidence = [{ id: 'ev-u', summary: '10 passed', exitCode: 0, at: nowMs - 1000 }];
+
+    // P1-8: Old progress (>24h) even after meta.updatedAt was refreshed by addRule still triggers backfill with git commit!
+    const staleStore = createManagedDocStore({ dshHome: dir, now: () => staleAt });
+    await staleStore.mutateDoc(pidA, (doc) => {
+      doc.progress.push({ id: 'pr-old', text: 'Old stage from /Users/alice/dev/app.js', source: 'user', status: 'active', createdAt: staleAt, updatedAt: staleAt });
+    }, { targetPath: 'progress' });
+    await engine.managedStore.preloadAll();
+    // Bump meta.updatedAt to nowMs via addRule (must NOT overwrite stale progressUpdatedAt)
+    await engine.managedStore.addRule(pidA, { text: 'Initial rule at nowMs' });
+    const metaCheck = await engine.managedStore.readProject(pidA);
+    assert.equal(metaCheck.meta.updatedAt, nowMs);
+    assert.equal(metaCheck.meta.progressUpdatedAt, staleAt);
+    const brief = buildHandoffBrief({
+      sessionId: 'sess-a',
+      managedStore: engine.managedStore,
+      index: engine.index,
+      projects: engine.projects,
+      nowMs,
+    });
+    assert.ok(brief);
+    assert.equal(brief.backfilled, true);
+    assert.ok(brief.text.includes('Recent commit:') || brief.text.includes('9 passed'));
+    assert.equal(brief.text.includes('/Users/alice'), false);
+    assert.equal(brief.text.includes('sk-1234567890abcdef'), false);
+    assert.equal(brief.notice.source.summary.includes('SecretClientRepo'), false, 'P1-9: no private project name in summary');
+
+    // P1-8: Unmanaged project with existing index session & captured evidence STILL gets null brief.
+    assert.equal(buildHandoffBrief({
+      sessionId: 'sess-unman-new',
+      projectId: pidUnmanaged,
+      managedStore: engine.managedStore,
+      index: engine.index,
+      projects: engine.projects,
+      nowMs,
+    }), null);
+
+    // P1-10: 800-char clamping keeps `items` and `backfilled` strictly matching what was actually sent!
+    await engine.managedStore.mutateDoc(pidA, (doc) => {
+      doc.decision.push({ id: 'd-long-1', text: 'D1 '.padEnd(140, 'x'), source: 'user-quote', status: 'active', createdAt: nowMs, updatedAt: nowMs });
+      doc.decision.push({ id: 'd-long-2', text: 'D2 '.padEnd(140, 'y'), source: 'user-quote', status: 'active', createdAt: nowMs, updatedAt: nowMs });
+      doc.progress = [{ id: 'pr-fresh', text: 'Current stage '.padEnd(160, 'z'), source: 'agent', status: 'active', createdAt: nowMs, updatedAt: nowMs }];
+    });
+    // Add peer conflict so an issue item with isBackfill:true gets pushed past the tight maxChars limit:
+    const sAConf2 = engine.index.ensure('sess-a-conf2');
+    sAConf2.projectId = pidA;
+    sAConf2.live = true;
+    sAConf2.lastEventAt = nowMs - 2000;
+    sAConf2.changes = { top: ['src/shared.js'] };
+    const tightBrief = buildHandoffBrief({
+      sessionId: 'sess-a',
+      managedStore: engine.managedStore,
+      index: engine.index,
+      projects: engine.projects,
+      nowMs,
+      maxChars: 240,
+    });
+    assert.ok(tightBrief);
+    assert.ok(Array.from(tightBrief.text).length <= 240);
+    assert.equal(tightBrief.items.every((it) => tightBrief.text.includes(it.text.slice(0, 30))), true, 'items only contains sent items');
+    assert.equal(tightBrief.backfilled, tightBrief.items.some((i) => i.isBackfill));
+
+    // P1-9: getOverlayState sanitizes nested doc, edits (before/after), handoffs, rules, injections.
+    await engine.managedStore.addRule(pidA, { text: 'Rule with C:\\Users\\bob\\secret.key sk-secret1234567890abcd' });
+    await engine.managedStore.appendInjection(pidA, { id: 'inj-sec', sessionId: 'sess-a', summary: 'Summary /Users/alice/p', body: 'Body token=sk-secret1234567890abcd /Users/alice/key', reason: 'handoff' });
+    const overlay = await engine.endpoints.getOverlayState({ projectId: pidA });
+    const serialized = JSON.stringify({ doc: overlay.doc, edits: overlay.edits, handoffs: overlay.handoffs, rules: overlay.rules, injections: overlay.injections });
+    assert.equal(serialized.includes('/Users/alice'), false);
+    assert.equal(serialized.includes('C:\\Users\\bob'), false);
+    assert.equal(serialized.includes('sk-secret1234567890abcd'), false);
+
+    // P0-2 & P1-10 & P1-11: reinjectReminder cross-project / hidden / dedup / force & strict param checks.
+    const ep = engine.endpoints;
+    await assert.rejects(() => ep.getOverlayState({ projectId: 'p0000000000000000' }), (e) => e.code === 'slate/invalid-project');
+    await assert.rejects(() => ep.undoDocEdit({ projectId: pidA, editId: 123 }), (e) => e.code === 'slate/invalid-params');
+    await assert.rejects(() => ep.syncBackfill({ projectId: pidA, handoffId: false }), (e) => e.code === 'slate/invalid-params');
+    await assert.rejects(() => ep.muteInjection({ projectId: pidA, injectionId: 'inj-sec', muted: 'false' }), (e) => e.code === 'slate/invalid-params');
+    await assert.rejects(() => ep.resolveFileConflict({ projectId: pidA, file: 'src/shared.js', action: 'invalid-action' }), (e) => e.code === 'slate/invalid-params');
+
+    // Cross-project & hidden reinject rejection:
+    await assert.rejects(() => ep.reinjectReminder({ projectId: pidA, sessionId: 'sess-b', injectionId: 'inj-sec' }), (e) => e.code === 'slate/invalid-project');
+    await assert.rejects(() => ep.reinjectReminder({ projectId: pidA, sessionId: 'sess-hidden', injectionId: 'inj-sec' }), (e) => e.code === 'slate/session-not-found');
+
+    // Same-project reinject works once; duplicate without force blocked, with force allowed within 800 budget.
+    const firstReinj = await ep.reinjectReminder({ projectId: pidA, sessionId: 'sess-a', injectionId: 'inj-sec' });
+    assert.equal(firstReinj.ok, true);
+    const dupReinj = await ep.reinjectReminder({ projectId: pidA, sessionId: 'sess-a', injectionId: 'inj-sec' });
+    assert.equal(dupReinj.ok, false);
+    assert.equal(dupReinj.reason, 'already-sent');
+    const forceReinj = await ep.reinjectReminder({ projectId: pidA, sessionId: 'sess-a', injectionId: 'inj-sec', force: true });
+    assert.equal(forceReinj.ok, true);
+
+    // P1-11: resolveFileConflict binds to current conflict sessions/time; a new session later resurfaces conflict.
+    await ep.resolveFileConflict({ projectId: pidA, file: 'src/shared.js', action: 'ack' });
+    assert.equal((await ep.getOverlayState({ projectId: pidA })).conflicts.length, 0);
+    const sANewPeer = engine.index.ensure('sess-a-new-peer');
+    sANewPeer.projectId = pidA;
+    sANewPeer.live = true;
+    sANewPeer.lastEventAt = nowMs + 1000;
+    sANewPeer.changes = { top: ['src/shared.js'] };
+    assert.equal((await ep.getOverlayState({ projectId: pidA })).conflicts.length, 1);
 
     engine.dispose();
   });

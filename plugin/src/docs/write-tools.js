@@ -30,27 +30,55 @@ function makeItemId(prefix, seed) {
   return `${prefix}_${createHash('sha256').update(seed).digest('hex').slice(0, 10)}`;
 }
 
+function parseRawEvidence(rawEvidence) {
+  const src = typeof rawEvidence === 'string' ? rawEvidence : '';
+  if (!src.trim()) return null;
+  const counts = parseTestCounts(src);
+  const exitMatch = src.match(/\[exit code:\s*(-?\d+)\]/i);
+  const explicitExit = exitMatch ? Number(exitMatch[1]) : null;
+  const failMatch = src.match(/^[#ℹ]\s*fail\s+(\d+)\s*$/im)
+    || src.match(/\b(\d+)\s+fail(?:ed|ing)\b/i);
+  const explicitFail = failMatch ? Number(failMatch[1]) : null;
+  const passed = counts && Number.isInteger(counts.passed) ? counts.passed : null;
+  const total = counts && Number.isInteger(counts.total) ? counts.total : null;
+  if (passed === null && explicitExit === null && explicitFail === null) return null;
+  const failed = explicitFail !== null
+    ? explicitFail
+    : (passed !== null && total !== null ? Math.max(0, total - passed) : 0);
+  const exitCode = explicitExit !== null ? explicitExit : (failed > 0 ? 1 : 0);
+  const status = (exitCode !== 0 || failed > 0) ? 'failed' : (passed !== null ? 'passed' : 'unknown');
+  return { passed, total, failed, exitCode, status, source: 'evidence' };
+}
+
 function effectiveEvidenceCounts(rawEvidence, rec) {
-  const fromArg = typeof rawEvidence === 'string' && rawEvidence.trim()
-    ? parseTestCounts(rawEvidence)
-    : null;
-  if (fromArg && Number.isInteger(fromArg.passed)) {
-    return { ...fromArg, source: 'evidence' };
-  }
   const list = Array.isArray(rec?.evidence) ? rec.evidence : [];
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const ev = list[i];
-    if (ev?.counts && Number.isInteger(ev.counts.passed)) {
-      return {
-        passed: ev.counts.passed,
-        failed: ev.counts.failed ?? 0,
-        skipped: ev.counts.skipped ?? 0,
-        exitCode: ev.exitCode ?? 0,
-        source: 'session-evidence',
-      };
+    if (!ev || typeof ev !== 'object') continue;
+    const hasCounts = ev.counts && Number.isInteger(ev.counts.passed);
+    const failedStatus = ev.status === 'failed' || (typeof ev.exitCode === 'number' && ev.exitCode !== 0);
+    if (hasCounts || failedStatus) {
+      const passed = hasCounts ? ev.counts.passed : null;
+      const total = hasCounts && Number.isInteger(ev.counts.total) ? ev.counts.total : passed;
+      const exitCode = typeof ev.exitCode === 'number' ? ev.exitCode : (ev.status === 'failed' ? 1 : 0);
+      const failed = failedStatus
+        ? Math.max(1, total !== null && passed !== null ? Math.max(0, total - passed) : 1)
+        : (total !== null && passed !== null ? Math.max(0, total - passed) : 0);
+      const status = failedStatus || failed > 0 || exitCode !== 0 ? 'failed' : 'passed';
+      return { passed, total, failed, exitCode, status, source: 'session-evidence' };
     }
   }
-  return fromArg;
+  return parseRawEvidence(rawEvidence);
+}
+
+function isCleanPassCounts(counts) {
+  return Boolean(
+    counts
+    && counts.status === 'passed'
+    && Number.isInteger(counts.passed)
+    && (counts.failed ?? 0) === 0
+    && (counts.exitCode ?? 0) === 0,
+  );
 }
 
 async function resolveProjectForExec(exec, { identity, index }) {
@@ -98,11 +126,6 @@ export function createWriteTools(deps) {
   const onMutation = typeof deps.onMutation === 'function' ? deps.onMutation : () => {};
   const now = typeof deps.now === 'function' ? deps.now : Date.now;
 
-  function autonomyOf(projectId) {
-    const fallback = getSettings?.()?.autonomyLevel || 'default';
-    return managedStore.getAutonomy(projectId, fallback);
-  }
-
   async function runPropose(args, exec) {
     const section = typeof args?.section === 'string' ? args.section.trim() : '';
     const action = typeof args?.action === 'string' && args.action.trim() ? args.action.trim() : 'add';
@@ -121,9 +144,17 @@ export function createWriteTools(deps) {
     if (!target.ok) return `slate_propose failed: ${target.error}`;
     const { projectId, aliases, name, sessionId, rec } = target;
 
+    const explicitId = typeof args?.id === 'string' && args.id.trim() ? args.id.trim() : '';
+    if (action === 'update' && !explicitId) {
+      return `slate_propose failed: id is required for ${section} update.`;
+    }
+
+    const replacementSummary = sanitizeExportText(args?.replacementSummary ?? cleanText, 300);
     const quote = typeof args?.quote === 'string' ? args.quote.trim() : '';
     const userMessageId = typeof args?.userMessageId === 'string' ? args.userMessageId.trim() : '';
-    const needsQuote = section === 'spec' || (section === 'decision' && action === 'add');
+    const createsNewActiveDecision = section === 'decision'
+      && (action === 'add' || (action === 'supersede' && Boolean(replacementSummary)));
+    const needsQuote = section === 'spec' || createsNewActiveDecision;
 
     let quoteCheck = { ok: false, matchedMessageId: null };
     if (needsQuote || quote || userMessageId) {
@@ -142,38 +173,67 @@ export function createWriteTools(deps) {
       }
     }
 
-    const t = now();
-    const explicitId = typeof args?.id === 'string' && args.id.trim() ? args.id.trim() : '';
-    const itemId = explicitId || makeItemId(
-      section === 'decision' ? 'dec' : (section === 'spec' ? 'sp' : 'ctx'),
-      `${projectId}:${section}:${cleanText}:${t}`,
-    );
-    const replacementSummary = sanitizeExportText(args?.replacementSummary ?? cleanText, 300);
     const expectedPassCount = Number.isInteger(args?.expectedPassCount) && args.expectedPassCount >= 0
       ? args.expectedPassCount
       : null;
+    if (args?.expectedPassCount !== undefined && expectedPassCount === null) {
+      return 'slate_propose rejected: expectedPassCount must be a non-negative integer.';
+    }
+    const keywords = Array.isArray(args?.keywords) ? args.keywords : undefined;
 
-    let supersededOldSummary = '';
-    const applyToDraft = (draft) => {
-      const list = Array.isArray(draft[section]) ? draft[section] : [];
+    const tx = await managedStore.transactDocEdit(projectId, ({ doc, meta, expectedPassCount: currentExpected, now: t }) => {
+      if (section === 'context' && expectedPassCount !== null && currentExpected !== null && expectedPassCount < currentExpected) {
+        return {
+          ok: false,
+          blocked: true,
+          reason: 'cannot-lower-expected-pass-count',
+          expectedPassCount: currentExpected,
+          message: `Cannot lower expectedPassCount from ${currentExpected} to ${expectedPassCount} via slate_propose.`,
+        };
+      }
+
+      const list = Array.isArray(doc[section]) ? doc[section] : [];
+      const beforeSeg = readDocSegment(doc, section);
+      let itemId = explicitId || makeItemId(
+        section === 'decision' ? 'dec' : (section === 'spec' ? 'sp' : 'ctx'),
+        `${projectId}:${section}:${cleanText}:${t}`,
+      );
+      let supersededOldSummary = '';
+      let supersededEvent = null;
+      let delLines = [];
+      let addLines = [];
+
       if (action === 'supersede') {
         const idx = explicitId
           ? list.findIndex((it) => it && it.id === explicitId)
           : list.findLastIndex((it) => it && it.status !== 'superseded');
-        if (idx < 0) return null;
-        supersededOldSummary = list[idx].text;
+        if (idx < 0) {
+          return {
+            ok: false,
+            errorText: `slate_propose failed: target item not found in ${section} for supersede.`,
+          };
+        }
+        const targetItem = list[idx];
+        const actualTargetId = targetItem.id;
+        itemId = actualTargetId;
+        supersededOldSummary = targetItem.text;
+        const willCreateReplacement = Boolean(replacementSummary && replacementSummary !== targetItem.text);
+        const repId = willCreateReplacement
+          ? makeItemId('dec', `${projectId}:rep:${replacementSummary}:${t}`)
+          : null;
         list[idx] = {
-          ...list[idx],
+          ...targetItem,
           status: 'superseded',
           supersededAt: t,
           updatedAt: t,
+          ...(repId ? { supersededBy: repId } : {}),
         };
-        if (replacementSummary && replacementSummary !== list[idx].text) {
-          list[idx].supersededBy = makeItemId('dec', `${projectId}:rep:${replacementSummary}:${t}`);
+        delLines = [sanitizeExportText(targetItem.text, 200)];
+        if (willCreateReplacement && repId) {
           list.push({
-            id: list[idx].supersededBy,
+            id: repId,
             text: replacementSummary,
-            source: quoteCheck.ok ? 'user-quote' : 'user',
+            source: quoteCheck.ok ? 'user-quote' : 'agent',
             status: 'active',
             createdAt: t,
             updatedAt: t,
@@ -181,108 +241,129 @@ export function createWriteTools(deps) {
             ...(quoteCheck.matchedMessageId ? { userMessageId: quoteCheck.matchedMessageId } : {}),
             ...(sessionId ? { sessionId } : {}),
           });
+          addLines = [sanitizeExportText(replacementSummary, 200)];
         }
-        return draft;
-      }
-
-      if (action === 'update' && explicitId) {
-        const idx = list.findIndex((it) => it && it.id === explicitId);
-        if (idx >= 0) {
-          list[idx] = {
-            ...list[idx],
-            text: cleanText,
-            source: quoteCheck.ok ? 'user-quote' : (list[idx].source || 'agent'),
-            updatedAt: t,
-            ...(quote ? { quote: sanitizeExportText(quote, 300) } : {}),
-            ...(quoteCheck.matchedMessageId ? { userMessageId: quoteCheck.matchedMessageId } : {}),
+        if (section === 'decision') {
+          supersededEvent = {
+            projectId,
+            decisionId: actualTargetId,
+            oldSummary: supersededOldSummary,
+            replacementSummary: willCreateReplacement ? replacementSummary : '',
+            ...(keywords ? { keywords } : {}),
           };
-          return draft;
         }
+      } else if (action === 'update') {
+        const idx = list.findIndex((it) => it && it.id === explicitId);
+        if (idx < 0) {
+          return {
+            ok: false,
+            errorText: `slate_propose failed: target item ${explicitId} not found in ${section} for update.`,
+          };
+        }
+        delLines = [sanitizeExportText(list[idx].text, 200)];
+        list[idx] = {
+          ...list[idx],
+          text: cleanText,
+          source: quoteCheck.ok ? 'user-quote' : (list[idx].source || 'agent'),
+          updatedAt: t,
+          ...(quote ? { quote: sanitizeExportText(quote, 300) } : {}),
+          ...(quoteCheck.matchedMessageId ? { userMessageId: quoteCheck.matchedMessageId } : {}),
+        };
+        addLines = [sanitizeExportText(cleanText, 200)];
+      } else {
+        list.push({
+          id: itemId,
+          text: cleanText,
+          source: quoteCheck.ok ? 'user-quote' : (section === 'context' ? 'code-usage' : 'agent'),
+          status: 'active',
+          createdAt: t,
+          updatedAt: t,
+          ...(quote ? { quote: sanitizeExportText(quote, 300) } : {}),
+          ...(quoteCheck.matchedMessageId ? { userMessageId: quoteCheck.matchedMessageId } : {}),
+          ...(sessionId ? { sessionId } : {}),
+        });
+        addLines = [sanitizeExportText(cleanText, 200)];
       }
 
-      list.push({
-        id: itemId,
-        text: cleanText,
-        source: quoteCheck.ok ? 'user-quote' : (section === 'context' ? 'code-usage' : 'agent'),
-        status: 'active',
-        createdAt: t,
-        updatedAt: t,
-        ...(quote ? { quote: sanitizeExportText(quote, 300) } : {}),
-        ...(quoteCheck.matchedMessageId ? { userMessageId: quoteCheck.matchedMessageId } : {}),
-        ...(sessionId ? { sessionId } : {}),
-      });
-      return draft;
-    };
+      if (delLines.length === 0 && addLines.length === 0) {
+        const afterSeg = readDocSegment(doc, section);
+        delLines = beforeSeg
+          .filter((b) => !afterSeg.some((a) => a.id === b.id && a.text === b.text && a.status === b.status))
+          .map((b) => sanitizeExportText(b.text, 200));
+        addLines = afterSeg
+          .filter((a) => !beforeSeg.some((b) => b.id === a.id && b.text === a.text && b.status === a.status))
+          .map((a) => sanitizeExportText(a.text, 200));
+      }
 
-    const currentSnap = await managedStore.readProject(projectId);
-    const beforeSeg = readDocSegment(currentSnap.doc, section);
-    const simulated = applyToDraft(structuredClone(currentSnap.doc));
-    if (!simulated) {
-      return `slate_propose failed: target item not found in ${section} for supersede.`;
+      const summary = `${action} ${section}: ${sanitizeExportText(cleanText || supersededOldSummary, 100)}`;
+      const fallbackAutonomy = getSettings?.()?.autonomyLevel || 'default';
+      const autonomy = meta.autonomy || fallbackAutonomy;
+      const editMeta = {
+        targetPath: section,
+        op: `${action}:${section}`,
+        sessionId,
+        source: 'agent',
+        sourceKind: quoteCheck.ok ? 'user-quote' : 'code-usage',
+        sourceRef: quoteCheck.matchedMessageId || sessionId || '',
+        quote: quote ? sanitizeExportText(quote, 300) : '',
+        userMessageId: quoteCheck.matchedMessageId || null,
+        summary,
+        note: summary,
+        delLines,
+        addLines,
+        aliases,
+        name,
+        ...(supersededEvent ? { supersededEvent } : {}),
+        ...(section === 'context' && expectedPassCount !== null ? { expectedPassCount } : {}),
+      };
+
+      return {
+        ok: true,
+        mode: autonomy === 'confirm' ? 'pending' : 'apply',
+        targetPath: section,
+        doc,
+        editMeta,
+        itemId,
+      };
+    });
+
+    if (!tx.ok) {
+      if (tx.blocked) {
+        return JSON.stringify({
+          ok: false,
+          blocked: true,
+          reason: tx.reason,
+          ...(tx.expectedPassCount !== undefined ? { expectedPassCount: tx.expectedPassCount } : {}),
+          message: tx.message,
+        });
+      }
+      return tx.errorText || `slate_propose failed: ${tx.reason || 'aborted'}`;
     }
-    const afterSeg = readDocSegment(simulated, section);
-    const delLines = beforeSeg
-      .filter((b) => !afterSeg.some((a) => a.id === b.id && a.text === b.text && a.status === b.status))
-      .map((b) => sanitizeExportText(b.text, 200));
-    const addLines = afterSeg
-      .filter((a) => !beforeSeg.some((b) => b.id === a.id && b.text === a.text && b.status === a.status))
-      .map((a) => sanitizeExportText(a.text, 200));
 
-    const summary = `${action} ${section}: ${sanitizeExportText(cleanText || supersededOldSummary, 100)}`;
-    const editMeta = {
-      targetPath: section,
-      op: `${action}:${section}`,
-      sessionId,
-      source: 'agent',
-      sourceKind: quoteCheck.ok ? 'user-quote' : 'code-usage',
-      sourceRef: quoteCheck.matchedMessageId || sessionId || '',
-      quote: quote ? sanitizeExportText(quote, 300) : '',
-      userMessageId: quoteCheck.matchedMessageId || null,
-      summary,
-      note: summary,
-      delLines,
-      addLines,
-      aliases,
-      name,
-      ...(section === 'context' && expectedPassCount !== null ? { expectedPassCount } : {}),
-    };
-
-    const autonomy = autonomyOf(projectId);
-    if (autonomy === 'confirm') {
-      const pending = await managedStore.recordPendingEdit(projectId, {
-        ...editMeta,
-        afterDoc: simulated,
-      });
+    if (tx.status === 'pending') {
       onMutation(projectId);
       return JSON.stringify({
         ok: true,
         status: 'pending',
-        editId: pending.edit.id,
+        editId: tx.edit.id,
         projectId,
         section,
         message: 'Queued pending user confirmation in Slate popover.',
       });
     }
 
-    const res = await managedStore.mutateDoc(projectId, (draft) => applyToDraft(draft) || draft, editMeta);
-    if (section === 'decision' && action === 'supersede' && supersededOldSummary) {
-      emitDecisionSuperseded(ctx, {
-        projectId,
-        decisionId: explicitId || itemId,
-        oldSummary: supersededOldSummary,
-        replacementSummary,
-        keywords: Array.isArray(args?.keywords) ? args.keywords : undefined,
-        at: t,
-      }, t);
+    if (tx.edit?.supersededEvent) {
+      const eventAt = tx.edit.at || now();
+      emitDecisionSuperseded(ctx, { ...tx.edit.supersededEvent, at: eventAt }, eventAt);
     }
     onMutation(projectId);
     return JSON.stringify({
       ok: true,
       status: 'applied',
-      editId: res.edit?.id || null,
+      editId: tx.edit?.id || null,
       projectId,
       section,
-      itemId,
+      itemId: tx.itemId || tx.edit?.supersededEvent?.decisionId || explicitId || null,
       ...(quoteCheck.matchedMessageId ? { matchedMessageId: quoteCheck.matchedMessageId } : {}),
     });
   }
@@ -300,103 +381,130 @@ export function createWriteTools(deps) {
     const cleanEvidence = sanitizeExportText(evidenceRaw, 300);
     const completed = args?.completed === true;
     const counts = effectiveEvidenceCounts(evidenceRaw, rec);
-    const expectedPassCount = managedStore.getExpectedPassCount(projectId);
 
-    if (expectedPassCount !== null && expectedPassCount > 0) {
-      if (counts && Number.isInteger(counts.passed) && counts.passed < expectedPassCount) {
-        return JSON.stringify({
-          ok: false,
-          blocked: true,
-          reason: 'test-count-regressed',
-          expectedPassCount,
-          observedPassed: counts.passed,
-          message: `Blocked completion record: observed ${counts.passed} passing tests, below expected count ${expectedPassCount}. Run full verification before marking complete.`,
-        });
+    const tx = await managedStore.transactDocEdit(projectId, ({ doc, meta, expectedPassCount, now: t }) => {
+      if (completed) {
+        if (counts && (!isCleanPassCounts(counts))) {
+          if (expectedPassCount !== null && expectedPassCount > 0 && Number.isInteger(counts.passed) && counts.passed < expectedPassCount) {
+            return {
+              ok: false,
+              blocked: true,
+              reason: 'test-count-regressed',
+              expectedPassCount,
+              observedPassed: counts.passed,
+              message: `Blocked completion record: observed ${counts.passed} passing tests, below expected count ${expectedPassCount}. Run full verification before marking complete.`,
+            };
+          }
+          return {
+            ok: false,
+            blocked: true,
+            reason: 'tests-failing',
+            ...(expectedPassCount !== null ? { expectedPassCount } : {}),
+            ...(Number.isInteger(counts.passed) ? { observedPassed: counts.passed } : {}),
+            message: `Blocked completion record: verification still shows failing run (exit ${counts.exitCode ?? 1}, failed ${counts.failed ?? 1}).`,
+          };
+        }
+        if (expectedPassCount !== null && expectedPassCount > 0) {
+          if (!counts || !Number.isInteger(counts.passed)) {
+            return {
+              ok: false,
+              blocked: true,
+              reason: 'missing-passing-evidence',
+              expectedPassCount,
+              message: `Blocked completion record: no clean passing verification run matching expected ${expectedPassCount} passes.`,
+            };
+          }
+          if (counts.passed < expectedPassCount) {
+            return {
+              ok: false,
+              blocked: true,
+              reason: 'test-count-regressed',
+              expectedPassCount,
+              observedPassed: counts.passed,
+              message: `Blocked completion record: observed ${counts.passed} passing tests, below expected count ${expectedPassCount}. Run full verification before marking complete.`,
+            };
+          }
+        }
       }
-      if (completed && (!counts || !Number.isInteger(counts.passed) || (counts.failed ?? 0) > 0 || (counts.exitCode ?? 0) !== 0)) {
-        return JSON.stringify({
-          ok: false,
-          blocked: true,
-          reason: 'missing-passing-evidence',
-          expectedPassCount,
-          message: `Blocked completion record: no clean passing verification run matching expected ${expectedPassCount} passes.`,
-        });
-      }
-    } else if (completed && counts && (counts.failed ?? 0) > 0) {
-      return JSON.stringify({
-        ok: false,
-        blocked: true,
-        reason: 'tests-failing',
-        message: `Blocked completion record: verification still shows ${counts.failed} failing tests.`,
-      });
-    }
 
-    const t = now();
-    const itemId = makeItemId('pr', `${projectId}:progress:${cleanText}:${t}`);
-    const nextExpected = counts && Number.isInteger(counts.passed) && (counts.failed ?? 0) === 0
-      ? Math.max(expectedPassCount || 0, counts.passed)
-      : expectedPassCount;
-
-    const applyToDraft = (draft) => {
-      draft.progress.push({
+      const itemId = makeItemId('pr', `${projectId}:progress:${cleanText}:${t}`);
+      const nextExpected = isCleanPassCounts(counts)
+        ? Math.max(expectedPassCount || 0, counts.passed)
+        : expectedPassCount;
+      const entryText = cleanEvidence ? `${cleanText} (${cleanEvidence})` : cleanText;
+      doc.progress.push({
         id: itemId,
-        text: cleanEvidence ? `${cleanText} (${cleanEvidence})` : cleanText,
+        text: entryText,
         source: cleanEvidence ? 'evidence' : 'agent',
         status: 'active',
         createdAt: t,
         updatedAt: t,
         ...(sessionId ? { sessionId } : {}),
       });
-      return draft;
-    };
 
-    const currentSnap = await managedStore.readProject(projectId);
-    const beforeSeg = readDocSegment(currentSnap.doc, 'progress');
-    const simulated = applyToDraft(structuredClone(currentSnap.doc));
-    const afterSeg = readDocSegment(simulated, 'progress');
-    const entryText = afterSeg[afterSeg.length - 1]?.text || cleanText;
+      const fallbackAutonomy = getSettings?.()?.autonomyLevel || 'default';
+      const autonomy = meta.autonomy || fallbackAutonomy;
+      const editMeta = {
+        targetPath: 'progress',
+        op: completed ? 'record:complete' : 'record:progress',
+        sessionId,
+        source: 'agent',
+        sourceKind: cleanEvidence ? 'evidence' : 'agent',
+        sourceRef: cleanEvidence || sessionId || '',
+        summary: sanitizeExportText(cleanText, 100),
+        note: cleanText,
+        delLines: [],
+        addLines: [sanitizeExportText(entryText, 200)],
+        aliases,
+        name,
+        ...(Number.isInteger(counts?.passed) ? { observedPassed: counts.passed } : {}),
+        ...(nextExpected !== null ? { expectedPassCount: nextExpected } : {}),
+      };
 
-    const editMeta = {
-      targetPath: 'progress',
-      op: completed ? 'record:complete' : 'record:progress',
-      sessionId,
-      source: 'agent',
-      sourceKind: cleanEvidence ? 'evidence' : 'agent',
-      sourceRef: cleanEvidence || sessionId || '',
-      summary: sanitizeExportText(cleanText, 100),
-      note: cleanText,
-      delLines: [],
-      addLines: [sanitizeExportText(entryText, 200)],
-      aliases,
-      name,
-      ...(nextExpected !== null ? { expectedPassCount: nextExpected } : {}),
-    };
+      return {
+        ok: true,
+        mode: autonomy === 'confirm' ? 'pending' : 'apply',
+        targetPath: 'progress',
+        doc,
+        editMeta,
+        itemId,
+      };
+    });
 
-    const autonomy = autonomyOf(projectId);
-    if (autonomy === 'confirm') {
-      const pending = await managedStore.recordPendingEdit(projectId, {
-        ...editMeta,
-        afterDoc: simulated,
-      });
+    if (!tx.ok) {
+      if (tx.blocked) {
+        return JSON.stringify({
+          ok: false,
+          blocked: true,
+          reason: tx.reason,
+          ...(tx.expectedPassCount !== undefined ? { expectedPassCount: tx.expectedPassCount } : {}),
+          ...(tx.observedPassed !== undefined ? { observedPassed: tx.observedPassed } : {}),
+          message: tx.message,
+        });
+      }
+      return tx.errorText || `slate_record failed: ${tx.reason || 'aborted'}`;
+    }
+
+    if (tx.status === 'pending') {
       onMutation(projectId);
       return JSON.stringify({
         ok: true,
         status: 'pending',
-        editId: pending.edit.id,
+        editId: tx.edit.id,
         projectId,
         message: 'Progress record queued pending user confirmation.',
       });
     }
 
-    const res = await managedStore.mutateDoc(projectId, applyToDraft, editMeta);
     onMutation(projectId);
+    const added = tx.doc?.progress?.[tx.doc.progress.length - 1];
     return JSON.stringify({
       ok: true,
       status: 'applied',
-      editId: res.edit?.id || null,
+      editId: tx.edit?.id || null,
       projectId,
-      itemId,
-      expectedPassCount: res.meta.expectedPassCount,
+      itemId: added?.id || null,
+      expectedPassCount: tx.meta.expectedPassCount,
     });
   }
 

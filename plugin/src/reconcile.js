@@ -446,18 +446,28 @@ export function createReconciler(deps) {
       while (queue.length) {
         const cwd = queue.shift();
         let branch = null;
+        let lastCommit = null;
         try {
-          branch = hideBranch((await branchOf(cwd))?.branch);
+          const snap = await branchOf(cwd);
+          branch = hideBranch(snap?.branch);
+          if (snap?.lastCommit && Number.isFinite(snap.lastCommit.at)) {
+            lastCommit = { at: snap.lastCommit.at, subject: String(snap.lastCommit.subject || '') };
+          }
         } catch {
           branch = null;
+          lastCommit = null;
         }
-        branches.set(cwd, { branch, at: now() });
+        branches.set(cwd, { branch, lastCommit, at: now() });
         while (branches.size > 512) branches.delete(branches.keys().next().value);
       }
     });
     await Promise.all(workers);
     for (const rec of recs) {
-      if (rec.cwd && branches.has(rec.cwd)) rec.branch = rec.projectId === UNASSIGNED_ID ? null : branches.get(rec.cwd).branch;
+      if (rec.cwd && branches.has(rec.cwd)) {
+        const hit = branches.get(rec.cwd);
+        rec.branch = rec.projectId === UNASSIGNED_ID ? null : hit.branch;
+        rec.lastCommit = rec.projectId === UNASSIGNED_ID ? null : (hit.lastCommit || null);
+      }
     }
   }
 
@@ -527,6 +537,12 @@ export function createReconciler(deps) {
       } catch {
         state = null;
       }
+      let latestCommit = null;
+      for (const rec of recs) {
+        if (rec.projectId === pid && rec.lastCommit && rec.lastCommit.at > (latestCommit?.at || 0)) {
+          latestCommit = rec.lastCommit;
+        }
+      }
       const info = known.get(pid);
       projects.set(pid, {
         name: info?.name || state?.name || '',
@@ -536,6 +552,7 @@ export function createReconciler(deps) {
         hintsOff: state?.hintsOff || [],
         hintsShown: state?.hintsShown || [],
         revision: state?.revision ?? 0,
+        lastCommit: latestCommit,
       });
     }
   }

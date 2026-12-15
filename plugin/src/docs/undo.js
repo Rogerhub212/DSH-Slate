@@ -58,12 +58,16 @@ export function readDocSegment(doc, targetPath = 'doc') {
   const safeDoc = doc && typeof doc === 'object' ? doc : emptyDocSnapshot();
   const parsed = parseTargetPath(targetPath);
   if (parsed.kind === 'doc') {
-    return {
+    const seg = {
       spec: Array.isArray(safeDoc.spec) ? cloneJson(safeDoc.spec) : [],
       context: Array.isArray(safeDoc.context) ? cloneJson(safeDoc.context) : [],
       decision: Array.isArray(safeDoc.decision) ? cloneJson(safeDoc.decision) : [],
       progress: Array.isArray(safeDoc.progress) ? cloneJson(safeDoc.progress) : [],
     };
+    if (safeDoc.contextMeta && typeof safeDoc.contextMeta === 'object') {
+      seg.contextMeta = cloneJson(safeDoc.contextMeta);
+    }
+    return seg;
   }
   if (parsed.kind === 'section') {
     return Array.isArray(safeDoc[parsed.section]) ? cloneJson(safeDoc[parsed.section]) : [];
@@ -85,13 +89,17 @@ export function writeDocSegment(doc, targetPath, nextValue) {
   const parsed = parseTargetPath(targetPath);
   if (parsed.kind === 'doc') {
     const seg = nextValue && typeof nextValue === 'object' ? nextValue : {};
-    return {
+    const next = {
       version: base.version || 1,
       spec: Array.isArray(seg.spec) ? cloneJson(seg.spec) : [],
       context: Array.isArray(seg.context) ? cloneJson(seg.context) : [],
       decision: Array.isArray(seg.decision) ? cloneJson(seg.decision) : [],
       progress: Array.isArray(seg.progress) ? cloneJson(seg.progress) : [],
     };
+    if (seg.contextMeta && typeof seg.contextMeta === 'object') {
+      next.contextMeta = cloneJson(seg.contextMeta);
+    }
+    return next;
   }
   if (parsed.kind === 'section') {
     base[parsed.section] = Array.isArray(nextValue) ? cloneJson(nextValue) : [];
@@ -147,7 +155,10 @@ export function createEditEntry(params = {}) {
     delLines: Array.isArray(params.delLines) ? params.delLines.map(String) : [],
     addLines: Array.isArray(params.addLines) ? params.addLines.map(String) : [],
     status: typeof params.status === 'string' && params.status.trim() ? params.status.trim() : 'applied',
+    ...(params.conflictKind === 'approval' || params.conflictKind === 'undo' ? { conflictKind: params.conflictKind } : {}),
     expectedPassCount: Number.isInteger(params.expectedPassCount) && params.expectedPassCount >= 0 ? params.expectedPassCount : null,
+    ...(Number.isInteger(params.observedPassed) && params.observedPassed >= 0 ? { observedPassed: params.observedPassed } : {}),
+    ...(params.supersededEvent && typeof params.supersededEvent === 'object' ? { supersededEvent: cloneJson(params.supersededEvent) } : {}),
     at: typeof params.at === 'number' && Number.isFinite(params.at) ? params.at : Date.now(),
     undoneAt: null,
   };
@@ -167,6 +178,12 @@ export function applyUndoEdit(currentDoc, edit) {
     return { ok: false, reason: 'already-undone' };
   }
   if (edit.status === 'pending' || edit.status === 'rejected') {
+    return { ok: false, reason: 'not-applied' };
+  }
+  const canUndo = edit.status === 'applied'
+    || edit.status === undefined
+    || (edit.status === 'conflict' && edit.conflictKind === 'undo');
+  if (!canUndo) {
     return { ok: false, reason: 'not-applied' };
   }
   if (edit.targetFile !== 'doc.json') {

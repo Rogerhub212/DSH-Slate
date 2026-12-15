@@ -610,6 +610,7 @@ export function createSlateEngine(ctx, options) {
         managedStore,
         identity,
         index,
+        projects,
         getSettings,
         now,
         onHandoff: (brief) => {
