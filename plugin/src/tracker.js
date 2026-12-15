@@ -128,6 +128,7 @@ export function createTracker(ctx, deps) {
   // per-turn diff paths (§2.8.1). Both are synchronous and never throw into the host.
   const onEngineEvent = typeof deps.onEvent === 'function' ? deps.onEvent : null;
   const onTurnDiff = typeof deps.onTurnDiff === 'function' ? deps.onTurnDiff : null;
+  const onUserMessage = typeof deps.onUserMessage === 'function' ? deps.onUserMessage : null;
   const now = deps.now || Date.now;
   const setTimer = deps.setTimer || setTimeout;
   const pairer = createShellPairer();
@@ -146,6 +147,9 @@ export function createTracker(ctx, deps) {
       } else {
         item.output = redactBlock(raw, OUTPUT_MAX_BYTES).content;
       }
+    },
+    onUserMessage: (sessionId, entry) => {
+      if (onUserMessage) onUserMessage(sessionId, entry);
     },
   };
 

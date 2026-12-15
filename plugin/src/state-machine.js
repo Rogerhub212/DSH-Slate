@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { parseTestCounts } from './evidence.js';
 import { countsAsCheck, createShellPairer, runnerSigOf, shellCommandOf, resultCallIdOf } from './observer.js';
 import { redactLine } from './redact.js';
+import { sanitizeUserMessageText, USER_MESSAGE_CACHE_LIMIT, USER_MESSAGE_MAX_CHARS } from './docs/user-messages.js';
 
 export const STATES = Object.freeze(['error', 'approval', 'question', 'failing', 'interrupted', 'running', 'done', 'idle']);
 export const STATE_PRIORITY = Object.freeze(Object.fromEntries(STATES.map((s, i) => [s, i + 1])));
@@ -18,6 +19,7 @@ export const ATTENTION_STATES = Object.freeze(new Set(['error', 'approval', 'que
 export const MAX_EVIDENCE = 5;
 export const MAX_FOLDS = 3;
 export const MAX_CHANGE_PATHS = 5;
+export const MAX_RECENT_USER_MESSAGES = USER_MESSAGE_CACHE_LIMIT;
 export const COLD_INTERRUPT_MS = 2 * 60 * 1000;
 export const ATTENTION_EXPIRE_MS = 7 * 24 * 3600 * 1000;
 const MAX_TOOL_CALLS = 24;
@@ -103,6 +105,7 @@ export function createRecord(id) {
     progressAt: 0,
     progressSource: '',
     firstUserText: null,
+    recentUserMessages: [],
     eventTitle: '',
     toolCalls: new Map(),
     ratio: null,
@@ -343,8 +346,39 @@ export function applyEvent(rec, event, env = {}) {
     }
     case 'user/message': {
       if (data.source?.kind !== 'user') return false;
-      if (rec.firstUserText !== null) return false;
-      rec.firstUserText = redactLine(textOf(data.content), 200);
+      const rawText = textOf(data.content);
+      let changed = false;
+      if (!MACHINE_SESSION_RE.test(rawText.trim())) {
+        const entryText = sanitizeUserMessageText(rawText, USER_MESSAGE_MAX_CHARS);
+        if (entryText) {
+          const entry = {
+            id: typeof event.id === 'string' && event.id.trim()
+              ? event.id.trim()
+              : (typeof data.id === 'string' && data.id.trim() ? data.id.trim() : null),
+            seq: typeof event.seq === 'number' && Number.isFinite(event.seq) ? event.seq : null,
+            at,
+            text: entryText,
+          };
+          if (!Array.isArray(rec.recentUserMessages)) rec.recentUserMessages = [];
+          const dupIdx = rec.recentUserMessages.findIndex((m) => (
+            (entry.id && m.id === entry.id)
+            || (entry.seq !== null && m.seq === entry.seq && m.text === entry.text)
+            || (!entry.id && entry.seq === null && m.text === entry.text && m.at === entry.at)
+          ));
+          if (dupIdx >= 0) {
+            rec.recentUserMessages[dupIdx] = entry;
+          } else {
+            rec.recentUserMessages.push(entry);
+            if (rec.recentUserMessages.length > MAX_RECENT_USER_MESSAGES) {
+              rec.recentUserMessages.splice(0, rec.recentUserMessages.length - MAX_RECENT_USER_MESSAGES);
+            }
+            changed = true;
+          }
+          if (typeof env.onUserMessage === 'function') env.onUserMessage(rec.id, entry);
+        }
+      }
+      if (rec.firstUserText !== null) return changed;
+      rec.firstUserText = redactLine(rawText, 200);
       return true;
     }
     case 'session/title': {

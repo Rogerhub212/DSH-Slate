@@ -136,3 +136,27 @@ test('Mem0 v2 services that only add: Slate keeps the project background and rec
   assert.deepEqual(broken.slate.mem0, { state: 'installed', detail: 'new' });
   assert.equal(broken.slate.recall, false);
 });
+
+test('slateContext v1 contract: checkContract compatibility and compat break detection', async () => {
+  const { checkContract } = await import(pathToFileURL(join(PLUGIN, 'src', 'family.js')));
+  const { createSlateContext } = await import(pathToFileURL(join(PLUGIN, 'src', 'slate-context.js')));
+  const { createManagedDocStore } = await import(pathToFileURL(join(PLUGIN, 'src', 'docs', 'managed-store.js')));
+
+  const svc = createSlateContext({ managedStore: createManagedDocStore() });
+  const contract = {
+    service: 'slateContext',
+    versions: [1],
+    shapeOk: (s) => (
+      typeof s.available === 'function'
+      && typeof s.isManagedProject === 'function'
+      && typeof s.projectFacts === 'function'
+      && typeof s.promptTerms === 'function'
+    ),
+    available: (s) => s.available(),
+  };
+
+  const makeCtx = (s) => ({ get: (name) => (name === 'slateContext' ? s : undefined) });
+  assert.equal(checkContract(makeCtx(svc), contract).ok, true);
+  assert.equal(checkContract(makeCtx({ ...svc, version: 2 }), contract).ok, true, 'v2 with compat 1 stays readable');
+  assert.equal(checkContract(makeCtx({ ...svc, version: 2, compat: 2 }), contract).ok, false, 'breaking compat 2 stops v1 readers');
+});

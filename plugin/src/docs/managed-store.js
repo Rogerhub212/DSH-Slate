@@ -1,0 +1,685 @@
+/**
+ * Slate managed project documents store (0.3.0 PR-M1-A).
+ *
+ * Persists per-project managed state under:
+ *   `${DSH_HOME}/storages/dsh-slate/v3/docs/<projectKey>/`
+ *     meta.json
+ *     meta.lock
+ *     doc.json          spec / context / decision / progress
+ *     edits.json        <= 50 undoable edit records (with baseHash / afterHash)
+ *     handoffs.json     <= 20 handoff summaries
+ *     rules.json        <= 100 project doc rules (isolated from frozen learn rules)
+ *     injections.json   <= 50 injection records
+ *
+ * All writes serialize in-process per projectId AND acquire `meta.lock` before atomic JSON writes.
+ * Reads used by `slateContext` (`isManaged`, `getSnapshot`) stay 100% synchronous via an in-memory cache.
+ */
+
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { readdir, stat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { acquireFileLock, ensureStorageDir, readJsonOrNull, removeStoragePath, resolveStorageRoot, writeAtomicJson } from '../store.js';
+import { applyUndoEdit, createEditEntry, DOC_SECTIONS, readDocSegment } from './undo.js';
+
+export const DOCS_SCHEMA_VERSION = 1;
+export const DOCS_EDITS_LIMIT = 50;
+export const DOCS_HANDOFFS_LIMIT = 20;
+export const DOCS_RULES_LIMIT = 100;
+export const DOCS_INJECTIONS_LIMIT = 50;
+
+export function safeProjectDirName(projectId) {
+  const raw = typeof projectId === 'string' ? projectId.trim() : '';
+  if (!raw || raw.includes('..') || raw.includes('\0') || raw.includes('/') || raw.includes('\\')) {
+    if (!raw || raw.includes('..') || raw.includes('\0')) {
+      throw new Error('invalid projectId');
+    }
+  }
+  if (/^[A-Za-z0-9._-]{1,80}$/.test(raw) && raw !== '.' && raw !== '..') {
+    return raw;
+  }
+  const encoded = encodeURIComponent(raw);
+  if (encoded && encoded !== '.' && encoded !== '..' && encoded.length <= 120) {
+    return encoded;
+  }
+  return `p_${createHash('sha256').update(raw).digest('hex').slice(0, 32)}`;
+}
+
+export function emptyManagedDoc() {
+  return { version: DOCS_SCHEMA_VERSION, spec: [], context: [], decision: [], progress: [] };
+}
+
+function normalizeStatus(raw) {
+  return raw === 'superseded' ? 'superseded' : 'active';
+}
+
+function normalizeDocItem(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const text = typeof raw.text === 'string' ? raw.text.trim() : '';
+  if (!text) return null;
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : '';
+  if (!id) return null;
+  const status = normalizeStatus(raw.status);
+  const createdAt = typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : 0;
+  const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : createdAt;
+  const item = {
+    id,
+    text,
+    source: typeof raw.source === 'string' && raw.source.trim() ? raw.source.trim() : 'user',
+    status,
+    createdAt,
+    updatedAt,
+  };
+  if (status === 'superseded') {
+    if (typeof raw.supersededAt === 'number' && Number.isFinite(raw.supersededAt)) {
+      item.supersededAt = raw.supersededAt;
+    } else if (typeof raw.supersededAt === 'string' && raw.supersededAt.trim()) {
+      const parsed = Date.parse(raw.supersededAt);
+      item.supersededAt = Number.isFinite(parsed) ? parsed : updatedAt;
+    } else {
+      item.supersededAt = updatedAt;
+    }
+    if (typeof raw.supersededBy === 'string' && raw.supersededBy.trim()) {
+      item.supersededBy = raw.supersededBy.trim();
+    }
+  }
+  if (typeof raw.quote === 'string' && raw.quote.trim()) item.quote = raw.quote.trim();
+  if (typeof raw.userMessageId === 'string' && raw.userMessageId.trim()) item.userMessageId = raw.userMessageId.trim();
+  if (typeof raw.sessionId === 'string' && raw.sessionId.trim()) item.sessionId = raw.sessionId.trim();
+  return item;
+}
+
+export function normalizeManagedDoc(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const out = emptyManagedDoc();
+  for (const sec of DOC_SECTIONS) {
+    const arr = Array.isArray(src[sec]) ? src[sec] : [];
+    out[sec] = arr.map(normalizeDocItem).filter(Boolean);
+  }
+  return out;
+}
+
+/** True ONLY when `doc.json` contains at least one non-empty item across its 4 sections. */
+export function hasNonEmptyDocContent(doc) {
+  if (!doc || typeof doc !== 'object') return false;
+  for (const sec of DOC_SECTIONS) {
+    const list = doc[sec];
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item && typeof item.text === 'string' && item.text.trim()) return true;
+    }
+  }
+  return false;
+}
+
+function normalizeAliases(aliases, excludeId) {
+  if (!Array.isArray(aliases)) return [];
+  const out = [];
+  for (const a of aliases) {
+    if (typeof a !== 'string') continue;
+    const trimmed = a.trim();
+    if (!trimmed || trimmed === excludeId || out.includes(trimmed)) continue;
+    out.push(trimmed);
+  }
+  return out;
+}
+
+function normalizeMeta(raw, projectId, nowMs) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  return {
+    version: DOCS_SCHEMA_VERSION,
+    projectId,
+    name: typeof src.name === 'string' ? src.name.trim() : '',
+    mode: src.mode === 'docs' ? 'docs' : 'managed',
+    docsPath: typeof src.docsPath === 'string' && src.docsPath.trim() ? src.docsPath.trim() : null,
+    aliases: normalizeAliases(src.aliases, projectId),
+    createdAt: typeof src.createdAt === 'number' && Number.isFinite(src.createdAt) ? src.createdAt : nowMs,
+    updatedAt: typeof src.updatedAt === 'number' && Number.isFinite(src.updatedAt) ? src.updatedAt : nowMs,
+  };
+}
+
+function normalizeRule(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'string') {
+    const text = raw.trim();
+    return text ? { id: `r_${createHash('sha256').update(text).digest('hex').slice(0, 10)}`, text, active: true, createdAt: 0 } : null;
+  }
+  if (typeof raw !== 'object') return null;
+  const text = typeof raw.text === 'string' ? raw.text.trim() : '';
+  if (!text) return null;
+  return {
+    id: typeof raw.id === 'string' && raw.id.trim()
+      ? raw.id.trim()
+      : `r_${createHash('sha256').update(text).digest('hex').slice(0, 10)}`,
+    text,
+    active: raw.active !== false,
+    createdAt: typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : 0,
+  };
+}
+
+function normalizeListDoc(raw, itemNormalizer, limit) {
+  const items = Array.isArray(raw?.items) ? raw.items : (Array.isArray(raw) ? raw : []);
+  const out = itemNormalizer ? items.map(itemNormalizer).filter(Boolean) : items.filter((v) => v && typeof v === 'object');
+  return out.length > limit ? out.slice(-limit) : out;
+}
+
+function rootCandidates(roots) {
+  const list = [];
+  const push = (p) => {
+    if (typeof p === 'string' && p.trim()) {
+      const v = p.trim();
+      if (!list.includes(v)) list.push(v);
+    }
+  };
+  if (typeof roots === 'string') push(roots);
+  else if (Array.isArray(roots)) roots.forEach(push);
+  else if (roots && typeof roots === 'object') {
+    push(roots.worktree);
+    push(roots.main);
+    push(roots.cwd);
+  }
+  return list;
+}
+
+/**
+ * Create a per-project managed docs store under `${root}/v3/docs/<projectKey>/`.
+ * @param {{ root?: string, dshHome?: string, now?: () => number }} [options]
+ */
+export function createManagedDocStore(options = {}) {
+  const root = options.root || resolveStorageRoot(options.dshHome);
+  const docsRoot = join(root, 'v3', 'docs');
+  const now = options.now || Date.now;
+
+  /** @type {Map<string, { dirName: string, meta: ReturnType<typeof normalizeMeta>, doc: ReturnType<typeof normalizeManagedDoc>, rules: Array<object> }>} */
+  const cache = new Map();
+  /** @type {Map<string, string>} */
+  const aliasToId = new Map();
+  /** @type {Map<string, { hasDocsSlate: boolean, docsPath: string | null, checkedAt: number }>} */
+  const docsPresence = new Map();
+  /** @type {Map<string, { hasDocsSlate: boolean, docsPath: string | null }>} */
+  const rootPresence = new Map();
+  /** @type {Map<string, Promise<unknown>>} */
+  const projectQueues = new Map();
+
+  function pathsForDirName(dirName) {
+    const dir = join(docsRoot, dirName);
+    return {
+      dir,
+      meta: join(dir, 'meta.json'),
+      lock: join(dir, 'meta.lock'),
+      doc: join(dir, 'doc.json'),
+      edits: join(dir, 'edits.json'),
+      handoffs: join(dir, 'handoffs.json'),
+      rules: join(dir, 'rules.json'),
+      injections: join(dir, 'injections.json'),
+    };
+  }
+
+  function pathsFor(projectId) {
+    const existing = cache.get(resolveId(projectId) || projectId);
+    const dirName = existing?.dirName || safeProjectDirName(projectId);
+    return { dirName, ...pathsForDirName(dirName) };
+  }
+
+  function resolveId(candidate) {
+    if (typeof candidate !== 'string' || !candidate.trim()) return null;
+    const id = candidate.trim();
+    if (cache.has(id)) return id;
+    const mapped = aliasToId.get(id);
+    if (mapped && cache.has(mapped)) return mapped;
+    return null;
+  }
+
+  function indexEntry(projectId, dirName, meta, doc, rules) {
+    const prev = cache.get(projectId);
+    if (prev?.meta?.aliases) {
+      for (const a of prev.meta.aliases) {
+        if (aliasToId.get(a) === projectId) aliasToId.delete(a);
+      }
+    }
+    cache.set(projectId, { dirName, meta, doc, rules });
+    for (const a of meta.aliases || []) {
+      if (a && a !== projectId) aliasToId.set(a, projectId);
+    }
+    if (meta.docsPath) {
+      docsPresence.set(projectId, { hasDocsSlate: true, docsPath: meta.docsPath, checkedAt: now() });
+    }
+  }
+
+  function withProjectQueue(projectId, fn) {
+    const key = resolveId(projectId) || projectId;
+    const prev = projectQueues.get(key) || Promise.resolve();
+    const run = prev.catch(() => {}).then(fn);
+    const tracked = run.finally(() => {
+      if (projectQueues.get(key) === tracked) projectQueues.delete(key);
+    });
+    projectQueues.set(key, tracked);
+    return run;
+  }
+
+  async function withProjectLock(projectId, fn) {
+    return withProjectQueue(projectId, async () => {
+      const targetId = resolveId(projectId) || projectId;
+      const p = pathsFor(targetId);
+      await ensureStorageDir(root, p.dir);
+      const release = await acquireFileLock(p.lock);
+      try {
+        return await fn(targetId, p);
+      } finally {
+        await release();
+      }
+    });
+  }
+
+  async function readStateLocked(projectId, p) {
+    const t = now();
+    const rawMeta = await readJsonOrNull(p.meta);
+    const meta = normalizeMeta(rawMeta, projectId, t);
+    const doc = normalizeManagedDoc(await readJsonOrNull(p.doc));
+    const edits = normalizeListDoc(await readJsonOrNull(p.edits), null, DOCS_EDITS_LIMIT);
+    const handoffs = normalizeListDoc(await readJsonOrNull(p.handoffs), null, DOCS_HANDOFFS_LIMIT);
+    const rules = normalizeListDoc(await readJsonOrNull(p.rules), normalizeRule, DOCS_RULES_LIMIT);
+    const injections = normalizeListDoc(await readJsonOrNull(p.injections), null, DOCS_INJECTIONS_LIMIT);
+    return { rawMetaExists: Boolean(rawMeta), meta, doc, edits, handoffs, rules, injections };
+  }
+
+  /** Preload all persisted `v3/docs/` projects into memory so `slateContext` reads stay sync. */
+  async function preloadAll() {
+    let entries;
+    try {
+      entries = await readdir(docsRoot, { withFileTypes: true });
+    } catch {
+      return 0;
+    }
+    let loaded = 0;
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      const dirName = ent.name;
+      const p = pathsForDirName(dirName);
+      const rawMeta = await readJsonOrNull(p.meta).catch(() => null);
+      const rawDoc = await readJsonOrNull(p.doc).catch(() => null);
+      if (!rawMeta && !rawDoc) continue;
+      let fallbackId = dirName;
+      try {
+        fallbackId = decodeURIComponent(dirName);
+      } catch {
+        fallbackId = dirName;
+      }
+      const pid = typeof rawMeta?.projectId === 'string' && rawMeta.projectId.trim()
+        ? rawMeta.projectId.trim()
+        : fallbackId;
+      const meta = normalizeMeta(rawMeta, pid, now());
+      const doc = normalizeManagedDoc(rawDoc);
+      const rules = normalizeListDoc(await readJsonOrNull(p.rules).catch(() => null), normalizeRule, DOCS_RULES_LIMIT);
+      indexEntry(pid, dirName, meta, doc, rules);
+      loaded += 1;
+    }
+    return loaded;
+  }
+
+  function checkRootsSync(roots) {
+    for (const candidate of rootCandidates(roots)) {
+      const cached = rootPresence.get(candidate);
+      if (cached) {
+        if (cached.hasDocsSlate) return cached;
+        continue;
+      }
+      const marker = join(candidate, 'docs', '.slate.json');
+      try {
+        if (existsSync(marker)) {
+          const hit = { hasDocsSlate: true, docsPath: join(candidate, 'docs') };
+          rootPresence.set(candidate, hit);
+          return hit;
+        }
+        rootPresence.set(candidate, { hasDocsSlate: false, docsPath: null });
+      } catch {
+        // Ignore stat failures.
+      }
+    }
+    return { hasDocsSlate: false, docsPath: null };
+  }
+
+  async function refreshDocsPresence(projectId, roots) {
+    const canonicalId = resolveId(projectId) || projectId;
+    const t = now();
+    const existing = canonicalId ? docsPresence.get(canonicalId) : null;
+    if (existing && t - existing.checkedAt < 60000) return existing;
+    for (const candidate of rootCandidates(roots)) {
+      const marker = join(candidate, 'docs', '.slate.json');
+      try {
+        const st = await stat(marker);
+        if (st.isFile()) {
+          const info = { hasDocsSlate: true, docsPath: join(candidate, 'docs') };
+          rootPresence.set(candidate, info);
+          if (canonicalId) docsPresence.set(canonicalId, { ...info, checkedAt: t });
+          return info;
+        }
+      } catch {
+        rootPresence.set(candidate, { hasDocsSlate: false, docsPath: null });
+      }
+    }
+    if (canonicalId && !cache.get(canonicalId)?.meta?.docsPath) {
+      docsPresence.set(canonicalId, { hasDocsSlate: false, docsPath: null, checkedAt: t });
+    }
+    return { hasDocsSlate: false, docsPath: null };
+  }
+
+  function findProjectId(target = {}) {
+    if (typeof target.projectId === 'string') {
+      const hit = resolveId(target.projectId);
+      if (hit) return hit;
+    }
+    if (Array.isArray(target.aliases)) {
+      for (const alias of target.aliases) {
+        const hit = resolveId(alias);
+        if (hit) return hit;
+      }
+    }
+    const candidates = rootCandidates(target.roots || target.cwd);
+    if (candidates.length > 0) {
+      for (const [pid, entry] of cache.entries()) {
+        if (entry.meta?.docsPath && candidates.some((c) => join(c, 'docs') === entry.meta.docsPath || c === entry.meta.docsPath)) {
+          return pid;
+        }
+      }
+    }
+    return resolveId(target.projectId) || (typeof target.projectId === 'string' && target.projectId.trim() ? target.projectId.trim() : null);
+  }
+
+  /**
+   * Strict managed-project predicate (0.3.0 P0-2):
+   * `true` ONLY when `docs/.slate.json` exists OR `doc.json` has >= 1 non-empty item.
+   */
+  function isManaged(projectIdOrTarget, roots = null) {
+    const target = projectIdOrTarget && typeof projectIdOrTarget === 'object'
+      ? projectIdOrTarget
+      : { projectId: projectIdOrTarget, roots };
+    const canonicalId = findProjectId(target);
+    if (canonicalId) {
+      const entry = cache.get(canonicalId);
+      if (entry && hasNonEmptyDocContent(entry.doc)) return true;
+      const pres = docsPresence.get(canonicalId);
+      if (pres?.hasDocsSlate) return true;
+      if (entry?.meta?.mode === 'docs' && entry?.meta?.docsPath) return true;
+    }
+    const rootList = target.roots ?? roots ?? target.cwd;
+    if (rootList && checkRootsSync(rootList).hasDocsSlate) return true;
+    return false;
+  }
+
+  function getSnapshot(projectIdOrTarget) {
+    const target = projectIdOrTarget && typeof projectIdOrTarget === 'object'
+      ? projectIdOrTarget
+      : { projectId: projectIdOrTarget };
+    const canonicalId = findProjectId(target);
+    const entry = canonicalId ? cache.get(canonicalId) : null;
+    const rootHit = (target.roots || target.cwd) ? checkRootsSync(target.roots || target.cwd) : { hasDocsSlate: false, docsPath: null };
+    const cachedPres = canonicalId ? docsPresence.get(canonicalId) : null;
+    const docsDetected = Boolean(rootHit.hasDocsSlate || cachedPres?.hasDocsSlate || (entry?.meta?.mode === 'docs' && entry?.meta?.docsPath));
+    if (!entry && !docsDetected) return null;
+    return {
+      projectId: entry?.meta?.projectId || canonicalId || null,
+      meta: entry?.meta || null,
+      doc: entry?.doc || emptyManagedDoc(),
+      rules: entry?.rules || [],
+      docsDetected,
+      docsPath: rootHit.docsPath || cachedPres?.docsPath || entry?.meta?.docsPath || null,
+    };
+  }
+
+  async function ensureProject(projectId, opts = {}) {
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const t = now();
+      const aliases = normalizeAliases([...(state.meta.aliases || []), ...(opts.aliases || [])], pid);
+      const meta = {
+        ...state.meta,
+        name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : state.meta.name,
+        mode: opts.mode === 'docs' ? 'docs' : state.meta.mode,
+        docsPath: typeof opts.docsPath === 'string' && opts.docsPath.trim() ? opts.docsPath.trim() : state.meta.docsPath,
+        aliases,
+        updatedAt: t,
+      };
+      await writeAtomicJson(p.meta, meta);
+      if (!state.rawMetaExists) {
+        await writeAtomicJson(p.doc, state.doc);
+      }
+      indexEntry(pid, p.dirName, meta, state.doc, state.rules);
+      return { meta, doc: state.doc };
+    });
+  }
+
+  async function readProject(projectId) {
+    const pid = resolveId(projectId) || projectId;
+    const p = pathsFor(pid);
+    const state = await readStateLocked(pid, p);
+    return {
+      meta: state.meta,
+      doc: state.doc,
+      edits: state.edits,
+      handoffs: state.handoffs,
+      rules: state.rules,
+      injections: state.injections,
+    };
+  }
+
+  async function mutateDoc(projectId, updater, opts = {}) {
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const t = now();
+      const targetPath = typeof opts.targetPath === 'string' && opts.targetPath.trim() ? opts.targetPath.trim() : 'doc';
+      const beforeSeg = readDocSegment(state.doc, targetPath);
+      const draft = normalizeManagedDoc(state.doc);
+      const returned = await updater(draft, { meta: state.meta, edits: state.edits, now: t });
+      const nextDoc = normalizeManagedDoc(returned || draft);
+      const afterSeg = readDocSegment(nextDoc, targetPath);
+
+      const aliases = normalizeAliases([...(state.meta.aliases || []), ...(opts.aliases || [])], pid);
+      const meta = {
+        ...state.meta,
+        name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : state.meta.name,
+        mode: opts.mode === 'docs' ? 'docs' : state.meta.mode,
+        docsPath: typeof opts.docsPath === 'string' && opts.docsPath.trim() ? opts.docsPath.trim() : state.meta.docsPath,
+        aliases,
+        updatedAt: t,
+      };
+
+      let nextEdits = state.edits;
+      if (opts.recordEdit !== false) {
+        const entry = createEditEntry({
+          targetFile: 'doc.json',
+          targetPath,
+          op: opts.op || 'update',
+          before: beforeSeg,
+          after: afterSeg,
+          sessionId: opts.sessionId || null,
+          source: opts.source || 'user',
+          note: opts.note || '',
+          at: t,
+        });
+        if (entry.baseHash !== entry.afterHash) {
+          nextEdits = [...state.edits, entry].slice(-DOCS_EDITS_LIMIT);
+          await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
+        }
+      }
+
+      await writeAtomicJson(p.meta, meta);
+      await writeAtomicJson(p.doc, nextDoc);
+      indexEntry(pid, p.dirName, meta, nextDoc, state.rules);
+      return { meta, doc: nextDoc, edits: nextEdits };
+    });
+  }
+
+  async function undoLastEdit(projectId, { editId } = {}) {
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      let idx = -1;
+      for (let i = state.edits.length - 1; i >= 0; i -= 1) {
+        const e = state.edits[i];
+        if (!e || e.undoneAt) continue;
+        if (editId && e.id !== editId) continue;
+        idx = i;
+        break;
+      }
+      if (idx < 0) {
+        return { ok: false, reason: 'nothing-to-undo' };
+      }
+      const targetEdit = state.edits[idx];
+      const applied = applyUndoEdit(state.doc, targetEdit);
+      if (!applied.ok) return applied;
+
+      const t = now();
+      const nextDoc = normalizeManagedDoc(applied.doc);
+      const nextEdits = state.edits.map((e, i) => (i === idx ? { ...e, undoneAt: t } : e));
+      const meta = { ...state.meta, updatedAt: t };
+      await writeAtomicJson(p.doc, nextDoc);
+      await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
+      await writeAtomicJson(p.meta, meta);
+      indexEntry(pid, p.dirName, meta, nextDoc, state.rules);
+      return { ok: true, doc: nextDoc, undoneEdit: nextEdits[idx] };
+    });
+  }
+
+  async function appendCapped(projectId, fileKey, limit, item, normalizeFn) {
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const t = now();
+      const list = [...state[fileKey]];
+      const normalized = normalizeFn ? normalizeFn(item, t) : item;
+      if (!normalized) return list;
+      list.push(normalized);
+      const bounded = list.length > limit ? list.slice(-limit) : list;
+      await writeAtomicJson(p[fileKey], { version: DOCS_SCHEMA_VERSION, items: bounded });
+      const meta = { ...state.meta, updatedAt: t };
+      await writeAtomicJson(p.meta, meta);
+      const rules = fileKey === 'rules' ? bounded : state.rules;
+      indexEntry(pid, p.dirName, meta, state.doc, rules);
+      return bounded;
+    });
+  }
+
+  async function appendHandoff(projectId, handoff) {
+    return appendCapped(projectId, 'handoffs', DOCS_HANDOFFS_LIMIT, handoff, (h, t) => (
+      h && typeof h === 'object' ? { ...h, at: typeof h.at === 'number' ? h.at : t } : null
+    ));
+  }
+
+  async function addRule(projectId, rule) {
+    return appendCapped(projectId, 'rules', DOCS_RULES_LIMIT, rule, (r, t) => {
+      const norm = normalizeRule(r);
+      return norm ? { ...norm, createdAt: norm.createdAt || t } : null;
+    });
+  }
+
+  async function appendInjection(projectId, injection) {
+    return appendCapped(projectId, 'injections', DOCS_INJECTIONS_LIMIT, injection, (inj, t) => (
+      inj && typeof inj === 'object' ? { ...inj, at: typeof inj.at === 'number' ? inj.at : t } : null
+    ));
+  }
+
+  function mergeDocItems(targetItems, sourceItems) {
+    const merged = [...targetItems];
+    const seenIds = new Set(merged.map((i) => i.id));
+    for (const item of sourceItems) {
+      if (!seenIds.has(item.id)) {
+        merged.push(item);
+        seenIds.add(item.id);
+      }
+    }
+    return merged;
+  }
+
+  /**
+   * Migrate old `v3/docs/<oldProjectId>/` directories into `<newProjectId>` when
+   * Mem0 assigns a canonical projectId or merges two projects (`aliases`).
+   */
+  async function migrateByAliases(newProjectId, aliases = []) {
+    const targetId = typeof newProjectId === 'string' ? newProjectId.trim() : '';
+    if (!targetId) return { migrated: [] };
+    const candidateAliases = normalizeAliases(aliases, targetId);
+    if (candidateAliases.length === 0) return { migrated: [] };
+
+    const migrated = [];
+    for (const oldId of candidateAliases) {
+      const oldDirName = cache.get(oldId)?.dirName || safeProjectDirName(oldId);
+      const newDirName = cache.get(targetId)?.dirName || safeProjectDirName(targetId);
+      if (oldDirName === newDirName) continue;
+      const oldPaths = pathsForDirName(oldDirName);
+      if (!existsSync(oldPaths.dir)) continue;
+
+      await withProjectLock(targetId, async (pid, newPaths) => {
+        if (!existsSync(oldPaths.dir)) return;
+        const releaseOld = await acquireFileLock(oldPaths.lock);
+        try {
+          const oldState = await readStateLocked(oldId, oldPaths);
+          const curState = await readStateLocked(pid, newPaths);
+          const t = now();
+          const mergedDoc = {
+            version: DOCS_SCHEMA_VERSION,
+            spec: mergeDocItems(curState.doc.spec, oldState.doc.spec),
+            context: mergeDocItems(curState.doc.context, oldState.doc.context),
+            decision: mergeDocItems(curState.doc.decision, oldState.doc.decision),
+            progress: mergeDocItems(curState.doc.progress, oldState.doc.progress),
+          };
+          const mergedEdits = [...oldState.edits, ...curState.edits].slice(-DOCS_EDITS_LIMIT);
+          const mergedHandoffs = [...oldState.handoffs, ...curState.handoffs].slice(-DOCS_HANDOFFS_LIMIT);
+          const mergedRules = mergeDocItems(curState.rules, oldState.rules).slice(-DOCS_RULES_LIMIT);
+          const mergedInjections = [...oldState.injections, ...curState.injections].slice(-DOCS_INJECTIONS_LIMIT);
+          const mergedAliases = normalizeAliases(
+            [...curState.meta.aliases, ...oldState.meta.aliases, oldId, ...candidateAliases],
+            pid,
+          );
+          const mergedMeta = {
+            ...curState.meta,
+            projectId: pid,
+            name: curState.meta.name || oldState.meta.name,
+            mode: (curState.meta.mode === 'docs' || oldState.meta.mode === 'docs') ? 'docs' : 'managed',
+            docsPath: curState.meta.docsPath || oldState.meta.docsPath,
+            aliases: mergedAliases,
+            createdAt: Math.min(curState.meta.createdAt, oldState.meta.createdAt),
+            updatedAt: t,
+          };
+          await writeAtomicJson(newPaths.meta, mergedMeta);
+          await writeAtomicJson(newPaths.doc, mergedDoc);
+          if (mergedEdits.length) await writeAtomicJson(newPaths.edits, { version: DOCS_SCHEMA_VERSION, items: mergedEdits });
+          if (mergedHandoffs.length) await writeAtomicJson(newPaths.handoffs, { version: DOCS_SCHEMA_VERSION, items: mergedHandoffs });
+          if (mergedRules.length) await writeAtomicJson(newPaths.rules, { version: DOCS_SCHEMA_VERSION, items: mergedRules });
+          if (mergedInjections.length) await writeAtomicJson(newPaths.injections, { version: DOCS_SCHEMA_VERSION, items: mergedInjections });
+
+          cache.delete(oldId);
+          indexEntry(pid, newPaths.dirName, mergedMeta, mergedDoc, mergedRules);
+          migrated.push(oldId);
+        } finally {
+          await releaseOld();
+        }
+        await removeStoragePath(root, oldPaths.dir, { recursive: true }).catch(() => {});
+      });
+    }
+    return { migrated };
+  }
+
+  return {
+    root: docsRoot,
+    preloadAll,
+    findProjectId,
+    isManaged,
+    getSnapshot,
+    refreshDocsPresence,
+    ensureProject,
+    readProject,
+    mutateDoc,
+    undoLastEdit,
+    appendHandoff,
+    addRule,
+    appendInjection,
+    migrateByAliases,
+    resolveId,
+    /** Test/inspection helper */
+    clearCache: () => {
+      cache.clear();
+      aliasToId.clear();
+      docsPresence.clear();
+      rootPresence.clear();
+    },
+  };
+}

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, open, readdir, readFile, rename, rm, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve, sep } from 'node:path';
 
 /**
  * DSH-Slate storage (SPEC §2.9.1, §5.4).
@@ -25,7 +25,7 @@ export const GOAL_TEXT_MAX = 120;
 export const GOAL_CRITERIA_MAX = 10;
 export const GOAL_CRITERION_MAX = 120;
 
-const PROJECT_ID_RE = /^p[0-9a-f]{16}$/;
+const PROJECT_ID_RE = /^(?:p[0-9a-f]{16}|(?:git|fs|mem0|ws):[A-Za-z0-9._-]{4,120})$/;
 const LEGACY_KEY_RE = /^[0-9a-f]{24}$/;
 const PROJECT_KINDS = new Set(['git', 'root', 'cwd']);
 const PROJECT_MODE_SET = new Set(['auto', 'code', 'general']);
@@ -93,6 +93,12 @@ export function resolveStorageRoot(dshHome) {
 
 export function isProjectId(value) {
   return typeof value === 'string' && PROJECT_ID_RE.test(value);
+}
+
+/** Filesystem-safe key for a validated projectId (keeps `p<16hex>` unchanged; percent-encodes `git:` / `fs:` for Windows). */
+export function projectStorageKey(projectId) {
+  if (/^p[0-9a-f]{16}$/.test(projectId)) return projectId;
+  return encodeURIComponent(projectId);
 }
 
 export function isLegacyKey(value) {
@@ -170,6 +176,30 @@ export async function withWindowsRetry(op, options = {}) {
 export async function renameWithRetry(from, to, options = {}) {
   const doRename = options.rename ?? rename;
   await withWindowsRetry(() => doRename(from, to), options);
+}
+
+function assertInsideStorage(storageRoot, targetPath) {
+  const base = resolve(storageRoot);
+  const abs = resolve(targetPath);
+  if (abs !== base && !abs.startsWith(`${base}${sep}`)) {
+    throw createStoreError('slate/invalid-params', 'Storage path escapes storage root');
+  }
+  return abs;
+}
+
+/** Ensure a directory strictly inside `storageRoot` exists (keeps X19 file writes inside store.js). */
+export async function ensureStorageDir(storageRoot, dirPath) {
+  const abs = assertInsideStorage(storageRoot, dirPath);
+  await mkdir(abs, { recursive: true });
+}
+
+/** Remove a file or directory strictly inside `storageRoot`. */
+export async function removeStoragePath(storageRoot, targetPath, opts = {}) {
+  const abs = assertInsideStorage(storageRoot, targetPath);
+  if (abs === resolve(storageRoot)) {
+    throw createStoreError('slate/invalid-params', 'Cannot remove storage root');
+  }
+  await rm(abs, { force: true, recursive: Boolean(opts.recursive) });
 }
 
 /**
@@ -601,9 +631,10 @@ export function createSlateStore(options = {}) {
     if (!isProjectId(projectId)) {
       throw createStoreError('slate/invalid-project', 'Invalid projectId');
     }
+    const key = projectStorageKey(projectId);
     return {
-      filePath: join(paths.projectsDir, `${projectId}.json`),
-      lockPath: join(paths.projectsDir, `${projectId}.lock`),
+      filePath: join(paths.projectsDir, `${key}.json`),
+      lockPath: join(paths.projectsDir, `${key}.lock`),
     };
   }
 
@@ -807,7 +838,17 @@ export function createSlateStore(options = {}) {
       if (error?.code === 'ENOENT') return [];
       throw error;
     }
-    return entries.filter((n) => n.endsWith('.json') && isProjectId(n.slice(0, -5))).map((n) => n.slice(0, -5)).sort();
+    return entries
+      .filter((n) => n.endsWith('.json'))
+      .map((n) => {
+        try {
+          return decodeURIComponent(n.slice(0, -5));
+        } catch {
+          return '';
+        }
+      })
+      .filter((id) => isProjectId(id))
+      .sort();
   }
 
   async function readKnownProjects() {
