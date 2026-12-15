@@ -377,19 +377,21 @@ try {
       record('AC-01', 'FAIL', 'could not capture both agent requests', ev);
       return;
     }
-    const SLATE_STATIC_TOOLS = new Set(['slate_propose', 'slate_record']);
     const onlyWithout = bareReq.tools.filter((t) => !slateReq.tools.includes(t));
     const onlyWith = slateReq.tools.filter((t) => !bareReq.tools.includes(t));
-    const toolsAllowed = onlyWithout.length === 0
-      && onlyWith.every((t) => SLATE_STATIC_TOOLS.has(t))
-      && (!bareReq.nonSlateToolsSha || !slateReq.nonSlateToolsSha || bareReq.nonSlateToolsSha === slateReq.nonSlateToolsSha);
-    const same = bareReq.systemSha === slateReq.systemSha && toolsAllowed && bareReq.preUserSegments === slateReq.preUserSegments;
+    const toolsExact = onlyWithout.length === 0
+      && onlyWith.length === 2
+      && onlyWith[0] === 'slate_propose'
+      && onlyWith[1] === 'slate_record'
+      && Boolean(bareReq.nonSlateToolsSha)
+      && bareReq.nonSlateToolsSha === slateReq.nonSlateToolsSha;
+    const same = bareReq.systemSha === slateReq.systemSha && toolsExact && bareReq.preUserSegments === slateReq.preUserSegments;
     ev.samePromptToolsContext = same;
     if (!same) {
       ev.toolDiff = { onlyWithout, onlyWith };
-      record('AC-01', 'FAIL', 'system prompt / non-Slate tools / runtime-context segments differ with Slate installed', ev);
+      record('AC-01', 'FAIL', 'system prompt / non-Slate tools / exact static Slate tools / runtime-context segments differ', ev);
     } else {
-      results['AC-01'].detail = 'prompt bytes, non-Slate tools and context segments identical (only static Slate tools allowed); idle window pending';
+      results['AC-01'].detail = 'prompt bytes, non-Slate tools, context segments identical and exact 2 static Slate tools registered; idle window pending';
     }
   });
 

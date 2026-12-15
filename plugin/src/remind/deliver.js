@@ -69,16 +69,27 @@ function clampNoticeChars(notice, maxChars) {
   };
 }
 
+function userTurnCountOf(messages = []) {
+  if (!Array.isArray(messages)) return 1;
+  let count = 0;
+  for (const m of messages) {
+    if (m && m.role === 'user' && !(m.source && typeof m.source === 'object' && m.source.form === 'notice')) {
+      count += 1;
+    }
+  }
+  return Math.max(1, count);
+}
+
 export function createDeliverer(ctx, { setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
   const stats = { inject: 0, followup: 0, failed: 0, idleTimeouts: 0 };
   /** sessionId → calls waiting for its idle. */
   const waiting = new Map();
-  /** sessionId → { queuedChars, sentIds } shared across handoff & manual reinject. */
+  /** sessionId → { turnIndex, turnChars, sentIds } shared across handoff & manual reinject. */
   const turnNotices = new Map();
   function getTurnState(sessionId) {
     let st = turnNotices.get(sessionId);
     if (!st) {
-      st = { queuedChars: 0, sentIds: new Set() };
+      st = { turnIndex: 0, turnChars: 0, sentIds: new Set() };
       turnNotices.set(sessionId, st);
       while (turnNotices.size > 500) turnNotices.delete(turnNotices.keys().next().value);
     }
@@ -90,35 +101,69 @@ export function createDeliverer(ctx, { setTimer = setTimeout, clearTimer = clear
     if (key && !allowRepeat && st.sentIds.has(key)) {
       return { ok: false, reason: 'already-sent' };
     }
-    const remaining = Math.max(0, maxChars - st.queuedChars);
+    const remaining = Math.max(0, maxChars - st.turnChars);
     if (remaining < 24) {
       return { ok: false, reason: 'turn-budget-exceeded' };
     }
     const bounded = clampNoticeChars(notice, remaining);
     const used = noticeTextChars(bounded);
     if (used === 0) return { ok: false, reason: 'empty-notice' };
-    st.queuedChars += used;
+    const hadKey = Boolean(key && st.sentIds.has(key));
+    st.turnChars += used;
     if (key) st.sentIds.add(key);
-    return { ok: true, notice: bounded, remaining: Math.max(0, maxChars - st.queuedChars) };
+    let finalized = false;
+    return {
+      ok: true,
+      notice: bounded,
+      remaining: Math.max(0, maxChars - st.turnChars),
+      commit() {
+        finalized = true;
+      },
+      release() {
+        if (finalized) return;
+        finalized = true;
+        st.turnChars = Math.max(0, st.turnChars - used);
+        if (key && !hadKey) st.sentIds.delete(key);
+      },
+    };
   }
   function notePreStep(sessionId, activeMessages = []) {
     if (!sessionId) return TURN_NOTICE_MAX_CHARS;
     const st = getTurnState(sessionId);
-    let inMsgChars = 0;
-    for (const m of activeMessages) {
-      if (m?.source?.kind === 'dsh-slate' && m?.source?.form === 'notice') {
-        inMsgChars += noticeTextChars(m);
-        const key = m.source.injectionId || m.source.handoffId || m.id || '';
-        if (key) st.sentIds.add(key);
+    const turnIndex = userTurnCountOf(activeMessages);
+    if (st.turnIndex !== turnIndex) {
+      st.turnIndex = turnIndex;
+      st.turnChars = 0;
+    }
+    let lastRealUserIdx = -1;
+    for (let i = activeMessages.length - 1; i >= 0; i -= 1) {
+      const m = activeMessages[i];
+      if (m && m.role === 'user' && !(m.source && typeof m.source === 'object' && m.source.form === 'notice')) {
+        lastRealUserIdx = i;
+        break;
       }
     }
-    const used = Math.max(inMsgChars, st.queuedChars);
-    st.queuedChars = 0;
-    return Math.max(0, TURN_NOTICE_MAX_CHARS - used);
+    let inTurnMsgChars = 0;
+    for (let i = 0; i < activeMessages.length; i += 1) {
+      const m = activeMessages[i];
+      if (m?.source?.kind === 'dsh-slate' && m?.source?.form === 'notice') {
+        const key = m.source.injectionId || m.source.handoffId || m.id || '';
+        if (key) st.sentIds.add(key);
+        if (i > lastRealUserIdx) {
+          inTurnMsgChars += noticeTextChars(m);
+        }
+      }
+    }
+    if (inTurnMsgChars > st.turnChars) {
+      st.turnChars = inTurnMsgChars;
+    }
+    return Math.max(0, TURN_NOTICE_MAX_CHARS - st.turnChars);
   }
-  function markNoticeSent(sessionId, key) {
-    if (!sessionId || !key) return;
-    getTurnState(sessionId).sentIds.add(key);
+  function markNoticeSent(sessionId, key, notice = null) {
+    if (!sessionId) return;
+    const st = getTurnState(sessionId);
+    if (key) st.sentIds.add(key);
+    if (notice) st.turnChars += noticeTextChars(notice);
   }
   const agents = () => {
     try {
@@ -330,16 +375,30 @@ export function mountReminderHooks(ctx, engine, deliverer, opts = {}) {
       }
       let outMessages = plan.messages;
       const activeList = outMessages || decision.messages;
-      const hasOtherNotice = activeList.some((m) => {
+      let lastStepBoundary = -1;
+      for (let i = activeList.length - 1; i >= 0; i -= 1) {
+        const m = activeList[i];
+        const isNotice = m?.source && typeof m.source === 'object' && m.source.form === 'notice';
+        if (m && !isNotice && (m.role === 'assistant' || m.role === 'user')) {
+          lastStepBoundary = i;
+          break;
+        }
+      }
+      const currentStepNotices = activeList.slice(lastStepBoundary + 1);
+      const hasOtherNotice = currentStepNotices.some((m) => {
         const src = m?.source;
         return src && typeof src === 'object' && src.form === 'notice' && src.kind !== 'dsh-slate';
       });
-      const hasSlateNotice = activeList.some((m) => m?.source?.kind === 'dsh-slate' && m?.source?.form === 'notice');
+      const hasSlateNotice = currentStepNotices.some((m) => m?.source?.kind === 'dsh-slate' && m?.source?.form === 'notice');
       const remainingChars = deliverer?.notePreStep ? deliverer.notePreStep(sid, activeList) : TURN_NOTICE_MAX_CHARS;
-      if (!hasOtherNotice && !hasSlateNotice && remainingChars >= 24 && typeof opts?.handoffPlanner === 'function') {
-        const handoffNotice = opts.handoffPlanner(sid, agent?.session || null, activeList, { maxChars: remainingChars });
+      if (typeof opts?.handoffPlanner === 'function') {
+        const handoffNotice = opts.handoffPlanner(sid, agent?.session || null, activeList, {
+          maxChars: remainingChars,
+          hasOtherNotice,
+          hasSlateNotice,
+        });
         if (handoffNotice) {
-          deliverer?.markNoticeSent?.(sid, handoffNotice.source?.handoffId || handoffNotice.id || '');
+          deliverer?.markNoticeSent?.(sid, handoffNotice.source?.handoffId || handoffNotice.id || '', handoffNotice);
           outMessages = [...activeList, handoffNotice];
         }
       }

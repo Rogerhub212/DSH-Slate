@@ -94,6 +94,15 @@ export function isConflictDismissed(conflict, dismissals) {
   return latestAt <= cutoff;
 }
 
+function formatEvidenceOutcome(ev) {
+  if (typeof ev?.exitCode === 'number' && Number.isFinite(ev.exitCode)) {
+    return `exit ${ev.exitCode}`;
+  }
+  if (ev?.status === 'failed') return 'failed';
+  if (ev?.status === 'passed') return 'passed';
+  return 'status unknown';
+}
+
 function collectBackfill({ projectId, sessionId, index, projects }) {
   if (!projectId || projectId === UNASSIGNED_ID || !index) return [];
   const currentRec = sessionId ? index.get(sessionId) : null;
@@ -102,25 +111,34 @@ function collectBackfill({ projectId, sessionId, index, projects }) {
     .sort((a, b) => (b.lastEventAt || b.updatedAt || 0) - (a.lastEventAt || a.updatedAt || 0));
 
   const out = [];
-  for (const peer of peers.slice(0, 3)) {
+  let bestEvidence = null;
+  for (const peer of peers) {
     const peerAt = peer.lastEventAt || peer.updatedAt || 0;
     const title = sanitizeExportText(peer.eventTitle || peer.listTitle || peer.firstUserText || peer.id, 40);
     const evList = Array.isArray(peer.evidence) ? peer.evidence : [];
-    const latestEv = evList[evList.length - 1];
-    if (latestEv) {
-      const evAt = (typeof latestEv.at === 'number' && Number.isFinite(latestEv.at) && latestEv.at > 0)
-        ? latestEv.at
-        : peerAt;
-      const evSummary = sanitizeExportText(latestEv.summary || latestEv.command || '', 110);
-      if (evSummary) {
-        out.push({
+    for (const ev of evList) {
+      if (!ev || typeof ev !== 'object' || ev.interesting === false) continue;
+      const evAt = (typeof ev.at === 'number' && Number.isFinite(ev.at) && ev.at > 0) ? ev.at : peerAt;
+      const evSummary = sanitizeExportText(ev.summary || ev.command || '', 110);
+      if (!evSummary) continue;
+      if (!bestEvidence || evAt > bestEvidence.at) {
+        bestEvidence = {
           kind: 'evidence',
           at: evAt,
-          text: `${title}: ${evSummary} (exit ${latestEv.exitCode ?? 0})`,
+          text: `${title}: ${evSummary} (${formatEvidenceOutcome(ev)})`,
           sourceTag: 'recent-capture',
-        });
+        };
       }
-    } else if (peer.progress) {
+    }
+  }
+  if (bestEvidence) {
+    out.push(bestEvidence);
+  }
+
+  for (const peer of peers.slice(0, 3)) {
+    const peerAt = peer.lastEventAt || peer.updatedAt || 0;
+    const title = sanitizeExportText(peer.eventTitle || peer.listTitle || peer.firstUserText || peer.id, 40);
+    if (!bestEvidence && peer.progress) {
       const prog = sanitizeExportText(peer.progress, 120);
       if (prog) {
         out.push({
@@ -319,8 +337,19 @@ export function buildHandoffBrief({
     const first = items[0];
     const avail = effectiveMax - Array.from(header).length - 1;
     if (avail < 12) return null;
-    lines.push(clampChars(`- [${labels[first.section]}] ${first.text} (${first.sourceTag})`, avail));
-    includedItems.push(first);
+    const prefix = `- [${labels[first.section]}] `;
+    const suffix = ` (${first.sourceTag})`;
+    const textAvail = avail - Array.from(prefix).length - Array.from(suffix).length;
+    if (textAvail >= 4) {
+      const sentText = clampChars(first.text, textAvail);
+      lines.push(`${prefix}${sentText}${suffix}`);
+      includedItems.push({ ...first, text: sentText });
+    } else {
+      const sentLine = clampChars(`${prefix}${first.text}`, avail);
+      lines.push(sentLine);
+      const sentText = sentLine.slice(prefix.length);
+      includedItems.push({ ...first, text: sentText });
+    }
   }
   const text = clampChars(lines.join('\n'), effectiveMax);
   const backfilled = includedItems.some((i) => i.isBackfill);
@@ -355,18 +384,34 @@ export function buildHandoffBrief({
   };
 }
 
+function countRealUserTurns(session, messages, rec) {
+  const fromArgs = Array.isArray(messages) ? messages : null;
+  const fromSession = !fromArgs && typeof session?.deriveMessages === 'function'
+    ? (() => { try { return session.deriveMessages(); } catch { return null; } })()
+    : (!fromArgs && Array.isArray(session?.messages) ? session.messages : null);
+  const msgs = fromArgs || fromSession;
+  if (Array.isArray(msgs)) {
+    const count = msgs.filter((m) => m && m.role === 'user' && !(m.source && typeof m.source === 'object' && m.source.form === 'notice')).length;
+    if (count > 0) return count;
+  }
+  return Math.max(1, Number(rec?.turn) || 1);
+}
+
 /**
  * Stateful first-turn handoff planner called inside `deliver.js` pre-step.
- * Injects at most once per session and only when no other plugin notice occupies this step.
+ * Injects at most once per session and retries within the same user turn when yielding for another plugin notice.
  */
 export function createHandoffPlanner(deps) {
   const { managedStore, identity, index, projects = null, getSettings } = deps;
   const now = typeof deps.now === 'function' ? deps.now : Date.now;
   const onHandoff = typeof deps.onHandoff === 'function' ? deps.onHandoff : null;
-  /** Session ids already checked/served so later steps cost O(1). */
+  /** Session ids already settled so later steps cost O(1). */
   const settled = new Set();
+  /** Session ids that began turn 1 and yielded for another plugin notice; retried on same user turn. */
+  const pendingYielded = new Map();
 
   function markSettled(sid) {
+    pendingYielded.delete(sid);
     settled.add(sid);
     while (settled.size > ATTEMPTED_SESSION_CAP) {
       settled.delete(settled.keys().next().value);
@@ -377,17 +422,36 @@ export function createHandoffPlanner(deps) {
     if (!sid || settled.has(sid)) return null;
     if (getSettings?.()?.handoffEnabled === false) return null;
     const rec = index ? index.get(sid) : null;
-    if (!isFirstTurnSession(session, rec)) {
+    const list = Array.isArray(messages) ? messages : [];
+    const userTurns = countRealUserTurns(session, list, rec);
+    const prevPending = pendingYielded.get(sid);
+
+    if (!prevPending) {
+      if (!isFirstTurnSession(session, rec)) {
+        markSettled(sid);
+        return null;
+      }
+      pendingYielded.set(sid, { userTurns });
+      while (pendingYielded.size > ATTEMPTED_SESSION_CAP) {
+        pendingYielded.delete(pendingYielded.keys().next().value);
+      }
+    } else if (userTurns > prevPending.userTurns) {
       markSettled(sid);
       return null;
     }
-    const list = Array.isArray(messages) ? messages : [];
-    const hasExistingSlateNotice = list.some((m) => m?.source?.kind === NOTICE_SOURCE_KIND && m?.source?.form === NOTICE_FORM);
-    if (hasExistingSlateNotice) return null;
+
+    const hasExistingSlateNotice = stepOpts?.hasSlateNotice
+      || list.some((m) => m?.source?.kind === NOTICE_SOURCE_KIND && m?.source?.form === NOTICE_FORM);
+    if (stepOpts?.hasOtherNotice || hasExistingSlateNotice) {
+      return null;
+    }
 
     const maxChars = Number.isFinite(stepOpts?.maxChars)
       ? Math.min(HANDOFF_MAX_CHARS, stepOpts.maxChars)
       : HANDOFF_MAX_CHARS;
+    if (maxChars < 60) {
+      return null;
+    }
 
     const brief = buildHandoffBrief({
       sessionId: sid,

@@ -140,11 +140,16 @@ try {
     const b = firstReq.slate.first;
     const onlyWithout = (a?.tools || []).filter((t) => !(b?.tools || []).includes(t));
     const onlyWith = (b?.tools || []).filter((t) => !(a?.tools || []).includes(t));
-    const toolsAllowed = onlyWithout.length === 0 && onlyWith.every((t) => SLATE_STATIC_TOOLS.has(t));
-    const same = a && b && toolsAllowed && mask(a.body) === mask(b.body);
+    const toolsExact = onlyWithout.length === 0
+      && onlyWith.length === 2
+      && onlyWith[0] === 'slate_propose'
+      && onlyWith[1] === 'slate_record'
+      && Boolean(a?.nonSlateToolsSha)
+      && a.nonSlateToolsSha === b?.nonSlateToolsSha;
+    const same = a && b && toolsExact && mask(a.body) === mask(b.body);
     const slateText = firstReq.slate.all.some((r) => (r.body?.messages || []).some((m) => DECL.test(textOf(m))));
     const ok = same && !slateText && firstReq.slate.log.length === 0;
-    record('AC-01 no trigger', ok, `first agent request ${same ? 'identical outside static Slate tools' : 'differs'} with / without Slate (host time + port masked, toolDiff=${JSON.stringify({ onlyWithout, onlyWith })}); ${firstReq.slate.all.length} requests with Slate, Slate text in them: ${slateText}; reminder log entries: ${firstReq.slate.log.length}`, { systemSha: [a?.systemSha, b?.systemSha], toolsSha: [a?.toolsSha, b?.toolsSha], nonSlateToolsSha: [a?.nonSlateToolsSha, b?.nonSlateToolsSha], toolDiff: { onlyWithout, onlyWith }, requests: [firstReq.bare.all.length, firstReq.slate.all.length] });
+    record('AC-01 no trigger', ok, `first agent request ${same ? 'identical outside exact 2 static Slate tools' : 'differs'} with / without Slate (host time + port masked, toolDiff=${JSON.stringify({ onlyWithout, onlyWith })}); ${firstReq.slate.all.length} requests with Slate, Slate text in them: ${slateText}; reminder log entries: ${firstReq.slate.log.length}`, { systemSha: [a?.systemSha, b?.systemSha], toolsSha: [a?.toolsSha, b?.toolsSha], nonSlateToolsSha: [a?.nonSlateToolsSha, b?.nonSlateToolsSha], toolDiff: { onlyWithout, onlyWith }, requests: [firstReq.bare.all.length, firstReq.slate.all.length] });
   }
   await save();
 

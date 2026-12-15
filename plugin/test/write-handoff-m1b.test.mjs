@@ -142,15 +142,18 @@ test('write-tools: static 2 tools, SPEC quote enforcement, test-count guard, sup
     }, exec));
     assert.equal(okCtx.ok, true);
 
+    const sessRec = index.get(session.id);
+    sessRec.evidence = [{ id: 'ev-reg', status: 'passed', exitCode: 0, counts: { passed: 40, total: 64 } }];
     const regressed = JSON.parse(await record.execute({
       text: 'Finished phase 1',
-      evidence: '# pass 40\n# fail 0\n[exit code: 0]',
+      evidence: '40 passed',
       completed: true,
     }, exec));
     assert.equal(regressed.ok, false);
     assert.equal(regressed.blocked, true);
     assert.equal(regressed.reason, 'test-count-regressed');
 
+    sessRec.evidence = [{ id: 'ev-pass', status: 'passed', exitCode: 0, counts: { passed: 66, total: 66 } }];
     const okRec = JSON.parse(await record.execute({
       text: 'Finished phase 1',
       evidence: '# pass 66\n# fail 0\n[exit code: 0]',
@@ -477,16 +480,25 @@ test('review regressions P0-1/P1-3/P1-4/P1-5/P1-6/P1-7: locks, quotes, host evid
     const exec = { agent: { id: sid, session: { id: sid, cwd: repo } } };
 
     // P1-3: decision update without id / nonexistent id rejected; doc & edits stay empty.
-    const updMissingId = await defPropose.execute({ section: 'decision', action: 'update', text: 'Bypass add' }, exec);
+    const updMissingId = await defPropose.execute({ section: 'decision', action: 'update', text: 'Bypass add', quote: 'Switch storage to PostgreSQL only' }, exec);
     assert.match(updMissingId, /failed/);
-    const updNoTarget = await defPropose.execute({ section: 'decision', action: 'update', id: 'dec-missing', text: 'Bypass add' }, exec);
+    const updNoTarget = await defPropose.execute({ section: 'decision', action: 'update', id: 'dec-missing', text: 'Bypass add', quote: 'Switch storage to PostgreSQL only' }, exec);
     assert.match(updNoTarget, /not found/);
     const snap0 = await managedStore.readProject(pid);
     assert.equal(snap0.doc.decision.length, 0);
     assert.equal(snap0.edits.length, 0);
 
-    // P1-4: Host-captured failed evidence (40 pass, exit 1) overrides forged model args (# pass 66), while non-completed note succeeds!
-    assert.equal(JSON.parse(await defRecord.execute({ text: 'Init baseline', evidence: '50/50 passed', completed: true }, exec)).ok, true);
+    // P1-2: Host-captured evidence ONLY (model args alone cannot satisfy completed or raise baseline); skipped tests pass!
+    rec.evidence = [];
+    const fakeNoHost = JSON.parse(await defRecord.execute({ text: 'Claim 66 without host run', evidence: '66/66 passed', completed: true }, exec));
+    assert.equal(fakeNoHost.ok, true, 'when baseline null, completed without host evidence records without raising baseline');
+    assert.equal(fakeNoHost.expectedPassCount, null, 'model args must never raise expectedPassCount');
+
+    // Host records 50/50 passed -> sets baseline 50. Skipped test pass (50 passed, 53 total, exit 0) ALSO succeeds!
+    rec.evidence = [{ id: 'ev-init', status: 'passed', exitCode: 0, counts: { passed: 50, total: 53 } }];
+    assert.equal(JSON.parse(await defRecord.execute({ text: 'Init baseline with 3 skipped', evidence: '50 passed, 3 skipped', completed: true }, exec)).expectedPassCount, 50);
+
+    // Host fails at 40 -> overrides forged # pass 66 in args!
     rec.evidence = [{ id: 'ev-fail', status: 'failed', exitCode: 1, counts: { passed: 40, total: 64 } }];
     const forgedComplete = JSON.parse(await defRecord.execute({
       text: 'Claim done despite real failure',
@@ -506,17 +518,17 @@ test('review regressions P0-1/P1-3/P1-4/P1-5/P1-6/P1-7: locks, quotes, host evid
     assert.equal(wipRecord.ok, true);
     assert.equal(wipRecord.expectedPassCount, 50);
 
-    // Even with empty host rec.evidence, # fail 1 / [exit code: 1] in args cannot pass completed gate.
+    // With empty host rec.evidence AND baseline 50, forged 66/66 in model args MUST be blocked!
     rec.evidence = [];
-    const argFail = JSON.parse(await defRecord.execute({
-      text: 'Arg fail test',
-      evidence: '# pass 66\n# fail 1\n[exit code: 1]',
+    const noHostBlocked = JSON.parse(await defRecord.execute({
+      text: 'No host run claim',
+      evidence: '# pass 66\n# fail 0\n[exit code: 0]',
       completed: true,
     }, exec));
-    assert.equal(argFail.blocked, true);
-    assert.equal(argFail.reason, 'tests-failing');
+    assert.equal(noHostBlocked.blocked, true);
+    assert.equal(noHostBlocked.reason, 'missing-passing-evidence');
 
-    // P1-5: slate_propose cannot lower expectedPassCount; stored in doc.json contextMeta too.
+    // P1-5 & P1-4: slate_propose cannot lower expectedPassCount; undo restores prior baseline and preserves object-form contextMeta fields!
     const lowerBlocked = JSON.parse(await defPropose.execute({
       section: 'context',
       text: 'Lower pass bar',
@@ -526,6 +538,52 @@ test('review regressions P0-1/P1-3/P1-4/P1-5/P1-6/P1-7: locks, quotes, host evid
     assert.equal(lowerBlocked.reason, 'cannot-lower-expected-pass-count');
     const afterLower = await managedStore.readProject(pid);
     assert.equal(afterLower.doc.contextMeta.expectedPassCount, 50);
+
+    // P1-4: Raise baseline 50 -> 99, verify undo reverts expectedPassCount back to 50!
+    rec.evidence = [{ id: 'ev-99', status: 'passed', exitCode: 0, counts: { passed: 99, total: 99 } }];
+    const rec99 = JSON.parse(await defRecord.execute({ text: 'All 99 passed', completed: true }, exec));
+    assert.equal(rec99.expectedPassCount, 99);
+    assert.equal(managedStore.getExpectedPassCount(pid), 99);
+    const undone99 = await managedStore.undoLastEdit(pid, { editId: rec99.editId });
+    assert.equal(undone99.ok, true);
+    assert.equal(managedStore.getExpectedPassCount(pid), 50);
+    assert.equal((await managedStore.readProject(pid)).doc.contextMeta.expectedPassCount, 50);
+
+    // P1-1: Updating an existing quoted decision without a fresh user quote MUST be rejected, leaving quote & text untouched!
+    await defPropose.execute({
+      section: 'decision',
+      action: 'add',
+      id: 'dec-upd-check',
+      text: 'Keep original quoted rule',
+      quote: 'Switch storage to PostgreSQL only',
+    }, exec);
+    const editsCountBefore = (await managedStore.readProject(pid)).edits.length;
+    const updBlocked = JSON.parse(await defPropose.execute({
+      section: 'decision',
+      action: 'update',
+      id: 'dec-upd-check',
+      text: 'Model silently changed rule',
+    }, exec));
+    assert.equal(updBlocked.blocked, true);
+    const decAfterBlocked = (await managedStore.readProject(pid)).doc.decision.find((d) => d.id === 'dec-upd-check');
+    assert.equal(decAfterBlocked.text, 'Keep original quoted rule');
+    assert.equal(decAfterBlocked.source, 'user-quote');
+    assert.equal((await managedStore.readProject(pid)).edits.length, editsCountBefore);
+
+    // P1-3: Missing host evidence pending edit queued before baseline exists -> rejected when approved AFTER baseline is set!
+    const tmpPid = 'peeee111122223333';
+    const tmpStore = createManagedDocStore({ dshHome: dir, now: () => 1700000000000 });
+    await tmpStore.setAutonomy(tmpPid, 'confirm');
+    const pendNoEv = await tmpStore.recordPendingEdit(tmpPid, {
+      targetPath: 'progress',
+      op: 'record:complete',
+      hasPassingEvidence: false,
+      updater: (doc) => { doc.progress.push({ id: 'pr-no-ev', text: 'Done', source: 'agent', status: 'active', createdAt: 1, updatedAt: 1 }); },
+    });
+    await tmpStore.mutateDoc(tmpPid, () => {}, { targetPath: 'context', expectedPassCount: 64, recordEdit: false });
+    const apprMissingEv = await tmpStore.approvePendingEdit(tmpPid, pendNoEv.edit.id);
+    assert.equal(apprMissingEv.ok, false);
+    assert.equal(apprMissingEv.reason, 'missing-passing-evidence');
 
     // P0-1 & P1-6: Confirm pending edit vs concurrent apply, then approval conflict -> cannot be undone!
     await managedStore.setAutonomy(pid, 'confirm');
@@ -567,6 +625,7 @@ test('review regressions P0-1/P1-3/P1-4/P1-5/P1-6/P1-7: locks, quotes, host evid
       quote: 'Switch storage to PostgreSQL only',
     }, exec);
     await managedStore.setAutonomy(pid, 'confirm');
+    rec.evidence = [{ id: 'ev-55', status: 'passed', exitCode: 0, counts: { passed: 55, total: 55 } }];
     const pendComplete = JSON.parse(await defRecord.execute({ text: 'Done 55', evidence: '55/55 passed', completed: true }, exec));
     await managedStore.mutateDoc(pid, () => {}, { expectedPassCount: 60, recordEdit: false });
     const recheckBlocked = await managedStore.approvePendingEdit(pid, pendComplete.editId);
@@ -718,31 +777,51 @@ test('review regressions P0-2/P1-8/P1-9/P1-10/P1-11: cross-project isolation, gi
     });
     assert.ok(tightBrief);
     assert.ok(Array.from(tightBrief.text).length <= 240);
-    assert.equal(tightBrief.items.every((it) => tightBrief.text.includes(it.text.slice(0, 30))), true, 'items only contains sent items');
+    assert.equal(tightBrief.items.every((it) => tightBrief.text.includes(it.text)), true, 'items only contains full sent items');
     assert.equal(tightBrief.backfilled, tightBrief.items.some((i) => i.isBackfill));
 
-    // P1-9: getOverlayState sanitizes nested doc, edits (before/after), handoffs, rules, injections.
+    // P1-9: Fallback truncation branch at 75 chars stores clamped text in items too!
+    const fallbackTight = buildHandoffBrief({
+      sessionId: 'sess-a',
+      managedStore: engine.managedStore,
+      index: engine.index,
+      projects: engine.projects,
+      nowMs,
+      maxChars: 75,
+    });
+    assert.ok(fallbackTight);
+    assert.ok(Array.from(fallbackTight.text).length <= 75);
+    assert.equal(fallbackTight.items.every((it) => fallbackTight.text.includes(it.text)), true, 'fallback clamped item matches sent text');
+
+    // P1-8 & P1-9: getOverlayState sanitizes nested doc, edits (before/after), keywords, projects[].name; zero private project names or raw meta!
     await engine.managedStore.addRule(pidA, { text: 'Rule with C:\\Users\\bob\\secret.key sk-secret1234567890abcd' });
     await engine.managedStore.appendInjection(pidA, { id: 'inj-sec', sessionId: 'sess-a', summary: 'Summary /Users/alice/p', body: 'Body token=sk-secret1234567890abcd /Users/alice/key', reason: 'handoff' });
     const overlay = await engine.endpoints.getOverlayState({ projectId: pidA });
-    const serialized = JSON.stringify({ doc: overlay.doc, edits: overlay.edits, handoffs: overlay.handoffs, rules: overlay.rules, injections: overlay.injections });
+    const serialized = JSON.stringify(overlay);
     assert.equal(serialized.includes('/Users/alice'), false);
     assert.equal(serialized.includes('C:\\Users\\bob'), false);
     assert.equal(serialized.includes('sk-secret1234567890abcd'), false);
+    assert.equal(serialized.includes('SecretClientRepo'), false, 'P1-8: zero private project name anywhere in overlay response');
 
-    // P0-2 & P1-10 & P1-11: reinjectReminder cross-project / hidden / dedup / force & strict param checks.
+    // P0-2 & P1-10 & P1-11: reinjectReminder cross-project / hidden / dedup / force & strict null checks.
     const ep = engine.endpoints;
     await assert.rejects(() => ep.getOverlayState({ projectId: 'p0000000000000000' }), (e) => e.code === 'slate/invalid-project');
+    await assert.rejects(() => ep.getOverlayState({ projectId: null }), (e) => e.code === 'slate/invalid-project');
     await assert.rejects(() => ep.undoDocEdit({ projectId: pidA, editId: 123 }), (e) => e.code === 'slate/invalid-params');
+    const editsPreNull = (await engine.managedStore.readProject(pidA)).edits.length;
+    await assert.rejects(() => ep.undoDocEdit({ projectId: pidA, editId: null }), (e) => e.code === 'slate/invalid-params');
+    assert.equal((await engine.managedStore.readProject(pidA)).edits.length, editsPreNull);
     await assert.rejects(() => ep.syncBackfill({ projectId: pidA, handoffId: false }), (e) => e.code === 'slate/invalid-params');
+    await assert.rejects(() => ep.syncBackfill({ projectId: pidA, handoffId: null }), (e) => e.code === 'slate/invalid-params');
     await assert.rejects(() => ep.muteInjection({ projectId: pidA, injectionId: 'inj-sec', muted: 'false' }), (e) => e.code === 'slate/invalid-params');
+    await assert.rejects(() => ep.promoteInjectionToRule({ projectId: pidA, injectionId: 'inj-sec', text: null }), (e) => e.code === 'slate/invalid-params');
     await assert.rejects(() => ep.resolveFileConflict({ projectId: pidA, file: 'src/shared.js', action: 'invalid-action' }), (e) => e.code === 'slate/invalid-params');
 
     // Cross-project & hidden reinject rejection:
     await assert.rejects(() => ep.reinjectReminder({ projectId: pidA, sessionId: 'sess-b', injectionId: 'inj-sec' }), (e) => e.code === 'slate/invalid-project');
     await assert.rejects(() => ep.reinjectReminder({ projectId: pidA, sessionId: 'sess-hidden', injectionId: 'inj-sec' }), (e) => e.code === 'slate/session-not-found');
 
-    // Same-project reinject works once; duplicate without force blocked, with force allowed within 800 budget.
+    // Same-project reinject works once; duplicate without force blocked, with force allowed ONLY within 800-char user-turn budget!
     const firstReinj = await ep.reinjectReminder({ projectId: pidA, sessionId: 'sess-a', injectionId: 'inj-sec' });
     assert.equal(firstReinj.ok, true);
     const dupReinj = await ep.reinjectReminder({ projectId: pidA, sessionId: 'sess-a', injectionId: 'inj-sec' });
@@ -750,6 +829,30 @@ test('review regressions P0-2/P1-8/P1-9/P1-10/P1-11: cross-project isolation, gi
     assert.equal(dupReinj.reason, 'already-sent');
     const forceReinj = await ep.reinjectReminder({ projectId: pidA, sessionId: 'sess-a', injectionId: 'inj-sec', force: true });
     assert.equal(forceReinj.ok, true);
+
+    // Exhaust 800-char turn budget -> even force:true must be rejected!
+    await engine.managedStore.appendInjection(pidA, { id: 'inj-big', sessionId: 'sess-a', body: 'X'.repeat(780), summary: 'big', reason: 'handoff' });
+    // Even after a multi-step pre-step in the SAME user turn (1 real user message), turn budget stays exhausted!
+    engine.deliverer.notePreStep('sess-a', [
+      { role: 'user', content: 'start' },
+      { role: 'user', content: [{ type: 'text', text: 'Y'.repeat(790) }], source: { kind: 'dsh-slate', form: 'notice', purpose: 'handoff', handoffId: 'ho-1' } },
+      { role: 'assistant', content: 'calling tool' },
+    ]);
+    const overBudgetForce = await ep.reinjectReminder({ projectId: pidA, sessionId: 'sess-a', injectionId: 'inj-big', force: true });
+    assert.equal(overBudgetForce.ok, false);
+    assert.equal(overBudgetForce.reason, 'turn-budget-exceeded');
+
+    // P2-5: Delivery failure releases reservation & dedup key so next attempt without force succeeds!
+    const failEngine = createSlateEngine({
+      get: (n) => (n === 'agents' ? { get: () => undefined } : undefined),
+    }, { dshHome: dir, now: () => nowMs, setTimer: () => null });
+    await failEngine.managedStore.preloadAll();
+    const sFail = failEngine.index.ensure('sess-fail-q');
+    sFail.projectId = pidA;
+    const failedDelivery = await failEngine.endpoints.reinjectReminder({ projectId: pidA, sessionId: 'sess-fail-q', injectionId: 'inj-sec' });
+    assert.equal(failedDelivery.ok, false);
+    assert.equal(failedDelivery.reason, 'delivery-failed');
+    failEngine.dispose();
 
     // P1-11: resolveFileConflict binds to current conflict sessions/time; a new session later resurfaces conflict.
     await ep.resolveFileConflict({ projectId: pidA, file: 'src/shared.js', action: 'ack' });
@@ -762,5 +865,162 @@ test('review regressions P0-2/P1-8/P1-9/P1-10/P1-11: cross-project isolation, gi
     assert.equal((await ep.getOverlayState({ projectId: pidA })).conflicts.length, 1);
 
     engine.dispose();
+  });
+});
+
+test('round-2 regressions P1-5/P1-6/P1-7/P2-1/P2-4: alias migration settings, timeout no-exit-0, >3 peer evidence, yield retry, isolated triggers, and exact event timestamps', async () => {
+  await withTempDir(async (dir) => {
+    const nowMs = 1700300000000;
+    const oldPid = 'p9999888877776666';
+    const canonicalPid = 'git:repo-alpha-01';
+    const store = createManagedDocStore({ dshHome: dir, now: () => nowMs });
+    await store.setAutonomy(oldPid, 'confirm');
+    await store.mutateDoc(oldPid, (doc) => {
+      doc.spec.push({ id: 'sp-mig', text: 'Migrated spec', source: 'user-quote', status: 'active', createdAt: 1, updatedAt: 1 });
+      doc.contextMeta = { expectedPassCount: 64, terms: ['AC-08'], verifyCmd: 'npm test', notes: 'keep' };
+    }, { targetPath: 'doc', expectedPassCount: 64 });
+    await store.recordConflictDismissal(oldPid, 'src/x.js', 'ack', { sessionIds: ['s1'], latestConflictAt: 500 });
+
+    // P1-5: Empty canonical target inherits autonomy, expectedPassCount, contextMeta, progressUpdatedAt, conflictDismissals!
+    const migRes = await store.migrateByAliases(canonicalPid, [oldPid]);
+    assert.deepEqual(migRes.migrated, [oldPid]);
+    const migratedState = await store.readProject(canonicalPid);
+    assert.equal(migratedState.meta.autonomy, 'confirm');
+    assert.equal(migratedState.meta.expectedPassCount, 64);
+    assert.equal(migratedState.doc.contextMeta.expectedPassCount, 64);
+    assert.equal(migratedState.doc.contextMeta.verifyCmd, 'npm test');
+    assert.equal(migratedState.meta.conflictDismissals.length, 1);
+
+    // P1-6: Timeout with exitCode:null MUST NOT print `(exit 0)`, and >3 peer scan picks newest evidence by `ev.at`!
+    const idx = createSessionIndex();
+    for (let i = 1; i <= 4; i += 1) {
+      const p = idx.ensure(`peer-${i}`);
+      p.projectId = canonicalPid;
+      p.lastEventAt = nowMs - i * 1000;
+      p.eventTitle = `Session ${i}`;
+      p.evidence = i < 4
+        ? [{ id: `e-${i}`, command: 'npm run lint', summary: 'Lint only', exitCode: 0, interesting: false, at: nowMs - i * 1000 }]
+        : [{ id: 'e-timeout', command: 'npm test', summary: 'Test run timed out', status: 'failed', exitCode: null, interesting: true, at: nowMs - 500 }];
+    }
+    const cur = idx.ensure('cur-sess');
+    cur.projectId = canonicalPid;
+    cur.turn = 1;
+    cur.firstUserText = 'Status?';
+    const timeoutBrief = buildHandoffBrief({ sessionId: 'cur-sess', managedStore: store, index: idx, nowMs });
+    assert.ok(timeoutBrief);
+    assert.equal(timeoutBrief.text.includes('Test run timed out (failed)'), true);
+    assert.equal(timeoutBrief.text.includes('(exit 0)'), false);
+
+    // P2-4: Isolated single-trigger handoff checks:
+    // 1) Pure >24h stale progress (no commit, no newer evidence) -> does not mark backfilled unless capture exists, or with peer progress captures it cleanly.
+    const idxPure = createSessionIndex();
+    const sCommitOnly = idxPure.ensure('s-commit');
+    sCommitOnly.projectId = 'p1212121212121212';
+    sCommitOnly.turn = 1;
+    sCommitOnly.firstUserText = 'Continue';
+    const projectsCommit = new Map([['p1212121212121212', { lastCommit: { at: nowMs + 1000, subject: 'Fresh commit only' } }]]);
+    const freshStore = createManagedDocStore({ dshHome: dir, now: () => nowMs });
+    await freshStore.mutateDoc('p1212121212121212', (doc) => {
+      doc.progress.push({ id: 'pr-f', text: 'Fresh stage', source: 'agent', status: 'active', createdAt: nowMs, updatedAt: nowMs });
+    }, { targetPath: 'progress' });
+    const commitOnlyBrief = buildHandoffBrief({
+      sessionId: 's-commit',
+      managedStore: freshStore,
+      index: idxPure,
+      projects: projectsCommit,
+      nowMs: nowMs + 2000,
+    });
+    assert.equal(commitOnlyBrief.backfilled, true);
+    assert.equal(commitOnlyBrief.text.includes('Recent commit: Fresh commit only'), true);
+
+    // P1-7: Yield on step 1 (other plugin notice), then deliver in step 2 of SAME user turn even after assistant message appears!
+    const hooks = new Map();
+    const planner = createHandoffPlanner({
+      managedStore: freshStore,
+      index: idxPure,
+      projects: projectsCommit,
+      getSettings: () => ({ ...DEFAULT_SETTINGS }),
+      now: () => nowMs + 3000,
+    });
+    mountReminderHooks(
+      { on: (n, fn) => { hooks.set(n, fn); return () => {}; } },
+      { planStep: () => ({ messages: null, reinject: [] }) },
+      null,
+      { handoffPlanner: planner },
+    );
+    const preStep = hooks.get('agent/pre-step');
+    const step1 = await preStep(
+      { agent: { id: 's-commit', session: { id: 's-commit' } } },
+      async () => ({ kind: 'enter', messages: [{ role: 'user', content: 'Continue' }, { role: 'user', content: 'strata notice', source: { kind: 'strata', form: 'notice' } }] }),
+    );
+    assert.equal(step1.messages.some((m) => m.source?.kind === 'dsh-slate'), false);
+
+    // Step 2: same 1 real user message, now has assistant tool-call + tool result!
+    const step2 = await preStep(
+      { agent: { id: 's-commit', session: { id: 's-commit' } } },
+      async () => ({
+        kind: 'enter',
+        messages: [
+          { role: 'user', content: 'Continue' },
+          { role: 'user', content: 'strata notice', source: { kind: 'strata', form: 'notice' } },
+          { role: 'assistant', content: 'running tool' },
+        ],
+      }),
+    );
+    assert.equal(step2.messages.at(-1)?.source?.purpose, 'handoff');
+
+    // Step 3: already delivered once, never delivers again.
+    const step3 = await preStep(
+      { agent: { id: 's-commit', session: { id: 's-commit' } } },
+      async () => ({ kind: 'enter', messages: [{ role: 'user', content: 'Continue' }] }),
+    );
+    assert.equal(step3.messages.length, 1);
+
+    // P2-1: Approval path decision-superseded event `at` strictly equals `doc.decision[].supersededAt`!
+    let clock = 1700400000000;
+    const emittedEvs = [];
+    const tsEngine = createSlateEngine({
+      emit: (name, payload) => emittedEvs.push({ name, payload }),
+      get: () => undefined,
+    }, { dshHome: dir, now: () => clock, setTimer: () => null });
+    await tsEngine.managedStore.preloadAll();
+    const pidTs = 'p7777666655554444';
+    tsEngine.projects.set(pidTs, { name: 'SecretTsRepo', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    await tsEngine.managedStore.setAutonomy(pidTs, 'confirm');
+    await tsEngine.managedStore.mutateDoc(pidTs, (doc) => {
+      doc.decision.push({ id: 'dec-ts-1', text: 'Old dec', source: 'user-quote', status: 'active', createdAt: 100, updatedAt: 100 });
+    });
+    const pendSup = await tsEngine.managedStore.transactDocEdit(pidTs, ({ doc }) => {
+      doc.decision[0] = { ...doc.decision[0], status: 'superseded', supersededAt: clock, updatedAt: clock, supersededBy: 'dec-ts-2' };
+      doc.decision.push({ id: 'dec-ts-2', text: 'New dec', source: 'user-quote', status: 'active', createdAt: clock, updatedAt: clock });
+      return {
+        ok: true,
+        mode: 'pending',
+        targetPath: 'decision',
+        doc,
+        editMeta: {
+          op: 'supersede:decision',
+          supersededEvent: {
+            projectId: pidTs,
+            decisionId: 'dec-ts-1',
+            oldSummary: 'Old dec',
+            replacementSummary: 'New dec',
+            keywords: ['/Users/demo/secret-key'],
+          },
+        },
+      };
+    });
+    clock = 1700400009999; // advance clock significantly before approval
+    const apprRes = await tsEngine.endpoints.approvePendingEdit({ projectId: pidTs, editId: pendSup.edit.id });
+    assert.equal(apprRes.ok, true);
+    assert.equal(JSON.stringify(apprRes).includes('SecretTsRepo'), false);
+    assert.equal(JSON.stringify(apprRes).includes('/Users/demo'), false);
+    assert.equal(apprRes.meta, undefined, 'P1-8: raw meta never returned in RPC response');
+    await new Promise((r) => setImmediate(r));
+    const tsEv = emittedEvs.find((e) => e.name === 'slate/decision-superseded' && e.payload.decisionId === 'dec-ts-1');
+    assert.ok(tsEv);
+    const updatedDec = (await tsEngine.managedStore.readProject(pidTs)).doc.decision.find((d) => d.id === 'dec-ts-1');
+    assert.equal(tsEv.payload.at, new Date(updatedDec.supersededAt).toISOString());
+    tsEngine.dispose();
   });
 });

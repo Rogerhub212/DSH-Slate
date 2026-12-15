@@ -124,6 +124,34 @@ export function writeDocSegment(doc, targetPath, nextValue) {
  * Create a bounded undoable edit entry with `baseHash` and `afterHash`.
  * @param {object} params
  */
+function readDocExpectedPass(doc) {
+  if (!doc || typeof doc !== 'object') return null;
+  if (Number.isInteger(doc.contextMeta?.expectedPassCount) && doc.contextMeta.expectedPassCount >= 0) {
+    return doc.contextMeta.expectedPassCount;
+  }
+  if (doc.context && !Array.isArray(doc.context) && Number.isInteger(doc.context.expectedPassCount) && doc.context.expectedPassCount >= 0) {
+    return doc.context.expectedPassCount;
+  }
+  if (Number.isInteger(doc.expectedPassCount) && doc.expectedPassCount >= 0) {
+    return doc.expectedPassCount;
+  }
+  return null;
+}
+
+function applyExpectedPassToDoc(doc, expectedPassCount) {
+  const next = cloneJson(doc);
+  const val = Number.isInteger(expectedPassCount) && expectedPassCount >= 0 ? expectedPassCount : null;
+  if (val !== null) {
+    next.contextMeta = { ...(next.contextMeta && typeof next.contextMeta === 'object' ? next.contextMeta : {}), expectedPassCount: val };
+  } else if (next.contextMeta && typeof next.contextMeta === 'object') {
+    const rest = { ...next.contextMeta };
+    delete rest.expectedPassCount;
+    if (Object.keys(rest).length > 0) next.contextMeta = rest;
+    else delete next.contextMeta;
+  }
+  return next;
+}
+
 export function createEditEntry(params = {}) {
   const targetFile = typeof params.targetFile === 'string' && params.targetFile.trim()
     ? params.targetFile.trim()
@@ -133,6 +161,14 @@ export function createEditEntry(params = {}) {
     : 'doc';
   const before = cloneJson(params.before ?? null);
   const after = cloneJson(params.after ?? null);
+  const beforeEpc = Number.isInteger(params.beforeExpectedPassCount) && params.beforeExpectedPassCount >= 0
+    ? params.beforeExpectedPassCount
+    : null;
+  const afterEpc = Number.isInteger(params.afterExpectedPassCount) && params.afterExpectedPassCount >= 0
+    ? params.afterExpectedPassCount
+    : null;
+  const hasEpcDelta = ('beforeExpectedPassCount' in params || 'afterExpectedPassCount' in params)
+    && beforeEpc !== afterEpc;
   return {
     id: typeof params.id === 'string' && params.id.trim()
       ? params.id.trim()
@@ -142,8 +178,13 @@ export function createEditEntry(params = {}) {
     op: typeof params.op === 'string' && params.op.trim() ? params.op.trim() : 'update',
     before,
     after,
-    baseHash: hashDocSegment(before),
-    afterHash: hashDocSegment(after),
+    baseHash: hasEpcDelta
+      ? hashDocSegment({ segment: before, expectedPassCount: beforeEpc })
+      : hashDocSegment(before),
+    afterHash: hasEpcDelta
+      ? hashDocSegment({ segment: after, expectedPassCount: afterEpc })
+      : hashDocSegment(after),
+    ...(hasEpcDelta ? { beforeExpectedPassCount: beforeEpc, afterExpectedPassCount: afterEpc } : {}),
     sessionId: typeof params.sessionId === 'string' && params.sessionId.trim() ? params.sessionId.trim() : null,
     source: typeof params.source === 'string' && params.source.trim() ? params.source.trim() : 'user',
     note: typeof params.note === 'string' ? params.note : '',
@@ -158,6 +199,7 @@ export function createEditEntry(params = {}) {
     ...(params.conflictKind === 'approval' || params.conflictKind === 'undo' ? { conflictKind: params.conflictKind } : {}),
     expectedPassCount: Number.isInteger(params.expectedPassCount) && params.expectedPassCount >= 0 ? params.expectedPassCount : null,
     ...(Number.isInteger(params.observedPassed) && params.observedPassed >= 0 ? { observedPassed: params.observedPassed } : {}),
+    ...(typeof params.hasPassingEvidence === 'boolean' ? { hasPassingEvidence: params.hasPassingEvidence } : {}),
     ...(params.supersededEvent && typeof params.supersededEvent === 'object' ? { supersededEvent: cloneJson(params.supersededEvent) } : {}),
     at: typeof params.at === 'number' && Number.isFinite(params.at) ? params.at : Date.now(),
     undoneAt: null,
@@ -194,7 +236,11 @@ export function applyUndoEdit(currentDoc, edit) {
     return { ok: false, reason: 'invalid-target-path' };
   }
   const currentSegment = readDocSegment(currentDoc, edit.targetPath);
-  const currentHash = hashDocSegment(currentSegment);
+  const hasEpcDelta = ('beforeExpectedPassCount' in edit || 'afterExpectedPassCount' in edit)
+    && (edit.beforeExpectedPassCount ?? null) !== (edit.afterExpectedPassCount ?? null);
+  const currentHash = hasEpcDelta
+    ? hashDocSegment({ segment: currentSegment, expectedPassCount: readDocExpectedPass(currentDoc) })
+    : hashDocSegment(currentSegment);
   if (currentHash !== edit.afterHash) {
     return {
       ok: false,
@@ -205,7 +251,10 @@ export function applyUndoEdit(currentDoc, edit) {
       currentHash,
     };
   }
-  const nextDoc = writeDocSegment(currentDoc, edit.targetPath, edit.before);
+  const reverted = writeDocSegment(currentDoc, edit.targetPath, edit.before);
+  const nextDoc = hasEpcDelta
+    ? applyExpectedPassToDoc(reverted, edit.beforeExpectedPassCount ?? null)
+    : reverted;
   return { ok: true, doc: nextDoc };
 }
 
@@ -222,7 +271,11 @@ export function applyApproveEdit(currentDoc, edit) {
     return { ok: false, reason: 'invalid-target-path' };
   }
   const currentSegment = readDocSegment(currentDoc, edit.targetPath);
-  const currentHash = hashDocSegment(currentSegment);
+  const hasEpcDelta = ('beforeExpectedPassCount' in edit || 'afterExpectedPassCount' in edit)
+    && (edit.beforeExpectedPassCount ?? null) !== (edit.afterExpectedPassCount ?? null);
+  const currentHash = hasEpcDelta
+    ? hashDocSegment({ segment: currentSegment, expectedPassCount: readDocExpectedPass(currentDoc) })
+    : hashDocSegment(currentSegment);
   if (currentHash !== edit.baseHash) {
     return {
       ok: false,
@@ -232,6 +285,9 @@ export function applyApproveEdit(currentDoc, edit) {
       currentHash,
     };
   }
-  const nextDoc = writeDocSegment(currentDoc, edit.targetPath, edit.after);
+  const applied = writeDocSegment(currentDoc, edit.targetPath, edit.after);
+  const nextDoc = hasEpcDelta
+    ? applyExpectedPassToDoc(applied, edit.afterExpectedPassCount ?? null)
+    : applied;
   return { ok: true, doc: nextDoc };
 }

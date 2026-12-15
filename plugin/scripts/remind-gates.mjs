@@ -105,6 +105,74 @@ export function checkRemindGates(files) {
       if (toolNames.length > 2 || toolNames.some((n) => n !== 'slate_propose' && n !== 'slate_record')) {
         out.push(`X2 ${rel}: unexpected tool registrations (${toolNames.join(', ')})`);
       }
+      const countArrayTopLevel = (arrOpenIdx) => {
+        if (arrOpenIdx < 0 || code[arrOpenIdx] !== '[') return null;
+        let depthParen = 0;
+        let depthBrace = 0;
+        let depthBracket = 0;
+        let quote = null;
+        let elements = 0;
+        let hasTokenInElem = false;
+        let hasSpread = false;
+        for (let i = arrOpenIdx + 1; i < code.length; i += 1) {
+          const ch = code[i];
+          if (quote) {
+            if (ch === '\\') { i += 1; continue; }
+            if (ch === quote) quote = null;
+            continue;
+          }
+          if (ch === '\'' || ch === '"' || ch === '`') {
+            quote = ch;
+            hasTokenInElem = true;
+            continue;
+          }
+          if (ch === '(') depthParen += 1;
+          else if (ch === ')') depthParen -= 1;
+          else if (ch === '{') depthBrace += 1;
+          else if (ch === '}') depthBrace -= 1;
+          else if (ch === '[') depthBracket += 1;
+          else if (ch === ']') {
+            if (depthParen === 0 && depthBrace === 0 && depthBracket === 0) {
+              if (hasTokenInElem) elements += 1;
+              return { elements, hasSpread };
+            }
+            depthBracket -= 1;
+          } else if (depthParen === 0 && depthBrace === 0 && depthBracket === 0) {
+            if (ch === '.' && code.slice(i, i + 3) === '...') hasSpread = true;
+            if (ch === ',') {
+              if (hasTokenInElem) elements += 1;
+              hasTokenInElem = false;
+              continue;
+            }
+          }
+          if (!/\s/.test(ch)) hasTokenInElem = true;
+        }
+        return null;
+      };
+      const loopVars = [
+        ...code.matchAll(/([A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*(?:map|forEach)\s*\([^\n;{}]*=>[^\n;]*tools\.register\s*\(/g),
+        ...code.matchAll(/([A-Za-z_$][A-Za-z0-9_$]*)\s*\.\s*(?:map|forEach)\s*\(\s*function[\s\S]*?tools\.register\s*\(/g),
+        ...code.matchAll(/for\s*\(\s*(?:const|let|var)\s+[A-Za-z_$][A-Za-z0-9_$]*\s+of\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\)[\s\S]*?tools\.register\s*\(/g),
+      ].map((m) => m[1]);
+      for (const varName of new Set(loopVars)) {
+        if (new RegExp(`\\b${varName}\\s*\\.\\s*(?:push|unshift|concat)\\s*\\(`).test(code)) {
+          out.push(`X2 ${rel}: dynamic tool array mutation on ${varName}`);
+          continue;
+        }
+        const decl = new RegExp(`\\b(?:const|let|var)\\s+${varName}\\s*=\\s*\\[`, 'g').exec(code);
+        let parsed = decl ? countArrayTopLevel(decl.index + decl[0].length - 1) : null;
+        if (!parsed) {
+          const fnDecl = new RegExp(`\\b(?:const|let|var)\\s+${varName}\\s*=\\s*([A-Za-z_$][A-Za-z0-9_$]*)\\s*\\(`).exec(code);
+          if (fnDecl) {
+            const retRe = new RegExp(`function\\s+${fnDecl[1]}[\\s\\S]*?return\\s*\\[`, 'g');
+            const retMatch = retRe.exec(code);
+            if (retMatch) parsed = countArrayTopLevel(retMatch.index + retMatch[0].length - 1);
+          }
+        }
+        if (parsed && (parsed.hasSpread || parsed.elements > 2)) {
+          out.push(`X2 ${rel}: excess tool registrations in ${varName} (${parsed.elements})`);
+        }
+      }
     }
     // X22: out-of-session LLM calls only in src/learn/llm.js, with purpose and without sessionId.
     if (!isLlm) {

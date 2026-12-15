@@ -10,7 +10,6 @@
  */
 
 import { createHash } from 'node:crypto';
-import { parseTestCounts } from '../evidence.js';
 import { emitDecisionSuperseded, sanitizeExportText } from '../slate-context.js';
 import { UNASSIGNED_ID } from '../identity.js';
 import { readDocSegment } from './undo.js';
@@ -30,45 +29,34 @@ function makeItemId(prefix, seed) {
   return `${prefix}_${createHash('sha256').update(seed).digest('hex').slice(0, 10)}`;
 }
 
-function parseRawEvidence(rawEvidence) {
-  const src = typeof rawEvidence === 'string' ? rawEvidence : '';
-  if (!src.trim()) return null;
-  const counts = parseTestCounts(src);
-  const exitMatch = src.match(/\[exit code:\s*(-?\d+)\]/i);
-  const explicitExit = exitMatch ? Number(exitMatch[1]) : null;
-  const failMatch = src.match(/^[#ℹ]\s*fail\s+(\d+)\s*$/im)
-    || src.match(/\b(\d+)\s+fail(?:ed|ing)\b/i);
-  const explicitFail = failMatch ? Number(failMatch[1]) : null;
-  const passed = counts && Number.isInteger(counts.passed) ? counts.passed : null;
-  const total = counts && Number.isInteger(counts.total) ? counts.total : null;
-  if (passed === null && explicitExit === null && explicitFail === null) return null;
-  const failed = explicitFail !== null
-    ? explicitFail
-    : (passed !== null && total !== null ? Math.max(0, total - passed) : 0);
-  const exitCode = explicitExit !== null ? explicitExit : (failed > 0 ? 1 : 0);
-  const status = (exitCode !== 0 || failed > 0) ? 'failed' : (passed !== null ? 'passed' : 'unknown');
-  return { passed, total, failed, exitCode, status, source: 'evidence' };
+function explicitFailCountFromSummary(summary) {
+  const src = typeof summary === 'string' ? summary : '';
+  if (!src) return 0;
+  const m = src.match(/^[#ℹ]\s*fail\s+(\d+)\s*$/im) || src.match(/\b(\d+)\s+fail(?:ed|ing)\b/i);
+  return m ? Number(m[1]) : 0;
 }
 
-function effectiveEvidenceCounts(rawEvidence, rec) {
+function hostTestEvidence(rec) {
   const list = Array.isArray(rec?.evidence) ? rec.evidence : [];
   for (let i = list.length - 1; i >= 0; i -= 1) {
     const ev = list[i];
-    if (!ev || typeof ev !== 'object') continue;
+    if (!ev || typeof ev !== 'object' || ev.interesting === false) continue;
     const hasCounts = ev.counts && Number.isInteger(ev.counts.passed);
-    const failedStatus = ev.status === 'failed' || (typeof ev.exitCode === 'number' && ev.exitCode !== 0);
-    if (hasCounts || failedStatus) {
-      const passed = hasCounts ? ev.counts.passed : null;
-      const total = hasCounts && Number.isInteger(ev.counts.total) ? ev.counts.total : passed;
-      const exitCode = typeof ev.exitCode === 'number' ? ev.exitCode : (ev.status === 'failed' ? 1 : 0);
-      const failed = failedStatus
-        ? Math.max(1, total !== null && passed !== null ? Math.max(0, total - passed) : 1)
-        : (total !== null && passed !== null ? Math.max(0, total - passed) : 0);
-      const status = failedStatus || failed > 0 || exitCode !== 0 ? 'failed' : 'passed';
-      return { passed, total, failed, exitCode, status, source: 'session-evidence' };
-    }
+    const hasExplicitExit = typeof ev.exitCode === 'number' && Number.isFinite(ev.exitCode);
+    const explicitFail = Number.isInteger(ev.counts?.failed)
+      ? ev.counts.failed
+      : explicitFailCountFromSummary(ev.summary);
+    const failedStatus = ev.status === 'failed' || (hasExplicitExit && ev.exitCode !== 0) || explicitFail > 0;
+    if (!hasCounts && !failedStatus) continue;
+    const passed = hasCounts ? ev.counts.passed : null;
+    const total = hasCounts && Number.isInteger(ev.counts.total) ? ev.counts.total : passed;
+    const exitCode = hasExplicitExit ? ev.exitCode : (failedStatus ? 1 : 0);
+    // Preserve skipped-test passes where total > passed while status is passed & exitCode is 0.
+    const failed = failedStatus ? Math.max(1, explicitFail) : 0;
+    const status = failedStatus ? 'failed' : (passed !== null ? 'passed' : 'unknown');
+    return { passed, total, failed, exitCode, status, source: 'session-evidence' };
   }
-  return parseRawEvidence(rawEvidence);
+  return null;
 }
 
 function isCleanPassCounts(counts) {
@@ -152,9 +140,9 @@ export function createWriteTools(deps) {
     const replacementSummary = sanitizeExportText(args?.replacementSummary ?? cleanText, 300);
     const quote = typeof args?.quote === 'string' ? args.quote.trim() : '';
     const userMessageId = typeof args?.userMessageId === 'string' ? args.userMessageId.trim() : '';
-    const createsNewActiveDecision = section === 'decision'
-      && (action === 'add' || (action === 'supersede' && Boolean(replacementSummary)));
-    const needsQuote = section === 'spec' || createsNewActiveDecision;
+    const createsOrModifiesDecision = section === 'decision'
+      && (action === 'add' || action === 'update' || (action === 'supersede' && Boolean(replacementSummary)));
+    const needsQuote = section === 'spec' || createsOrModifiesDecision;
 
     let quoteCheck = { ok: false, matchedMessageId: null };
     if (needsQuote || quote || userMessageId) {
@@ -179,7 +167,9 @@ export function createWriteTools(deps) {
     if (args?.expectedPassCount !== undefined && expectedPassCount === null) {
       return 'slate_propose rejected: expectedPassCount must be a non-negative integer.';
     }
-    const keywords = Array.isArray(args?.keywords) ? args.keywords : undefined;
+    const keywords = Array.isArray(args?.keywords)
+      ? [...new Set(args.keywords.map((k) => sanitizeExportText(k, 40)).filter(Boolean))].slice(0, 8)
+      : undefined;
 
     const tx = await managedStore.transactDocEdit(projectId, ({ doc, meta, expectedPassCount: currentExpected, now: t }) => {
       if (section === 'context' && expectedPassCount !== null && currentExpected !== null && expectedPassCount < currentExpected) {
@@ -261,14 +251,24 @@ export function createWriteTools(deps) {
           };
         }
         delLines = [sanitizeExportText(list[idx].text, 200)];
-        list[idx] = {
-          ...list[idx],
+        const prevItem = list[idx];
+        const nextItem = {
+          ...prevItem,
           text: cleanText,
-          source: quoteCheck.ok ? 'user-quote' : (list[idx].source || 'agent'),
           updatedAt: t,
-          ...(quote ? { quote: sanitizeExportText(quote, 300) } : {}),
-          ...(quoteCheck.matchedMessageId ? { userMessageId: quoteCheck.matchedMessageId } : {}),
         };
+        if (quoteCheck.ok) {
+          nextItem.source = 'user-quote';
+          if (quote) nextItem.quote = sanitizeExportText(quote, 300);
+          else delete nextItem.quote;
+          if (quoteCheck.matchedMessageId) nextItem.userMessageId = quoteCheck.matchedMessageId;
+        } else if (cleanText !== prevItem.text) {
+          // Never preserve stale user quote attribution onto rewritten content without fresh verification.
+          nextItem.source = section === 'context' ? 'code-usage' : 'agent';
+          delete nextItem.quote;
+          delete nextItem.userMessageId;
+        }
+        list[idx] = nextItem;
         addLines = [sanitizeExportText(cleanText, 200)];
       } else {
         list.push({
@@ -380,7 +380,8 @@ export function createWriteTools(deps) {
     const evidenceRaw = typeof args?.evidence === 'string' ? args.evidence : '';
     const cleanEvidence = sanitizeExportText(evidenceRaw, 300);
     const completed = args?.completed === true;
-    const counts = effectiveEvidenceCounts(evidenceRaw, rec);
+    const counts = hostTestEvidence(rec);
+    const hasPassingEvidence = isCleanPassCounts(counts);
 
     const tx = await managedStore.transactDocEdit(projectId, ({ doc, meta, expectedPassCount, now: t }) => {
       if (completed) {
@@ -458,6 +459,7 @@ export function createWriteTools(deps) {
         aliases,
         name,
         ...(Number.isInteger(counts?.passed) ? { observedPassed: counts.passed } : {}),
+        hasPassingEvidence,
         ...(nextExpected !== null ? { expectedPassCount: nextExpected } : {}),
       };
 

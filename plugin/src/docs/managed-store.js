@@ -105,18 +105,52 @@ export function readExpectedPassCount(doc, meta) {
   return null;
 }
 
+function normalizeContextMeta(src) {
+  const objCtx = src?.context && !Array.isArray(src.context) && typeof src.context === 'object' ? src.context : null;
+  const metaSrc = src?.contextMeta && typeof src.contextMeta === 'object' ? src.contextMeta : null;
+  const merged = { ...(objCtx || {}), ...(metaSrc || {}) };
+  const epc = readExpectedPassCount(src, null);
+  const terms = Array.isArray(merged.terms)
+    ? [...new Set(merged.terms.map((t) => String(t ?? '').trim()).filter(Boolean))]
+    : undefined;
+  const verifyCmd = typeof merged.verifyCmd === 'string' && merged.verifyCmd.trim() ? merged.verifyCmd.trim() : undefined;
+  const notes = typeof merged.notes === 'string' && merged.notes.trim() ? merged.notes.trim() : undefined;
+  const out = {};
+  if (epc !== null) out.expectedPassCount = epc;
+  if (terms && terms.length > 0) out.terms = terms;
+  if (verifyCmd) out.verifyCmd = verifyCmd;
+  if (notes) out.notes = notes;
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 export function normalizeManagedDoc(raw) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const out = emptyManagedDoc();
   for (const sec of DOC_SECTIONS) {
-    const arr = Array.isArray(src[sec]) ? src[sec] : [];
+    let arr = Array.isArray(src[sec]) ? src[sec] : [];
+    if (sec === 'context' && !Array.isArray(src.context) && src.context && typeof src.context === 'object' && Array.isArray(src.context.items)) {
+      arr = src.context.items;
+    }
     out[sec] = arr.map(normalizeDocItem).filter(Boolean);
   }
-  const epc = readExpectedPassCount(src, null);
-  if (epc !== null) {
-    out.contextMeta = { expectedPassCount: epc };
+  const cm = normalizeContextMeta(src);
+  if (cm) {
+    out.contextMeta = cm;
   }
   return out;
+}
+
+function docWithExpectedPass(doc, expectedPassCount) {
+  const base = normalizeManagedDoc(doc);
+  const cm = base.contextMeta ? { ...base.contextMeta } : {};
+  if (Number.isInteger(expectedPassCount) && expectedPassCount >= 0) {
+    cm.expectedPassCount = expectedPassCount;
+  } else {
+    delete cm.expectedPassCount;
+  }
+  if (Object.keys(cm).length > 0) base.contextMeta = cm;
+  else delete base.contextMeta;
+  return base;
 }
 
 /** True ONLY when `doc.json` contains at least one non-empty item across its 4 sections. */
@@ -245,6 +279,7 @@ export function createManagedDocStore(options = {}) {
       handoffs: join(dir, 'handoffs.json'),
       rules: join(dir, 'rules.json'),
       injections: join(dir, 'injections.json'),
+      tx: join(dir, 'tx.pending.json'),
     };
   }
 
@@ -304,7 +339,36 @@ export function createManagedDocStore(options = {}) {
     });
   }
 
+  async function writeCommittedBundle(p, filesMap) {
+    const entries = Object.entries(filesMap).filter(([key, val]) => val !== undefined && p[key]);
+    if (entries.length === 0) return;
+    if (entries.length > 1) {
+      await writeAtomicJson(p.tx, { version: DOCS_SCHEMA_VERSION, committed: true, files: Object.fromEntries(entries) });
+    }
+    for (const [key, val] of entries) {
+      await writeAtomicJson(p[key], val);
+    }
+    if (entries.length > 1) {
+      await removeStoragePath(root, p.tx).catch(() => {});
+    }
+  }
+
+  async function recoverPendingTx(p) {
+    const pendingTx = await readJsonOrNull(p.tx).catch(() => null);
+    if (!pendingTx || pendingTx.committed !== true || !pendingTx.files || typeof pendingTx.files !== 'object') {
+      if (pendingTx) await removeStoragePath(root, p.tx).catch(() => {});
+      return;
+    }
+    for (const key of ['doc', 'edits', 'handoffs', 'rules', 'injections', 'meta']) {
+      if (pendingTx.files[key] !== undefined && p[key]) {
+        await writeAtomicJson(p[key], pendingTx.files[key]);
+      }
+    }
+    await removeStoragePath(root, p.tx).catch(() => {});
+  }
+
   async function readStateLocked(projectId, p) {
+    await recoverPendingTx(p);
     const t = now();
     const rawMeta = await readJsonOrNull(p.meta);
     const meta = normalizeMeta(rawMeta, projectId, t);
@@ -483,17 +547,19 @@ export function createManagedDocStore(options = {}) {
   }
 
   async function readProject(projectId) {
-    const pid = resolveId(projectId) || projectId;
-    const p = pathsFor(pid);
-    const state = await readStateLocked(pid, p);
-    return {
-      meta: state.meta,
-      doc: state.doc,
-      edits: state.edits,
-      handoffs: state.handoffs,
-      rules: state.rules,
-      injections: state.injections,
-    };
+    return withProjectQueue(projectId, async () => {
+      const pid = resolveId(projectId) || projectId;
+      const p = pathsFor(pid);
+      const state = await readStateLocked(pid, p);
+      return {
+        meta: state.meta,
+        doc: state.doc,
+        edits: state.edits,
+        handoffs: state.handoffs,
+        rules: state.rules,
+        injections: state.injections,
+      };
+    });
   }
 
   async function mutateDoc(projectId, updater, opts = {}) {
@@ -512,9 +578,7 @@ export function createManagedDocStore(options = {}) {
       const nextExpected = Number.isInteger(opts.expectedPassCount) && opts.expectedPassCount >= 0
         ? opts.expectedPassCount
         : currentExpected;
-      const docToSave = normalizeManagedDoc(
-        nextExpected !== null ? { ...nextDoc, contextMeta: { expectedPassCount: nextExpected } } : nextDoc,
-      );
+      const docToSave = docWithExpectedPass(nextDoc, nextExpected);
       const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(docToSave.progress);
       const meta = {
         ...state.meta,
@@ -529,6 +593,7 @@ export function createManagedDocStore(options = {}) {
 
       let nextEdits = state.edits;
       let createdEdit = null;
+      const bundle = { meta, doc: docToSave };
       if (opts.recordEdit !== false) {
         const entry = createEditEntry({
           targetFile: 'doc.json',
@@ -536,6 +601,8 @@ export function createManagedDocStore(options = {}) {
           op: opts.op || 'update',
           before: beforeSeg,
           after: afterSeg,
+          beforeExpectedPassCount: currentExpected,
+          afterExpectedPassCount: nextExpected,
           sessionId: opts.sessionId || null,
           source: opts.source || 'user',
           note: opts.note || '',
@@ -553,12 +620,11 @@ export function createManagedDocStore(options = {}) {
         if (entry.baseHash !== entry.afterHash) {
           createdEdit = entry;
           nextEdits = [...state.edits, entry].slice(-DOCS_EDITS_LIMIT);
-          await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
+          bundle.edits = { version: DOCS_SCHEMA_VERSION, items: nextEdits };
         }
       }
 
-      await writeAtomicJson(p.meta, meta);
-      await writeAtomicJson(p.doc, docToSave);
+      await writeCommittedBundle(p, bundle);
       indexEntry(pid, p.dirName, meta, docToSave, state.rules);
       return { meta, doc: docToSave, edits: nextEdits, edit: createdEdit };
     });
@@ -600,6 +666,8 @@ export function createManagedDocStore(options = {}) {
           op: opts.op || 'update',
           before: beforeSeg,
           after: afterSeg,
+          beforeExpectedPassCount: expectedPassCount,
+          afterExpectedPassCount: nextExpected,
           sessionId: opts.sessionId || null,
           source: opts.source || 'agent',
           note: opts.note || '',
@@ -613,6 +681,7 @@ export function createManagedDocStore(options = {}) {
           status: 'pending',
           expectedPassCount: opts.expectedPassCount ?? null,
           observedPassed: opts.observedPassed ?? null,
+          ...(typeof opts.hasPassingEvidence === 'boolean' ? { hasPassingEvidence: opts.hasPassingEvidence } : {}),
           supersededEvent: opts.supersededEvent || null,
           at: t,
         });
@@ -623,15 +692,15 @@ export function createManagedDocStore(options = {}) {
           aliases,
           updatedAt: t,
         };
-        await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
-        await writeAtomicJson(p.meta, meta);
+        await writeCommittedBundle(p, {
+          edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
+          meta,
+        });
         indexEntry(pid, p.dirName, meta, state.doc, state.rules);
         return { ok: true, status: 'pending', meta, doc: state.doc, edit: entry, edits: nextEdits };
       }
 
-      const docToSave = normalizeManagedDoc(
-        nextExpected !== null ? { ...nextDoc, contextMeta: { expectedPassCount: nextExpected } } : nextDoc,
-      );
+      const docToSave = docWithExpectedPass(nextDoc, nextExpected);
       const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(docToSave.progress);
       const meta = {
         ...state.meta,
@@ -643,12 +712,15 @@ export function createManagedDocStore(options = {}) {
       };
       let nextEdits = state.edits;
       let createdEdit = null;
+      const bundle = { meta, doc: docToSave };
       const entry = createEditEntry({
         targetFile: 'doc.json',
         targetPath,
         op: opts.op || 'update',
         before: beforeSeg,
         after: afterSeg,
+        beforeExpectedPassCount: expectedPassCount,
+        afterExpectedPassCount: nextExpected,
         sessionId: opts.sessionId || null,
         source: opts.source || 'agent',
         note: opts.note || '',
@@ -662,16 +734,16 @@ export function createManagedDocStore(options = {}) {
         status: 'applied',
         expectedPassCount: opts.expectedPassCount ?? null,
         observedPassed: opts.observedPassed ?? null,
+        ...(typeof opts.hasPassingEvidence === 'boolean' ? { hasPassingEvidence: opts.hasPassingEvidence } : {}),
         supersededEvent: opts.supersededEvent || null,
         at: t,
       });
       if (entry.baseHash !== entry.afterHash) {
         createdEdit = entry;
         nextEdits = [...state.edits, entry].slice(-DOCS_EDITS_LIMIT);
-        await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
+        bundle.edits = { version: DOCS_SCHEMA_VERSION, items: nextEdits };
       }
-      await writeAtomicJson(p.meta, meta);
-      await writeAtomicJson(p.doc, docToSave);
+      await writeCommittedBundle(p, bundle);
       indexEntry(pid, p.dirName, meta, docToSave, state.rules);
       return { ok: true, status: 'applied', meta, doc: docToSave, edits: nextEdits, edit: createdEdit, itemId: plan.itemId || null };
     });
@@ -726,7 +798,14 @@ export function createManagedDocStore(options = {}) {
       const targetEdit = state.edits[idx];
       const currentExpected = readExpectedPassCount(state.doc, state.meta);
       if (targetEdit.op === 'record:complete' && currentExpected !== null && currentExpected > 0) {
-        if (Number.isInteger(targetEdit.observedPassed) && targetEdit.observedPassed < currentExpected) {
+        if (targetEdit.hasPassingEvidence === false || !Number.isInteger(targetEdit.observedPassed)) {
+          return {
+            ok: false,
+            reason: 'missing-passing-evidence',
+            expectedPassCount: currentExpected,
+          };
+        }
+        if (targetEdit.observedPassed < currentExpected) {
           return {
             ok: false,
             reason: 'test-count-regressed',
@@ -735,7 +814,7 @@ export function createManagedDocStore(options = {}) {
           };
         }
       }
-      if (targetEdit.op === 'propose:context' && Number.isInteger(targetEdit.expectedPassCount) && currentExpected !== null && targetEdit.expectedPassCount < currentExpected) {
+      if (targetEdit.targetPath === 'context' && Number.isInteger(targetEdit.expectedPassCount) && currentExpected !== null && targetEdit.expectedPassCount < currentExpected) {
         return {
           ok: false,
           reason: 'cannot-lower-expected-pass-count',
@@ -752,25 +831,48 @@ export function createManagedDocStore(options = {}) {
       }
       const t = now();
       const rawNextDoc = normalizeManagedDoc(applied.doc);
+      // P2-1: Synchronize decision supersededAt / replacement timestamps and event timestamp to approval time `t`.
+      if (targetEdit.op === 'supersede:decision' && targetEdit.supersededEvent?.decisionId) {
+        const targetId = targetEdit.supersededEvent.decisionId;
+        for (const item of rawNextDoc.decision) {
+          if (item.id === targetId && item.status === 'superseded') {
+            item.supersededAt = t;
+            item.updatedAt = t;
+            if (item.supersededBy) {
+              const rep = rawNextDoc.decision.find((r) => r.id === item.supersededBy);
+              if (rep) {
+                rep.createdAt = t;
+                rep.updatedAt = t;
+              }
+            }
+          }
+        }
+      }
       const nextExpected = (Number.isInteger(targetEdit.expectedPassCount) && targetEdit.expectedPassCount >= 0)
         ? Math.max(currentExpected ?? -1, targetEdit.expectedPassCount)
         : currentExpected;
-      const nextDoc = normalizeManagedDoc(
-        nextExpected !== null && nextExpected >= 0
-          ? { ...rawNextDoc, contextMeta: { expectedPassCount: nextExpected } }
-          : rawNextDoc,
-      );
+      const nextDoc = docWithExpectedPass(rawNextDoc, nextExpected !== null && nextExpected >= 0 ? nextExpected : null);
       const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(nextDoc.progress);
-      const nextEdits = state.edits.map((e, i) => (i === idx ? { ...e, status: 'applied', approvedAt: t } : e));
+      const nextEdits = state.edits.map((e, i) => {
+        if (i !== idx) return e;
+        return {
+          ...e,
+          status: 'applied',
+          approvedAt: t,
+          ...(e.supersededEvent ? { supersededEvent: { ...e.supersededEvent, at: t } } : {}),
+        };
+      });
       const meta = {
         ...state.meta,
         expectedPassCount: nextExpected !== null && nextExpected >= 0 ? nextExpected : null,
         progressUpdatedAt: progressChanged ? t : state.meta.progressUpdatedAt,
         updatedAt: t,
       };
-      await writeAtomicJson(p.doc, nextDoc);
-      await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
-      await writeAtomicJson(p.meta, meta);
+      await writeCommittedBundle(p, {
+        doc: nextDoc,
+        edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
+        meta,
+      });
       indexEntry(pid, p.dirName, meta, nextDoc, state.rules);
       return { ok: true, doc: nextDoc, edit: nextEdits[idx], meta };
     });
@@ -826,7 +928,9 @@ export function createManagedDocStore(options = {}) {
       const t = now();
       const nextDoc = normalizeManagedDoc(applied.doc);
       const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(nextDoc.progress);
-      const nextExpected = readExpectedPassCount(nextDoc, state.meta);
+      const hasEpcDelta = ('beforeExpectedPassCount' in targetEdit || 'afterExpectedPassCount' in targetEdit)
+        && (targetEdit.beforeExpectedPassCount ?? null) !== (targetEdit.afterExpectedPassCount ?? null);
+      const nextExpected = readExpectedPassCount(nextDoc, hasEpcDelta ? null : state.meta);
       const nextEdits = state.edits.map((e, i) => {
         if (i !== idx) return e;
         const { conflictKind: _ck, ...rest } = e;
@@ -838,9 +942,11 @@ export function createManagedDocStore(options = {}) {
         progressUpdatedAt: progressChanged ? t : state.meta.progressUpdatedAt,
         updatedAt: t,
       };
-      await writeAtomicJson(p.doc, nextDoc);
-      await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
-      await writeAtomicJson(p.meta, meta);
+      await writeCommittedBundle(p, {
+        doc: nextDoc,
+        edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
+        meta,
+      });
       indexEntry(pid, p.dirName, meta, nextDoc, state.rules);
       return { ok: true, doc: nextDoc, undoneEdit: nextEdits[idx] };
     });
@@ -1085,49 +1191,101 @@ export function createManagedDocStore(options = {}) {
       await withProjectLock(targetId, async (pid, newPaths) => {
         if (!existsSync(oldPaths.dir)) return;
         const releaseOld = await acquireFileLock(oldPaths.lock);
+        let verified = false;
         try {
           const oldState = await readStateLocked(oldId, oldPaths);
           const curState = await readStateLocked(pid, newPaths);
           const t = now();
-          const mergedDoc = {
+          const oldExpected = readExpectedPassCount(oldState.doc, oldState.meta);
+          const curExpected = readExpectedPassCount(curState.doc, curState.meta);
+          const mergedExpected = (oldExpected !== null || curExpected !== null)
+            ? Math.max(oldExpected ?? -1, curExpected ?? -1)
+            : null;
+          const mergedContextMeta = {};
+          const mergedTerms = [
+            ...(oldState.doc.contextMeta?.terms || []),
+            ...(curState.doc.contextMeta?.terms || []),
+          ].filter(Boolean);
+          if (mergedTerms.length > 0) mergedContextMeta.terms = [...new Set(mergedTerms)];
+          const mergedVerifyCmd = curState.doc.contextMeta?.verifyCmd || oldState.doc.contextMeta?.verifyCmd;
+          if (mergedVerifyCmd) mergedContextMeta.verifyCmd = mergedVerifyCmd;
+          const mergedNotes = curState.doc.contextMeta?.notes || oldState.doc.contextMeta?.notes;
+          if (mergedNotes) mergedContextMeta.notes = mergedNotes;
+          if (mergedExpected !== null && mergedExpected >= 0) mergedContextMeta.expectedPassCount = mergedExpected;
+
+          const mergedDoc = normalizeManagedDoc({
             version: DOCS_SCHEMA_VERSION,
             spec: mergeDocItems(curState.doc.spec, oldState.doc.spec),
             context: mergeDocItems(curState.doc.context, oldState.doc.context),
             decision: mergeDocItems(curState.doc.decision, oldState.doc.decision),
             progress: mergeDocItems(curState.doc.progress, oldState.doc.progress),
-          };
-          const mergedEdits = [...oldState.edits, ...curState.edits].slice(-DOCS_EDITS_LIMIT);
-          const mergedHandoffs = [...oldState.handoffs, ...curState.handoffs].slice(-DOCS_HANDOFFS_LIMIT);
+            ...(Object.keys(mergedContextMeta).length > 0 ? { contextMeta: mergedContextMeta } : {}),
+          });
+          const mergedEdits = mergeDocItems(oldState.edits, curState.edits)
+            .sort((a, b) => (a.at || 0) - (b.at || 0))
+            .slice(-DOCS_EDITS_LIMIT);
+          const mergedHandoffs = mergeDocItems(oldState.handoffs, curState.handoffs).slice(-DOCS_HANDOFFS_LIMIT);
           const mergedRules = mergeDocItems(curState.rules, oldState.rules).slice(-DOCS_RULES_LIMIT);
-          const mergedInjections = [...oldState.injections, ...curState.injections].slice(-DOCS_INJECTIONS_LIMIT);
+          const mergedInjections = mergeDocItems(oldState.injections, curState.injections).slice(-DOCS_INJECTIONS_LIMIT);
           const mergedAliases = normalizeAliases(
             [...curState.meta.aliases, ...oldState.meta.aliases, oldId, ...candidateAliases],
             pid,
           );
+          const mergedAutonomy = (curState.meta.autonomy === 'confirm' || oldState.meta.autonomy === 'confirm')
+            ? 'confirm'
+            : (curState.meta.autonomy || oldState.meta.autonomy || null);
+          const mergedProgressUpdatedAt = (curState.meta.progressUpdatedAt !== null || oldState.meta.progressUpdatedAt !== null)
+            ? Math.max(curState.meta.progressUpdatedAt || 0, oldState.meta.progressUpdatedAt || 0) || null
+            : null;
+          const dismissalByFile = new Map();
+          for (const d of [...(oldState.meta.conflictDismissals || []), ...(curState.meta.conflictDismissals || [])]) {
+            if (!d || !d.file) continue;
+            const prev = dismissalByFile.get(d.file);
+            if (!prev || (d.at || 0) >= (prev.at || 0)) dismissalByFile.set(d.file, d);
+          }
           const mergedMeta = {
             ...curState.meta,
             projectId: pid,
             name: curState.meta.name || oldState.meta.name,
             mode: (curState.meta.mode === 'docs' || oldState.meta.mode === 'docs') ? 'docs' : 'managed',
             docsPath: curState.meta.docsPath || oldState.meta.docsPath,
+            autonomy: mergedAutonomy,
+            expectedPassCount: mergedExpected !== null && mergedExpected >= 0 ? mergedExpected : null,
+            progressUpdatedAt: mergedProgressUpdatedAt,
+            conflictDismissals: [...dismissalByFile.values()].slice(-50),
             aliases: mergedAliases,
             createdAt: Math.min(curState.meta.createdAt, oldState.meta.createdAt),
             updatedAt: t,
           };
-          await writeAtomicJson(newPaths.meta, mergedMeta);
-          await writeAtomicJson(newPaths.doc, mergedDoc);
-          if (mergedEdits.length) await writeAtomicJson(newPaths.edits, { version: DOCS_SCHEMA_VERSION, items: mergedEdits });
-          if (mergedHandoffs.length) await writeAtomicJson(newPaths.handoffs, { version: DOCS_SCHEMA_VERSION, items: mergedHandoffs });
-          if (mergedRules.length) await writeAtomicJson(newPaths.rules, { version: DOCS_SCHEMA_VERSION, items: mergedRules });
-          if (mergedInjections.length) await writeAtomicJson(newPaths.injections, { version: DOCS_SCHEMA_VERSION, items: mergedInjections });
+          await writeCommittedBundle(newPaths, {
+            meta: mergedMeta,
+            doc: mergedDoc,
+            ...(mergedEdits.length ? { edits: { version: DOCS_SCHEMA_VERSION, items: mergedEdits } } : {}),
+            ...(mergedHandoffs.length ? { handoffs: { version: DOCS_SCHEMA_VERSION, items: mergedHandoffs } } : {}),
+            ...(mergedRules.length ? { rules: { version: DOCS_SCHEMA_VERSION, items: mergedRules } } : {}),
+            ...(mergedInjections.length ? { injections: { version: DOCS_SCHEMA_VERSION, items: mergedInjections } } : {}),
+          });
 
-          cache.delete(oldId);
-          indexEntry(pid, newPaths.dirName, mergedMeta, mergedDoc, mergedRules);
-          migrated.push(oldId);
+          const checkMeta = await readJsonOrNull(newPaths.meta);
+          const checkDoc = await readJsonOrNull(newPaths.doc);
+          verified = Boolean(
+            checkMeta && checkMeta.projectId === pid
+            && checkDoc
+            && (checkDoc.spec?.length || 0) >= mergedDoc.spec.length
+            && (checkDoc.decision?.length || 0) >= mergedDoc.decision.length
+            && (checkDoc.progress?.length || 0) >= mergedDoc.progress.length,
+          );
+          if (verified) {
+            cache.delete(oldId);
+            indexEntry(pid, newPaths.dirName, mergedMeta, mergedDoc, mergedRules);
+            migrated.push(oldId);
+          }
         } finally {
           await releaseOld();
         }
-        await removeStoragePath(root, oldPaths.dir, { recursive: true }).catch(() => {});
+        if (verified) {
+          await removeStoragePath(root, oldPaths.dir, { recursive: true }).catch(() => {});
+        }
       });
     }
     return { migrated };

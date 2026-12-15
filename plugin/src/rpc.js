@@ -496,12 +496,21 @@ export function createEngineEndpoints(engine) {
     if (!doc || typeof doc !== 'object') {
       return { version: 1, spec: [], context: [], decision: [], progress: [] };
     }
+    const cm = doc.contextMeta && typeof doc.contextMeta === 'object' ? doc.contextMeta : null;
     return {
-      ...doc,
+      version: doc.version || 1,
       spec: Array.isArray(doc.spec) ? doc.spec.map(sanitizeDocItemForOverlay) : [],
       context: Array.isArray(doc.context) ? doc.context.map(sanitizeDocItemForOverlay) : [],
       decision: Array.isArray(doc.decision) ? doc.decision.map(sanitizeDocItemForOverlay) : [],
       progress: Array.isArray(doc.progress) ? doc.progress.map(sanitizeDocItemForOverlay) : [],
+      ...(cm ? {
+        contextMeta: {
+          ...(Number.isInteger(cm.expectedPassCount) ? { expectedPassCount: cm.expectedPassCount } : {}),
+          ...(Array.isArray(cm.terms) ? { terms: cm.terms.map((t) => sanitizeExportText(t, 80)).filter(Boolean) } : {}),
+          ...(cm.verifyCmd ? { verifyCmd: sanitizeExportText(cm.verifyCmd, 160) } : {}),
+          ...(cm.notes ? { notes: sanitizeExportText(cm.notes, 300) } : {}),
+        },
+      } : {}),
     };
   }
 
@@ -533,6 +542,9 @@ export function createEngineEndpoints(engine) {
           oldSummary: sanitizeExportText(edit.supersededEvent.oldSummary ?? '', 300),
           ...(edit.supersededEvent.replacementSummary
             ? { replacementSummary: sanitizeExportText(edit.supersededEvent.replacementSummary, 300) }
+            : {}),
+          ...(Array.isArray(edit.supersededEvent.keywords)
+            ? { keywords: edit.supersededEvent.keywords.map((k) => sanitizeExportText(k, 40)).filter(Boolean) }
             : {}),
         },
       } : {}),
@@ -647,11 +659,16 @@ export function createEngineEndpoints(engine) {
   }
 
   function optionalNonEmptyString(val, field) {
-    if (val === undefined || val === null) return '';
+    if (val === undefined) return '';
     if (typeof val !== 'string' || !val.trim()) {
       throw rpcError('slate/invalid-params', `${field} must be a non-empty string when provided`);
     }
     return val.trim();
+  }
+
+  function anonymousProjectLabel(pid) {
+    const raw = String(pid || '');
+    return raw.length > 6 ? `Project ${raw.slice(-6)}` : 'Project';
   }
 
   async function getOverlayStateHandler(payload) {
@@ -659,7 +676,7 @@ export function createEngineEndpoints(engine) {
     const body = requirePayloadObject(payload);
     const settings = engine.getSettings ? engine.getSettings() : DEFAULT_SETTINGS;
     let projectId = '';
-    if (body.projectId !== undefined && body.projectId !== null) {
+    if (body.projectId !== undefined) {
       projectId = requireM1Project(body.projectId);
     }
     const projectIds = knownProjectIdsSet();
@@ -674,7 +691,7 @@ export function createEngineEndpoints(engine) {
     }
     const projectsList = [...projectIds].map((pid) => ({
       projectId: pid,
-      name: sanitizeExportText(projectNameOf(pid) || pid, 60),
+      name: anonymousProjectLabel(pid),
       managed: engine.managedStore.isManaged(pid),
       autonomy: engine.managedStore.getAutonomy(pid, settings.autonomyLevel || 'default'),
     }));
@@ -1455,7 +1472,12 @@ export function createEngineEndpoints(engine) {
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
-        ...res,
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
+        ...(res.targetPath ? { targetPath: res.targetPath } : {}),
+        ...(res.baseHash ? { baseHash: res.baseHash } : {}),
+        ...(res.expectedHash ? { expectedHash: res.expectedHash } : {}),
+        ...(res.currentHash ? { currentHash: res.currentHash } : {}),
         ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc) } : {}),
         ...(res.undoneEdit ? { undoneEdit: sanitizeEditForOverlay(res.undoneEdit) } : {}),
       };
@@ -1468,7 +1490,7 @@ export function createEngineEndpoints(engine) {
       const editId = requireNonEmptyString(body.editId, 'editId');
       const res = await engine.managedStore.approvePendingEdit(projectId, editId);
       if (res.ok && res.edit?.op === 'supersede:decision') {
-        const eventAt = now();
+        const eventAt = res.edit.supersededEvent?.at || res.edit.approvedAt || now();
         const evPayload = res.edit.supersededEvent?.decisionId && res.edit.supersededEvent?.oldSummary
           ? { ...res.edit.supersededEvent, projectId, at: eventAt }
           : null;
@@ -1479,7 +1501,13 @@ export function createEngineEndpoints(engine) {
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
-        ...res,
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
+        ...(res.targetPath ? { targetPath: res.targetPath } : {}),
+        ...(res.baseHash ? { baseHash: res.baseHash } : {}),
+        ...(res.currentHash ? { currentHash: res.currentHash } : {}),
+        ...(res.expectedPassCount !== undefined ? { expectedPassCount: res.expectedPassCount } : {}),
+        ...(res.observedPassed !== undefined ? { observedPassed: res.observedPassed } : {}),
         ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc) } : {}),
         ...(res.edit ? { edit: sanitizeEditForOverlay(res.edit) } : {}),
       };
@@ -1494,7 +1522,8 @@ export function createEngineEndpoints(engine) {
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
-        ...res,
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
         ...(res.edit ? { edit: sanitizeEditForOverlay(res.edit) } : {}),
       };
     },
@@ -1508,7 +1537,8 @@ export function createEngineEndpoints(engine) {
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
-        ...res,
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
         ...(res.handoff ? { handoff: sanitizeHandoffForOverlay(res.handoff) } : {}),
         ...(res.doc ? { doc: sanitizeDocForOverlay(res.doc) } : {}),
       };
@@ -1539,7 +1569,8 @@ export function createEngineEndpoints(engine) {
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
-        ...res,
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
         ...(res.rule ? { rule: sanitizeRuleForOverlay(res.rule) } : {}),
         ...(Array.isArray(res.rules) ? { rules: res.rules.map(sanitizeRuleForOverlay) } : {}),
       };
@@ -1558,7 +1589,8 @@ export function createEngineEndpoints(engine) {
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
-        ...res,
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
         ...(res.injection ? { injection: sanitizeInjectionForOverlay(res.injection) } : {}),
       };
     },
@@ -1568,7 +1600,7 @@ export function createEngineEndpoints(engine) {
       const body = requirePayloadObject(payload);
       const projectId = requireM1Project(body.projectId);
       const injectionId = requireNonEmptyString(body.injectionId, 'injectionId');
-      if (body.text !== undefined && body.text !== null && typeof body.text !== 'string') {
+      if (body.text !== undefined && typeof body.text !== 'string') {
         throw rpcError('slate/invalid-params', 'text must be a string');
       }
       const text = typeof body.text === 'string' ? sanitizeExportText(body.text, 240) : '';
@@ -1576,7 +1608,8 @@ export function createEngineEndpoints(engine) {
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
-        ...res,
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
         ...(res.rule ? { rule: sanitizeRuleForOverlay(res.rule) } : {}),
         ...(res.injection ? { injection: sanitizeInjectionForOverlay(res.injection) } : {}),
       };
@@ -1619,8 +1652,13 @@ export function createEngineEndpoints(engine) {
       if (!reserved.ok) {
         return { ok: false, reason: reserved.reason };
       }
-      const queued = engine.deliverer.queue(sessionId, reserved.notice);
-      return { ok: Boolean(queued) };
+      const queued = Boolean(engine.deliverer.queue(sessionId, reserved.notice));
+      if (queued) {
+        reserved.commit?.();
+        return { ok: true };
+      }
+      reserved.release?.();
+      return { ok: false, reason: 'delivery-failed' };
     },
 
     async resolveFileConflict(payload) {
