@@ -510,6 +510,9 @@ function createSlateApi(callRpc) {
     reinjectReminder: (payload) => callRpc('reinjectReminder', payload),
     resolveFileConflict: (payload) => callRpc('resolveFileConflict', payload),
     setAutonomy: (payload) => callRpc('setAutonomy', payload),
+    previewRepoDocsInit: (payload) => callRpc('previewRepoDocsInit', payload),
+    commitRepoDocsInit: (payload) => callRpc('commitRepoDocsInit', payload),
+    acknowledgeExternalEdits: (payload) => callRpc('acknowledgeExternalEdits', payload),
   };
 }
 

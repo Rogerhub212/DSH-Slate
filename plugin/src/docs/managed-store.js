@@ -15,18 +15,65 @@
  * Reads used by `slateContext` (`isManaged`, `getSnapshot`) stay 100% synchronous via an in-memory cache.
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { readdir, readFile, rmdir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readdir, readFile, realpath, rmdir, stat } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
 import { acquireFileLock, createStoreError, ensureStorageDir, readJsonOrNull, removeStoragePath, resolveStorageRoot, writeAtomicJson } from '../store.js';
 import { applyApproveEdit, applyUndoEdit, createEditEntry, DOC_SECTIONS, readDocSegment, refreshApprovedEdit } from './undo.js';
+import {
+  applyRepoDocsInit,
+  applyRepoFilePatchesUndo,
+  buildRepoInitPreview,
+  collectRepoFileStatesSync,
+  detectExternalRepoEdits,
+  detectExternalRepoEditsSync,
+  readRepoDocsSync,
+  readSlateConfig,
+  readSlateConfigSync,
+  rollbackRepoWrites,
+  safeAdrFileName,
+  sha256Text,
+  syncRepoMarkdownFiles,
+} from './repo-docs.js';
 
 export const DOCS_SCHEMA_VERSION = 1;
 export const DOCS_EDITS_LIMIT = 50;
 export const DOCS_HANDOFFS_LIMIT = 20;
 export const DOCS_RULES_LIMIT = 100;
 export const DOCS_INJECTIONS_LIMIT = 50;
+const INIT_TOKEN_TTL_MS = 15 * 60 * 1000;
+
+function sectionFromTargetPath(targetPath) {
+  const tp = typeof targetPath === 'string' ? targetPath.trim().toLowerCase() : '';
+  if (tp === 'spec' || tp.startsWith('spec.')) return ['spec'];
+  if (tp === 'context' || tp.startsWith('context.') || tp === 'contextMeta') return ['context'];
+  if (tp === 'decision' || tp.startsWith('decision.')) return ['decision'];
+  if (tp === 'progress' || tp.startsWith('progress.')) return ['progress'];
+  if (tp === 'rules' || tp.startsWith('rules.')) return ['rules'];
+  return ['spec', 'context', 'decision', 'progress', 'rules'];
+}
+
+export function sanitizeExternalEdits(list = []) {
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const relPath = typeof item.relPath === 'string' ? item.relPath.trim() : '';
+    if (!relPath || relPath.startsWith('/') || relPath.includes('..')) continue;
+    const currentHash = typeof item.currentHash === 'string' && item.currentHash ? item.currentHash : null;
+    out.push({
+      relPath,
+      section: typeof item.section === 'string' && item.section.trim() ? item.section.trim() : 'doc',
+      kind: item.kind === 'deleted' || item.kind === 'added' ? item.kind : 'modified',
+      currentHash,
+      ...(typeof item.recordedHash === 'string' && item.recordedHash ? { recordedHashPrefix: item.recordedHash.slice(0, 12) } : {}),
+      ...(currentHash ? { currentHashPrefix: currentHash.slice(0, 12) } : {}),
+      ...(typeof item.detectedAt === 'number' ? { detectedAt: item.detectedAt } : {}),
+    });
+  }
+  return out;
+}
 
 export function safeProjectDirName(projectId) {
   const raw = typeof projectId === 'string' ? projectId.trim() : '';
@@ -197,6 +244,40 @@ function normalizeAliases(aliases, excludeId) {
   return out;
 }
 
+function normalizeFileHashesMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [rel, rec] of Object.entries(raw)) {
+    if (!rel || typeof rel !== 'string' || rel.startsWith('/') || rel.includes('..')) continue;
+    if (rec && typeof rec === 'object') {
+      const exists = rec.exists !== false;
+      const hash = typeof rec.hash === 'string' && rec.hash ? rec.hash : null;
+      if (exists && !hash) continue;
+      out[rel] = {
+        exists,
+        hash,
+        section: typeof rec.section === 'string' ? rec.section : 'doc',
+        at: typeof rec.at === 'number' ? rec.at : 0,
+      };
+    } else if (typeof rec === 'string' && rec) {
+      out[rel] = { exists: true, hash: rec, section: 'doc', at: 0 };
+    }
+  }
+  return out;
+}
+
+function normalizeAdrRelById(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [id, rel] of Object.entries(raw)) {
+    if (typeof id !== 'string' || !id.trim() || typeof rel !== 'string' || !rel.trim()) continue;
+    const normRel = rel.trim().replace(/\\/g, '/');
+    if (normRel.startsWith('/') || normRel.includes('..')) continue;
+    out[id.trim()] = normRel;
+  }
+  return out;
+}
+
 function normalizeMeta(raw, projectId, nowMs) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const autonomy = src.autonomy === 'auto' || src.autonomy === 'confirm' || src.autonomy === 'default'
@@ -208,12 +289,28 @@ function normalizeMeta(raw, projectId, nowMs) {
   const progressUpdatedAt = typeof src.progressUpdatedAt === 'number' && Number.isFinite(src.progressUpdatedAt)
     ? src.progressUpdatedAt
     : null;
+  const docsPaths = src.docsPaths && typeof src.docsPaths === 'object' && !Array.isArray(src.docsPaths)
+    ? {
+        spec: typeof src.docsPaths.spec === 'string' ? src.docsPaths.spec : 'docs/SPEC.md',
+        context: typeof src.docsPaths.context === 'string' ? src.docsPaths.context : 'docs/CONTEXT.md',
+        decision: typeof src.docsPaths.decision === 'string' ? src.docsPaths.decision : 'docs/adr',
+        progress: typeof src.docsPaths.progress === 'string' ? src.docsPaths.progress : 'docs/PROGRESS.md',
+        rules: typeof src.docsPaths.rules === 'string' ? src.docsPaths.rules : 'docs/RULES.md',
+      }
+    : null;
+  const adrRelById = normalizeAdrRelById(src.adrRelById);
   return {
     version: DOCS_SCHEMA_VERSION,
     projectId,
     name: typeof src.name === 'string' ? src.name.trim() : '',
     mode: src.mode === 'docs' ? 'docs' : 'managed',
     docsPath: typeof src.docsPath === 'string' && src.docsPath.trim() ? src.docsPath.trim() : null,
+    repoRoot: typeof src.repoRoot === 'string' && src.repoRoot.trim() ? src.repoRoot.trim() : null,
+    ...(docsPaths ? { docsPaths } : {}),
+    fileHashes: normalizeFileHashesMap(src.fileHashes),
+    ...(Object.keys(adrRelById).length > 0 ? { adrRelById } : {}),
+    externalEdits: Array.isArray(src.externalEdits) ? src.externalEdits.slice(0, 50) : [],
+    openQuestions: Array.isArray(src.openQuestions) ? src.openQuestions.filter((q) => typeof q === 'string' && q.trim()).slice(0, 50) : [],
     autonomy,
     expectedPassCount,
     progressUpdatedAt,
@@ -304,16 +401,20 @@ export function createManagedDocStore(options = {}) {
 
   /** @type {Map<string, { dirName: string, meta: ReturnType<typeof normalizeMeta>, doc: ReturnType<typeof normalizeManagedDoc>, rules: Array<object> }>} */
   const cache = new Map();
-  /** @type {Map<string, { pendingEdits: number, unsyncedBackfills: number }>} */
+  /** @type {Map<string, { pendingEdits: number, unsyncedBackfills: number, externalEdits: number }>} */
   const attentionCache = new Map();
   /** @type {Map<string, string>} */
   const aliasToId = new Map();
-  /** @type {Map<string, { hasDocsSlate: boolean, docsPath: string | null, checkedAt: number }>} */
+  /** @type {Map<string, { hasDocsSlate: boolean, docsPath: string | null, repoRoot?: string | null, paths?: object | null, checkedAt: number }>} */
   const docsPresence = new Map();
-  /** @type {Map<string, { hasDocsSlate: boolean, docsPath: string | null }>} */
+  /** @type {Map<string, { hasDocsSlate: boolean, docsPath: string | null, repoRoot?: string | null, paths?: object | null, invalidReason?: string | null }>} */
   const rootPresence = new Map();
   /** @type {Map<string, Promise<unknown>>} */
   const projectQueues = new Map();
+  /** @type {Map<string, { projectId: string, realRepoRoot: string, progressStrategy: string, agentsPolicy: string, existingDocsPolicy: string, locale: string, targetHashes: object, draftDigest: string, preview: object, issuedAt: number, expiresAt: number }>} */
+  const initTokens = new Map();
+  /** First-seen baseline hashes per `realRepoRoot` when an existing `.slate.json` repo hasn't recorded `meta.fileHashes` yet. */
+  const checkoutBaselines = new Map();
   /** Projects whose preload recovery failed (kept distinct from genuinely unmanaged projects). */
   const failedLoadProjects = new Set();
   let globalLoadFailed = false;
@@ -390,19 +491,141 @@ export function createManagedDocStore(options = {}) {
       }
     }
     cache.set(projectId, { dirName, meta, doc, rules });
-    const prevAttn = attentionCache.get(projectId) || { pendingEdits: 0, unsyncedBackfills: 0 };
+    const prevAttn = attentionCache.get(projectId) || { pendingEdits: 0, unsyncedBackfills: 0, externalEdits: 0 };
+    const extCount = extra && 'externalEdits' in extra
+      ? (Array.isArray(extra.externalEdits) ? extra.externalEdits.length : Number(extra.externalEdits) || 0)
+      : (Array.isArray(meta.externalEdits) ? meta.externalEdits.length : prevAttn.externalEdits || 0);
     attentionCache.set(projectId, {
       pendingEdits: extra && 'edits' in extra ? countPendingEdits(extra.edits) : prevAttn.pendingEdits,
       unsyncedBackfills: extra && 'handoffs' in extra ? countUnsyncedBackfills(extra.handoffs) : prevAttn.unsyncedBackfills,
+      externalEdits: extCount,
     });
     for (const a of meta.aliases || []) {
       if (a && a !== projectId) aliasToId.set(a, projectId);
     }
     if (meta.docsPath) {
-      docsPresence.set(projectId, { hasDocsSlate: true, docsPath: meta.docsPath, checkedAt: now() });
+      docsPresence.set(projectId, {
+        hasDocsSlate: true,
+        docsPath: meta.docsPath,
+        repoRoot: meta.repoRoot || dirname(meta.docsPath),
+        paths: meta.docsPaths || null,
+        checkedAt: now(),
+      });
     }
     // Clear load failure only AFTER full cache + alias index have been published.
     failedLoadProjects.delete(projectId);
+  }
+
+  function resolveRepoRootForSync(projectId, meta, explicitRepoRoot = null) {
+    if (typeof explicitRepoRoot === 'string' && explicitRepoRoot.trim()) return explicitRepoRoot.trim();
+    if (typeof meta?.repoRoot === 'string' && meta.repoRoot.trim()) return meta.repoRoot.trim();
+    const pres = projectId ? docsPresence.get(projectId) : null;
+    if (pres?.repoRoot) return pres.repoRoot;
+    if (meta?.docsPath) return dirname(meta.docsPath);
+    return null;
+  }
+
+  async function applyRepoSyncLocked({ projectId, meta, doc, rules, explicitRepoRoot = null, sections = ['spec', 'context', 'decision', 'progress', 'rules'], nowMs, onBeforeCommitRepoWrites = null, onAfterCleanRollback = null }) {
+    const candidateRoot = resolveRepoRootForSync(projectId, meta, explicitRepoRoot);
+    if (!candidateRoot) {
+      return { ok: true, meta, repoFilePatches: [], rollbackSnapshots: [], synced: false };
+    }
+    const cfg = await readSlateConfig(candidateRoot);
+    if (!cfg.valid) {
+      if (meta.mode === 'docs' && cfg.reason !== 'not-found') {
+        return {
+          ok: false,
+          reason: cfg.reason || 'invalid-docs-config',
+          conflictRelPaths: [cfg.field ? String(cfg.field) : 'docs/.slate.json'],
+          meta,
+          repoFilePatches: [],
+          rollbackSnapshots: [],
+          synced: false,
+        };
+      }
+      return { ok: true, meta, repoFilePatches: [], rollbackSnapshots: [], synced: false };
+    }
+    const existingHashes = meta.fileHashes && Object.keys(meta.fileHashes).length > 0
+      ? meta.fileHashes
+      : (checkoutBaselines.get(cfg.repoRoot) || collectRepoFileStatesSync(cfg.repoRoot, cfg.paths, nowMs)?.fileHashes || {});
+    if (!checkoutBaselines.has(cfg.repoRoot) && Object.keys(existingHashes).length > 0) {
+      checkoutBaselines.set(cfg.repoRoot, existingHashes);
+    }
+    const baseAdrRelById = { ...(meta.adrRelById || {}) };
+    const missingRealAdr = Array.isArray(doc?.decision) && doc.decision.some((d) => d?.id && !baseAdrRelById[d.id]);
+    if (missingRealAdr) {
+      const diskAdrs = readRepoDocsSync(cfg.repoRoot, cfg.paths);
+      if (diskAdrs?.decisionByRel) {
+        for (const [adrRel, items] of Object.entries(diskAdrs.decisionByRel)) {
+          for (const it of items) {
+            if (it?.id && !baseAdrRelById[it.id]) baseAdrRelById[it.id] = adrRel;
+          }
+        }
+      }
+    }
+    const syncRes = await syncRepoMarkdownFiles({
+      repoRoot: cfg.repoRoot,
+      paths: cfg.paths,
+      doc,
+      rules,
+      sections,
+      openQuestions: meta.openQuestions || [],
+      recordedHashes: existingHashes,
+      adrRelById: baseAdrRelById,
+      nowMs,
+      onBeforeCommitRepoWrites,
+      onAfterCleanRollback,
+    });
+    if (syncRes.ok === false) {
+      return {
+        ok: false,
+        reason: syncRes.reason || 'conflict',
+        conflictRelPaths: syncRes.conflictRelPaths || [],
+        meta,
+        repoFilePatches: [],
+        rollbackSnapshots: [],
+        synced: false,
+      };
+    }
+    const nextFileHashes = { ...existingHashes };
+    const touchedSet = new Set(syncRes.patches.map((pt) => pt.relPath));
+    for (const [rel, rec] of Object.entries(syncRes.fileHashes || {})) {
+      if (touchedSet.has(rel) || !nextFileHashes[rel]) {
+        nextFileHashes[rel] = rec;
+      }
+    }
+    const nextAdrRelById = { ...baseAdrRelById };
+    for (const d of (Array.isArray(doc?.decision) ? doc.decision : [])) {
+      if (d?.id && !nextAdrRelById[d.id]) {
+        nextAdrRelById[d.id] = `${cfg.paths.decision}/${safeAdrFileName(d.id)}`;
+      }
+    }
+    const rawExternal = await detectExternalRepoEdits(cfg.repoRoot, nextFileHashes, cfg.paths);
+    const detectedAt = nowMs;
+    const prevByRel = new Map((meta.externalEdits || []).map((e) => [e.relPath, e]));
+    const externalEdits = rawExternal.map((ext) => ({
+      ...ext,
+      detectedAt: prevByRel.get(ext.relPath)?.detectedAt || detectedAt,
+    }));
+    const nextMeta = {
+      ...meta,
+      mode: 'docs',
+      docsPath: cfg.docsPath,
+      repoRoot: cfg.repoRoot,
+      docsPaths: cfg.paths,
+      fileHashes: nextFileHashes,
+      ...(Object.keys(nextAdrRelById).length > 0 ? { adrRelById: nextAdrRelById } : {}),
+      externalEdits,
+    };
+    return {
+      ok: true,
+      meta: nextMeta,
+      repoRoot: cfg.repoRoot,
+      repoFilePatches: syncRes.patches,
+      rollbackSnapshots: syncRes.rollbackSnapshots || [],
+      externalEdits,
+      synced: true,
+    };
   }
 
   function withProjectQueue(projectId, fn) {
@@ -470,7 +693,17 @@ export function createManagedDocStore(options = {}) {
     });
   }
 
-  async function writeCommittedBundle(p, filesMap) {
+  async function snapshotRawBundleState(p, keys = ['doc', 'edits', 'handoffs', 'rules', 'injections', 'meta']) {
+    const out = {};
+    for (const key of keys) {
+      if (p[key]) {
+        out[key] = await readJsonOrNull(p[key]);
+      }
+    }
+    return out;
+  }
+
+  async function writeCommittedBundle(p, filesMap, beforeWriteHook = null) {
     const entries = Object.entries(filesMap)
       .filter(([key, val]) => val !== undefined && p[key])
       .map(([key, val]) => [key, key === 'doc' ? serializeDocForDisk(val) : val]);
@@ -479,6 +712,9 @@ export function createManagedDocStore(options = {}) {
       await writeAtomicJson(p.tx, { version: DOCS_SCHEMA_VERSION, committed: true, files: Object.fromEntries(entries) });
     }
     for (const [key, val] of entries) {
+      if (typeof beforeWriteHook === 'function') {
+        await beforeWriteHook({ key, p, filesMap });
+      }
       await writeAtomicJson(p[key], val);
     }
     if (entries.length > 1) {
@@ -486,10 +722,58 @@ export function createManagedDocStore(options = {}) {
     }
   }
 
+  function makePreCommitRepoJournal(p) {
+    return async (repoRoot, preSnapshots) => {
+      if (!repoRoot || !Array.isArray(preSnapshots) || preSnapshots.length === 0) return;
+      await writeAtomicJson(p.tx, {
+        version: DOCS_SCHEMA_VERSION,
+        committed: false,
+        repoRollback: { repoRoot, snapshots: preSnapshots },
+      });
+    };
+  }
+
+  function makePostCleanRollbackJournal(p) {
+    return async () => {
+      await removeStoragePath(root, p.tx);
+    };
+  }
+
+  async function commitBundleWithRepoRollback(p, bundle, preRawState, repoCtx = null) {
+    try {
+      await writeCommittedBundle(p, bundle, options._beforeInternalCommit);
+    } catch (err) {
+      for (const key of ['doc', 'edits', 'handoffs', 'rules', 'injections', 'meta']) {
+        if (bundle[key] === undefined || !p[key] || !(key in preRawState)) continue;
+        if (preRawState[key] === null) {
+          await removeStoragePath(root, p[key]).catch(() => {});
+        } else {
+          await writeAtomicJson(p[key], preRawState[key]).catch(() => {});
+        }
+      }
+      try {
+        if (repoCtx?.repoRoot && Array.isArray(repoCtx.rollbackSnapshots) && repoCtx.rollbackSnapshots.length > 0) {
+          await rollbackRepoWrites(repoCtx.repoRoot, repoCtx.rollbackSnapshots, { onlyIfCurrentMatchesAfterHash: true });
+        }
+        await removeStoragePath(root, p.tx).catch(() => {});
+      } catch (rbErr) {
+        err.rollbackError = rbErr;
+      }
+      throw err;
+    }
+    await removeStoragePath(root, p.tx).catch(() => {});
+  }
+
   async function recoverPendingTx(p) {
     const pendingTx = await readJsonOrNull(p.tx);
     if (!pendingTx) return;
     if (pendingTx.committed !== true || !pendingTx.files || typeof pendingTx.files !== 'object') {
+      // Crash between repo write and internal store commit: roll back ONLY files whose live hash matches expectedAfterHash.
+      if (pendingTx.repoRollback?.repoRoot && Array.isArray(pendingTx.repoRollback.snapshots)) {
+        await rollbackRepoWrites(pendingTx.repoRollback.repoRoot, pendingTx.repoRollback.snapshots, {
+          onlyIfCurrentMatchesAfterHash: true,
+        });
+      }
       await removeStoragePath(root, p.tx);
       return;
     }
@@ -500,6 +784,52 @@ export function createManagedDocStore(options = {}) {
       }
     }
     await removeStoragePath(root, p.tx);
+  }
+
+  function mergePreferManagedItems(managed = [], disk = []) {
+    const out = Array.isArray(managed) ? [...managed] : [];
+    const ids = new Set(out.map((i) => i?.id).filter(Boolean));
+    const texts = new Set(out.map((i) => String(i?.text || '').trim()).filter(Boolean));
+    for (const item of Array.isArray(disk) ? disk : []) {
+      if (!item || !item.id || ids.has(item.id)) continue;
+      const cleanText = String(item.text || '').trim();
+      if (!cleanText || texts.has(cleanText)) continue;
+      ids.add(item.id);
+      texts.add(cleanText);
+      out.push(item);
+    }
+    return out;
+  }
+
+  function mergeRepoDocsIntoManagedState(doc, rules, repoDocs) {
+    if (!repoDocs) return { doc, rules, adrRelById: {} };
+    const base = normalizeManagedDoc(doc);
+    const mergedDoc = normalizeManagedDoc({
+      version: DOCS_SCHEMA_VERSION,
+      spec: mergePreferManagedItems(base.spec, repoDocs.doc?.spec),
+      context: mergePreferManagedItems(base.context, repoDocs.doc?.context),
+      decision: mergePreferManagedItems(base.decision, repoDocs.doc?.decision),
+      progress: mergePreferManagedItems(base.progress, repoDocs.doc?.progress),
+      ...(base.contextMeta || repoDocs.doc?.contextMeta
+        ? { contextMeta: { ...(repoDocs.doc?.contextMeta || {}), ...(base.contextMeta || {}) } }
+        : {}),
+    });
+    const mergedRules = dedupeRulesById(mergePreferManagedItems(rules, repoDocs.rules));
+    const adrRelById = {};
+    for (const [adrRel, items] of Object.entries(repoDocs.decisionByRel || {})) {
+      for (const it of items) {
+        if (it?.id) adrRelById[it.id] = adrRel;
+      }
+    }
+    return { doc: mergedDoc, rules: mergedRules, adrRelById };
+  }
+
+  function computeStoreSnapshotDigest(state) {
+    return sha256Text(JSON.stringify({
+      doc: serializeDocForDisk(state.doc),
+      rules: dedupeRulesById(state.rules || []),
+      expectedPassCount: readExpectedPassCount(state.doc, state.meta),
+    }));
   }
 
   async function readStateLocked(projectId, p) {
@@ -555,11 +885,33 @@ export function createManagedDocStore(options = {}) {
           const pid = typeof rawMeta?.projectId === 'string' && rawMeta.projectId.trim()
             ? rawMeta.projectId.trim()
             : fallbackId;
-          const meta = normalizeMeta(rawMeta, pid, now());
+          let meta = normalizeMeta(rawMeta, pid, now());
           const doc = normalizeManagedDoc(rawDoc);
           const rules = dedupeRulesById(normalizeListDoc(await readJsonOrNull(p.rules), normalizeRule, DOCS_RULES_LIMIT));
           const edits = normalizeListDoc(await readJsonOrNull(p.edits), null, DOCS_EDITS_LIMIT);
           const handoffs = normalizeListDoc(await readJsonOrNull(p.handoffs), null, DOCS_HANDOFFS_LIMIT);
+          // P2 #7: If stored docs-mode project lacks persisted baseline hashes yet, compute and persist them on preload.
+          if ((meta.mode === 'docs' || meta.repoRoot || meta.docsPath) && (!meta.fileHashes || Object.keys(meta.fileHashes).length === 0)) {
+            const candidateRoot = meta.repoRoot || (meta.docsPath ? dirname(meta.docsPath) : null);
+            const cfg = candidateRoot ? await readSlateConfig(candidateRoot) : { valid: false };
+            if (cfg.valid) {
+              const t = now();
+              const collected = collectRepoFileStatesSync(cfg.repoRoot, cfg.paths, t);
+              if (collected?.fileHashes && Object.keys(collected.fileHashes).length > 0) {
+                checkoutBaselines.set(cfg.repoRoot, collected.fileHashes);
+                meta = {
+                  ...meta,
+                  mode: 'docs',
+                  docsPath: cfg.docsPath,
+                  repoRoot: cfg.repoRoot,
+                  docsPaths: cfg.paths,
+                  fileHashes: collected.fileHashes,
+                  updatedAt: t,
+                };
+                await writeAtomicJson(p.meta, meta);
+              }
+            }
+          }
           indexEntry(pid, dirName, meta, doc, rules, { edits, handoffs });
           failedLoadProjects.delete(fallbackId);
           loaded += 1;
@@ -578,44 +930,135 @@ export function createManagedDocStore(options = {}) {
 
   function checkRootsSync(roots) {
     for (const candidate of rootCandidates(roots)) {
-      const cached = rootPresence.get(candidate);
-      if (cached) {
-        if (cached.hasDocsSlate) return cached;
+      const marker = join(candidate, 'docs', '.slate.json');
+      if (!existsSync(marker)) {
+        rootPresence.delete(candidate);
         continue;
       }
-      const marker = join(candidate, 'docs', '.slate.json');
-      try {
-        if (existsSync(marker)) {
-          const hit = { hasDocsSlate: true, docsPath: join(candidate, 'docs') };
-          rootPresence.set(candidate, hit);
-          return hit;
-        }
-        rootPresence.set(candidate, { hasDocsSlate: false, docsPath: null });
-      } catch {
-        // Ignore stat failures.
+      const cfg = readSlateConfigSync(candidate);
+      if (cfg.valid) {
+        const hit = {
+          hasDocsSlate: true,
+          docsPath: cfg.docsPath,
+          repoRoot: cfg.repoRoot,
+          paths: cfg.paths,
+          invalidReason: null,
+        };
+        rootPresence.set(candidate, hit);
+        return hit;
       }
+      rootPresence.set(candidate, { hasDocsSlate: false, docsPath: null, invalidReason: cfg.reason || 'invalid-config' });
     }
     return { hasDocsSlate: false, docsPath: null };
   }
 
-  async function refreshDocsPresence(projectId, roots) {
+  async function seedCheckoutBaselineLocked(projectId, cfg, t) {
+    if (!projectId || !cfg?.valid) return null;
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      if (state.meta.fileHashes && Object.keys(state.meta.fileHashes).length > 0) {
+        checkoutBaselines.set(cfg.repoRoot, state.meta.fileHashes);
+        return state.meta;
+      }
+      const collected = collectRepoFileStatesSync(cfg.repoRoot, cfg.paths, t);
+      const hashes = collected?.fileHashes || {};
+      if (Object.keys(hashes).length === 0) return state.meta;
+      const repoParsed = readRepoDocsSync(cfg.repoRoot, cfg.paths);
+      let nextDoc = state.doc;
+      let nextRules = state.rules;
+      let adrRelById = { ...(state.meta.adrRelById || {}) };
+      let docHydrated = false;
+      let rulesHydrated = false;
+      if (repoParsed) {
+        if (state.meta.mode !== 'docs' || !hasNonEmptyDocContent(state.doc)) {
+          const merged = mergeRepoDocsIntoManagedState(state.doc, state.rules, repoParsed);
+          if (JSON.stringify(merged.doc) !== JSON.stringify(state.doc)) {
+            nextDoc = merged.doc;
+            docHydrated = true;
+          }
+          if (state.rules.length === 0 && merged.rules.length > 0) {
+            nextRules = merged.rules;
+            rulesHydrated = true;
+          }
+          adrRelById = { ...adrRelById, ...merged.adrRelById };
+        } else {
+          for (const [adrRel, items] of Object.entries(repoParsed.decisionByRel || {})) {
+            for (const it of items) {
+              if (it?.id) adrRelById[it.id] = adrRel;
+            }
+          }
+        }
+      }
+      const rawExt = await detectExternalRepoEdits(cfg.repoRoot, hashes, cfg.paths);
+      const externalEdits = rawExt.map((ext) => ({ ...ext, detectedAt: t }));
+      const meta = {
+        ...state.meta,
+        mode: 'docs',
+        docsPath: cfg.docsPath,
+        repoRoot: cfg.repoRoot,
+        docsPaths: cfg.paths,
+        fileHashes: hashes,
+        ...(Object.keys(adrRelById).length > 0 ? { adrRelById } : {}),
+        externalEdits,
+        updatedAt: t,
+      };
+      const bundle = { meta };
+      if (docHydrated || !state.rawMetaExists) bundle.doc = nextDoc;
+      if (rulesHydrated) bundle.rules = { version: DOCS_SCHEMA_VERSION, items: nextRules };
+      await writeCommittedBundle(p, bundle);
+      checkoutBaselines.set(cfg.repoRoot, hashes);
+      indexEntry(pid, p.dirName, meta, nextDoc, nextRules, {
+        edits: state.edits,
+        handoffs: state.handoffs,
+        externalEdits,
+      });
+      return meta;
+    });
+  }
+
+  async function refreshDocsPresence(projectId, roots, opts = {}) {
     const canonicalId = resolveId(projectId) || projectId;
     const t = now();
     const existing = canonicalId ? docsPresence.get(canonicalId) : null;
-    if (existing && t - existing.checkedAt < 60000) return existing;
+    if (!opts.force && existing && t - existing.checkedAt < 60000) return existing;
     for (const candidate of rootCandidates(roots)) {
-      const marker = join(candidate, 'docs', '.slate.json');
-      try {
-        const st = await stat(marker);
-        if (st.isFile()) {
-          const info = { hasDocsSlate: true, docsPath: join(candidate, 'docs') };
-          rootPresence.set(candidate, info);
-          if (canonicalId) docsPresence.set(canonicalId, { ...info, checkedAt: t });
-          return info;
+      const cfg = await readSlateConfig(candidate);
+      if (cfg.valid) {
+        const info = { hasDocsSlate: true, docsPath: cfg.docsPath, repoRoot: cfg.repoRoot, paths: cfg.paths };
+        rootPresence.set(candidate, { ...info, invalidReason: null });
+        if (!checkoutBaselines.has(cfg.repoRoot)) {
+          const collected = collectRepoFileStatesSync(cfg.repoRoot, cfg.paths, t);
+          if (collected?.fileHashes) checkoutBaselines.set(cfg.repoRoot, collected.fileHashes);
         }
-      } catch {
-        rootPresence.set(candidate, { hasDocsSlate: false, docsPath: null });
+        if (canonicalId) {
+          docsPresence.set(canonicalId, { ...info, checkedAt: t });
+          let entry = cache.get(canonicalId);
+          if (!entry || !entry.meta?.fileHashes || Object.keys(entry.meta.fileHashes).length === 0) {
+            await seedCheckoutBaselineLocked(canonicalId, cfg, t);
+            entry = cache.get(canonicalId);
+          } else {
+            const rawExt = Object.keys(entry.meta.fileHashes).length > 0
+              ? await detectExternalRepoEdits(cfg.repoRoot, entry.meta.fileHashes, cfg.paths)
+              : [];
+            const prevByRel = new Map((entry.meta?.externalEdits || []).map((e) => [e.relPath, e]));
+            const externalEdits = rawExt.map((ext) => ({
+              ...ext,
+              detectedAt: prevByRel.get(ext.relPath)?.detectedAt || t,
+            }));
+            entry.meta = {
+              ...entry.meta,
+              docsPath: cfg.docsPath,
+              repoRoot: cfg.repoRoot,
+              docsPaths: cfg.paths,
+              externalEdits,
+            };
+            const prevAttn = attentionCache.get(canonicalId) || { pendingEdits: 0, unsyncedBackfills: 0, externalEdits: 0 };
+            attentionCache.set(canonicalId, { ...prevAttn, externalEdits: externalEdits.length });
+          }
+        }
+        return info;
       }
+      rootPresence.set(candidate, { hasDocsSlate: false, docsPath: null, invalidReason: cfg.reason || 'invalid-config' });
     }
     if (canonicalId && !cache.get(canonicalId)?.meta?.docsPath) {
       docsPresence.set(canonicalId, { hasDocsSlate: false, docsPath: null, checkedAt: t });
@@ -676,13 +1119,69 @@ export function createManagedDocStore(options = {}) {
     const cachedPres = canonicalId ? docsPresence.get(canonicalId) : null;
     const docsDetected = Boolean(rootHit.hasDocsSlate || cachedPres?.hasDocsSlate || (entry?.meta?.mode === 'docs' && entry?.meta?.docsPath));
     if (!entry && !docsDetected) return null;
+
+    let doc = entry?.doc || emptyManagedDoc();
+    let rules = entry?.rules || [];
+    let docsPaths = rootHit.paths || cachedPres?.paths || entry?.meta?.docsPaths || null;
+    let externalEdits = Array.isArray(entry?.meta?.externalEdits) ? entry.meta.externalEdits : [];
+
+    const repoRoot = rootHit.repoRoot || cachedPres?.repoRoot || entry?.meta?.repoRoot || null;
+    if (docsDetected && repoRoot) {
+      const cfgSync = readSlateConfigSync(repoRoot);
+      if (cfgSync.valid && !checkoutBaselines.has(cfgSync.repoRoot)) {
+        const collected = collectRepoFileStatesSync(cfgSync.repoRoot, cfgSync.paths, now());
+        if (collected?.fileHashes) checkoutBaselines.set(cfgSync.repoRoot, collected.fileHashes);
+      }
+      const parsed = readRepoDocsSync(repoRoot);
+      if (parsed) {
+        docsPaths = parsed.config.paths;
+        const present = parsed.presentSections || {};
+        const recorded = entry?.meta?.fileHashes && Object.keys(entry.meta.fileHashes).length > 0
+          ? entry.meta.fileHashes
+          : (checkoutBaselines.get(parsed.config.repoRoot) || {});
+        const confirmedDeleted = (rel) => recorded?.[rel]?.exists === false;
+        const baseDoc = entry?.doc || emptyManagedDoc();
+        const contextConfirmedDeleted = !present.context && confirmedDeleted(docsPaths.context);
+        const mergedContextMeta = contextConfirmedDeleted
+          ? {}
+          : {
+              ...(baseDoc.contextMeta || {}),
+              ...(present.context ? (parsed.doc.contextMeta || {}) : {}),
+            };
+        const decisionConfirmedDeleted = !present.decision
+          && Object.entries(recorded || {}).some(([rel, rec]) => rel.startsWith(`${docsPaths.decision}/`) && rec?.exists === false);
+        doc = normalizeManagedDoc({
+          version: DOCS_SCHEMA_VERSION,
+          spec: present.spec ? parsed.doc.spec : (confirmedDeleted(docsPaths.spec) ? [] : baseDoc.spec),
+          context: present.context ? parsed.doc.context : (contextConfirmedDeleted ? [] : baseDoc.context),
+          decision: present.decision ? parsed.doc.decision : (decisionConfirmedDeleted ? [] : baseDoc.decision),
+          progress: present.progress ? parsed.doc.progress : (confirmedDeleted(docsPaths.progress) ? [] : baseDoc.progress),
+          ...(Object.keys(mergedContextMeta).length > 0 ? { contextMeta: mergedContextMeta } : {}),
+        });
+        if (present.rules) {
+          const byId = new Map((entry?.rules || []).map((r) => [r.id, r]));
+          rules = dedupeRulesById(parsed.rules.map((r) => {
+            const old = byId.get(r.id);
+            return old ? { ...old, ...r, sourceInjectionId: old.sourceInjectionId } : r;
+          }));
+        } else if (confirmedDeleted(docsPaths.rules)) {
+          rules = [];
+        }
+        if (recorded && Object.keys(recorded).length > 0) {
+          externalEdits = detectExternalRepoEditsSync(repoRoot, recorded, docsPaths);
+        }
+      }
+    }
+
     return {
       projectId: entry?.meta?.projectId || canonicalId || null,
       meta: entry?.meta || null,
-      doc: entry?.doc || emptyManagedDoc(),
-      rules: entry?.rules || [],
+      doc,
+      rules,
       docsDetected,
       docsPath: rootHit.docsPath || cachedPres?.docsPath || entry?.meta?.docsPath || null,
+      docsPaths,
+      externalEdits: sanitizeExternalEdits(externalEdits),
     };
   }
 
@@ -739,38 +1238,99 @@ export function createManagedDocStore(options = {}) {
     }, { createDir: false });
   }
 
+  function hydrateUnhydratedRepoDocs(pid, state, explicitRoot = null) {
+    if (state.meta.mode === 'docs' && state.meta.fileHashes && Object.keys(state.meta.fileHashes).length > 0) {
+      return { baseDoc: state.doc, baseRules: state.rules, baseMeta: state.meta, hydrated: false };
+    }
+    const candidateRoot = resolveRepoRootForSync(pid, state.meta, explicitRoot);
+    if (!candidateRoot) return { baseDoc: state.doc, baseRules: state.rules, baseMeta: state.meta, hydrated: false };
+    const cfg = readSlateConfigSync(candidateRoot);
+    if (!cfg.valid) return { baseDoc: state.doc, baseRules: state.rules, baseMeta: state.meta, hydrated: false };
+    const repoParsed = readRepoDocsSync(cfg.repoRoot, cfg.paths);
+    if (!repoParsed) return { baseDoc: state.doc, baseRules: state.rules, baseMeta: state.meta, hydrated: false };
+    const merged = mergeRepoDocsIntoManagedState(state.doc, state.rules, repoParsed);
+    const nextAdrRelById = { ...(state.meta.adrRelById || {}), ...merged.adrRelById };
+    return {
+      baseDoc: merged.doc,
+      baseRules: merged.rules,
+      baseMeta: {
+        ...state.meta,
+        ...(Object.keys(nextAdrRelById).length > 0 ? { adrRelById: nextAdrRelById } : {}),
+      },
+      hydrated: true,
+    };
+  }
+
   async function mutateDoc(projectId, updater, opts = {}) {
     return withProjectLock(projectId, async (pid, p) => {
       const state = await readStateLocked(pid, p);
       const t = now();
       const targetPath = typeof opts.targetPath === 'string' && opts.targetPath.trim() ? opts.targetPath.trim() : 'doc';
-      const beforeSeg = readDocSegment(state.doc, targetPath);
-      const draft = normalizeManagedDoc(state.doc);
-      const returned = await updater(draft, { meta: state.meta, edits: state.edits, now: t });
+      const hyd = hydrateUnhydratedRepoDocs(pid, state, opts.repoRoot || null);
+      const beforeSeg = readDocSegment(hyd.baseDoc, targetPath);
+      const draft = normalizeManagedDoc(hyd.baseDoc);
+      const returned = await updater(draft, { meta: hyd.baseMeta, edits: state.edits, now: t });
       const nextDoc = normalizeManagedDoc(returned || draft);
 
-      const aliases = normalizeAliases([...(state.meta.aliases || []), ...(opts.aliases || [])], pid);
-      const currentExpected = readExpectedPassCount(state.doc, state.meta);
+      const aliases = normalizeAliases([...(hyd.baseMeta.aliases || []), ...(opts.aliases || [])], pid);
+      const currentExpected = readExpectedPassCount(hyd.baseDoc, hyd.baseMeta);
       const nextExpected = Number.isInteger(opts.expectedPassCount) && opts.expectedPassCount >= 0
         ? opts.expectedPassCount
         : currentExpected;
       const docToSave = docWithExpectedPass(nextDoc, nextExpected);
       const afterSeg = readDocSegment(docToSave, targetPath);
-      const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(docToSave.progress);
-      const meta = {
-        ...state.meta,
-        name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : state.meta.name,
-        mode: opts.mode === 'docs' ? 'docs' : state.meta.mode,
-        docsPath: typeof opts.docsPath === 'string' && opts.docsPath.trim() ? opts.docsPath.trim() : state.meta.docsPath,
+      const progressChanged = JSON.stringify(hyd.baseDoc.progress) !== JSON.stringify(docToSave.progress);
+      const baseMeta = {
+        ...hyd.baseMeta,
+        name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : hyd.baseMeta.name,
+        mode: opts.mode === 'docs' ? 'docs' : hyd.baseMeta.mode,
+        docsPath: typeof opts.docsPath === 'string' && opts.docsPath.trim() ? opts.docsPath.trim() : hyd.baseMeta.docsPath,
+        ...(typeof opts.repoRoot === 'string' && opts.repoRoot.trim() ? { repoRoot: opts.repoRoot.trim() } : {}),
         expectedPassCount: nextExpected,
-        progressUpdatedAt: progressChanged ? t : state.meta.progressUpdatedAt,
+        progressUpdatedAt: progressChanged ? t : hyd.baseMeta.progressUpdatedAt,
         aliases,
         updatedAt: t,
       };
+      if (state.meta.repoRoot && opts.repoRoot) {
+        let curReal = state.meta.repoRoot;
+        let nextReal = opts.repoRoot;
+        try { curReal = await realpath(state.meta.repoRoot); } catch {}
+        try { nextReal = await realpath(opts.repoRoot); } catch {}
+        if (curReal !== nextReal) {
+          return { ok: false, blocked: true, reason: 'repo-root-mismatch' };
+        }
+      }
+      const sectionsToSync = [...new Set([
+        ...sectionFromTargetPath(targetPath),
+        ...(nextExpected !== currentExpected ? ['context'] : []),
+      ])];
+      const preRaw = await snapshotRawBundleState(p);
+      const repoSync = await applyRepoSyncLocked({
+        projectId: pid,
+        meta: baseMeta,
+        doc: docToSave,
+        rules: hyd.baseRules,
+        explicitRepoRoot: opts.repoRoot || null,
+        sections: sectionsToSync,
+        nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
+      });
+      if (repoSync.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
+        return {
+          ok: false,
+          blocked: true,
+          reason: repoSync.reason || 'conflict',
+          conflictRelPaths: repoSync.conflictRelPaths || [],
+          targetPath: repoSync.conflictRelPaths?.[0] || targetPath,
+        };
+      }
+      const meta = repoSync.meta;
 
       let nextEdits = state.edits;
       let createdEdit = null;
-      const bundle = { meta, doc: docToSave };
+      const bundle = { meta, doc: docToSave, ...(hyd.hydrated && hyd.baseRules.length > 0 ? { rules: { version: DOCS_SCHEMA_VERSION, items: hyd.baseRules } } : {}) };
       if (opts.recordEdit !== false) {
         const entry = createEditEntry({
           targetFile: 'doc.json',
@@ -790,6 +1350,8 @@ export function createManagedDocStore(options = {}) {
           userMessageId: opts.userMessageId || null,
           delLines: opts.delLines || [],
           addLines: opts.addLines || [],
+          repoRoot: repoSync.repoRoot || state.meta.repoRoot || null,
+          repoFilePatches: repoSync.repoFilePatches,
           status: 'applied',
           expectedPassCount: opts.expectedPassCount ?? null,
           at: t,
@@ -801,8 +1363,8 @@ export function createManagedDocStore(options = {}) {
         }
       }
 
-      await writeCommittedBundle(p, bundle);
-      indexEntry(pid, p.dirName, meta, docToSave, state.rules, { edits: nextEdits, handoffs: state.handoffs });
+      await commitBundleWithRepoRollback(p, bundle, preRaw, repoSync);
+      indexEntry(pid, p.dirName, meta, docToSave, hyd.baseRules, { edits: nextEdits, handoffs: state.handoffs });
       return { meta, doc: docToSave, edits: nextEdits, edit: createdEdit };
     });
   }
@@ -811,13 +1373,14 @@ export function createManagedDocStore(options = {}) {
     return withProjectLock(projectId, async (pid, p) => {
       const state = await readStateLocked(pid, p);
       const t = now();
-      const expectedPassCount = readExpectedPassCount(state.doc, state.meta);
-      const draft = normalizeManagedDoc(state.doc);
+      const hyd = hydrateUnhydratedRepoDocs(pid, state, null);
+      const expectedPassCount = readExpectedPassCount(hyd.baseDoc, hyd.baseMeta);
+      const draft = normalizeManagedDoc(hyd.baseDoc);
       const plan = await handler({
         projectId: pid,
-        state,
+        state: { ...state, doc: hyd.baseDoc, rules: hyd.baseRules, meta: hyd.baseMeta },
         doc: draft,
-        meta: state.meta,
+        meta: hyd.baseMeta,
         expectedPassCount,
         now: t,
       });
@@ -827,10 +1390,10 @@ export function createManagedDocStore(options = {}) {
 
       const targetPath = typeof plan.targetPath === 'string' && plan.targetPath.trim() ? plan.targetPath.trim() : 'doc';
       const opts = plan.editMeta || {};
-      const beforeSeg = readDocSegment(state.doc, targetPath);
+      const beforeSeg = readDocSegment(hyd.baseDoc, targetPath);
       const nextDoc = normalizeManagedDoc(plan.doc || draft);
 
-      const aliases = normalizeAliases([...(state.meta.aliases || []), ...(opts.aliases || [])], pid);
+      const aliases = normalizeAliases([...(hyd.baseMeta.aliases || []), ...(opts.aliases || [])], pid);
       const nextExpected = Number.isInteger(opts.expectedPassCount) && opts.expectedPassCount >= 0
         ? opts.expectedPassCount
         : expectedPassCount;
@@ -878,23 +1441,68 @@ export function createManagedDocStore(options = {}) {
         return { ok: true, status: 'pending', meta, doc: state.doc, edit: entry, edits: nextEdits };
       }
 
-      const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(docToSave.progress);
-      const meta = {
-        ...state.meta,
-        name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : state.meta.name,
+      const explicitRoot = opts.repoRoot || plan.repoRoot || null;
+      const hydExplicit = hydrateUnhydratedRepoDocs(pid, state, explicitRoot);
+      const effectiveBaseDoc = hydExplicit.hydrated && !hyd.hydrated ? hydExplicit.baseDoc : hyd.baseDoc;
+      const effectiveBaseRules = hydExplicit.hydrated && !hyd.hydrated ? hydExplicit.baseRules : hyd.baseRules;
+      const effectiveBaseMeta = hydExplicit.hydrated && !hyd.hydrated ? hydExplicit.baseMeta : hyd.baseMeta;
+      const effectiveHydrated = hyd.hydrated || hydExplicit.hydrated;
+      const progressChanged = JSON.stringify(effectiveBaseDoc.progress) !== JSON.stringify(docToSave.progress);
+      if (state.meta.repoRoot && explicitRoot) {
+        let curReal = state.meta.repoRoot;
+        let nextReal = explicitRoot;
+        try { curReal = await realpath(state.meta.repoRoot); } catch {}
+        try { nextReal = await realpath(explicitRoot); } catch {}
+        if (curReal !== nextReal) {
+          return { ok: false, blocked: true, reason: 'repo-root-mismatch' };
+        }
+      }
+      const baseMeta = {
+        ...effectiveBaseMeta,
+        name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : effectiveBaseMeta.name,
+        ...(typeof explicitRoot === 'string' && explicitRoot.trim()
+          ? { repoRoot: explicitRoot.trim() }
+          : {}),
         expectedPassCount: nextExpected,
-        progressUpdatedAt: progressChanged ? t : state.meta.progressUpdatedAt,
+        progressUpdatedAt: progressChanged ? t : effectiveBaseMeta.progressUpdatedAt,
         aliases,
         updatedAt: t,
       };
+      const sectionsToSync = [...new Set([
+        ...sectionFromTargetPath(targetPath),
+        ...(nextExpected !== expectedPassCount ? ['context'] : []),
+      ])];
+      const preRaw = await snapshotRawBundleState(p);
+      const repoSync = await applyRepoSyncLocked({
+        projectId: pid,
+        meta: baseMeta,
+        doc: docToSave,
+        rules: effectiveBaseRules,
+        explicitRepoRoot: explicitRoot,
+        sections: sectionsToSync,
+        nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
+      });
+      if (repoSync.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
+        return {
+          ok: false,
+          blocked: true,
+          reason: repoSync.reason || 'conflict',
+          conflictRelPaths: repoSync.conflictRelPaths || [],
+          targetPath: repoSync.conflictRelPaths?.[0] || targetPath,
+        };
+      }
+      const meta = repoSync.meta;
       let nextEdits = state.edits;
       let createdEdit = null;
-      const bundle = { meta, doc: docToSave };
+      const bundle = { meta, doc: docToSave, ...(effectiveHydrated && effectiveBaseRules.length > 0 ? { rules: { version: DOCS_SCHEMA_VERSION, items: effectiveBaseRules } } : {}) };
       const entry = createEditEntry({
         targetFile: 'doc.json',
         targetPath,
         op: opts.op || 'update',
-        before: beforeSeg,
+        before: readDocSegment(effectiveBaseDoc, targetPath),
         after: afterSeg,
         beforeExpectedPassCount: expectedPassCount,
         afterExpectedPassCount: nextExpected,
@@ -908,6 +1516,8 @@ export function createManagedDocStore(options = {}) {
         userMessageId: opts.userMessageId || null,
         delLines: opts.delLines || [],
         addLines: opts.addLines || [],
+        repoRoot: repoSync.repoRoot || state.meta.repoRoot || null,
+        repoFilePatches: repoSync.repoFilePatches,
         status: 'applied',
         expectedPassCount: opts.expectedPassCount ?? null,
         observedPassed: opts.observedPassed ?? null,
@@ -920,8 +1530,8 @@ export function createManagedDocStore(options = {}) {
         nextEdits = [...state.edits, entry].slice(-DOCS_EDITS_LIMIT);
         bundle.edits = { version: DOCS_SCHEMA_VERSION, items: nextEdits };
       }
-      await writeCommittedBundle(p, bundle);
-      indexEntry(pid, p.dirName, meta, docToSave, state.rules, { edits: nextEdits, handoffs: state.handoffs });
+      await commitBundleWithRepoRollback(p, bundle, preRaw, repoSync);
+      indexEntry(pid, p.dirName, meta, docToSave, effectiveBaseRules, { edits: nextEdits, handoffs: state.handoffs });
       return { ok: true, status: 'applied', meta, doc: docToSave, edits: nextEdits, edit: createdEdit, itemId: plan.itemId || null };
     });
   }
@@ -1036,6 +1646,37 @@ export function createManagedDocStore(options = {}) {
         : currentExpected;
       const nextDoc = docWithExpectedPass(rawNextDoc, nextExpected !== null && nextExpected >= 0 ? nextExpected : null);
       const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(nextDoc.progress);
+      const baseMeta = {
+        ...state.meta,
+        expectedPassCount: nextExpected !== null && nextExpected >= 0 ? nextExpected : null,
+        progressUpdatedAt: progressChanged ? t : state.meta.progressUpdatedAt,
+        updatedAt: t,
+      };
+      const sectionsToSync = [...new Set([
+        ...sectionFromTargetPath(targetEdit.targetPath),
+        ...(nextExpected !== currentExpected ? ['context'] : []),
+      ])];
+      const preRaw = await snapshotRawBundleState(p);
+      const repoSync = await applyRepoSyncLocked({
+        projectId: pid,
+        meta: baseMeta,
+        doc: nextDoc,
+        rules: state.rules,
+        sections: sectionsToSync,
+        nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
+      });
+      if (repoSync.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
+        return {
+          ok: false,
+          reason: repoSync.reason || 'conflict',
+          conflictRelPaths: repoSync.conflictRelPaths || [],
+          targetPath: repoSync.conflictRelPaths?.[0] || targetEdit.targetPath,
+        };
+      }
+      const meta = repoSync.meta;
       // P1-9: Recompute `after` and `afterHash` from final `nextDoc` after timestamp & baseline updates (preserving `before` / `baseHash`).
       const nextEdits = state.edits.map((e, i) => {
         if (i !== idx) return e;
@@ -1043,20 +1684,18 @@ export function createManagedDocStore(options = {}) {
           e,
           nextDoc,
           t,
-          e.supersededEvent ? { supersededEvent: { ...e.supersededEvent, at: t } } : {},
+          {
+            ...(e.supersededEvent ? { supersededEvent: { ...e.supersededEvent, at: t } } : {}),
+            ...(repoSync.repoRoot ? { repoRoot: repoSync.repoRoot } : {}),
+            ...(repoSync.repoFilePatches.length > 0 ? { repoFilePatches: repoSync.repoFilePatches } : {}),
+          },
         );
       });
-      const meta = {
-        ...state.meta,
-        expectedPassCount: nextExpected !== null && nextExpected >= 0 ? nextExpected : null,
-        progressUpdatedAt: progressChanged ? t : state.meta.progressUpdatedAt,
-        updatedAt: t,
-      };
-      await writeCommittedBundle(p, {
+      await commitBundleWithRepoRollback(p, {
         doc: nextDoc,
         edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
         meta,
-      });
+      }, preRaw, repoSync);
       indexEntry(pid, p.dirName, meta, nextDoc, state.rules, { edits: nextEdits, handoffs: state.handoffs });
       return { ok: true, doc: nextDoc, edit: nextEdits[idx], meta };
     });
@@ -1112,6 +1751,38 @@ export function createManagedDocStore(options = {}) {
       }
 
       const t = now();
+      const preRaw = await snapshotRawBundleState(p);
+      let nextFileHashes = { ...(state.meta.fileHashes || {}) };
+      let undoRepoCtx = null;
+      if (Array.isArray(targetEdit.repoFilePatches) && targetEdit.repoFilePatches.length > 0) {
+        const repoRoot = resolveRepoRootForSync(pid, state.meta);
+        if (!repoRoot) {
+          const nextEdits = state.edits.map((e, i) => (i === idx ? { ...e, status: 'conflict', conflictKind: 'undo' } : e));
+          await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
+          return { ok: false, reason: 'conflict', targetPath: targetEdit.repoFilePatches[0]?.relPath || 'docs' };
+        }
+        const repoUndo = await applyRepoFilePatchesUndo(repoRoot, targetEdit.repoFilePatches, {
+          expectedRepoRoot: targetEdit.repoRoot || state.meta.repoRoot || null,
+          onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+          onAfterCleanRollback: makePostCleanRollbackJournal(p),
+        });
+        if (!repoUndo.ok) {
+          await removeStoragePath(root, p.tx).catch(() => {});
+          if (repoUndo.reason === 'conflict') {
+            const nextEdits = state.edits.map((e, i) => (i === idx ? { ...e, status: 'conflict', conflictKind: 'undo' } : e));
+            await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
+          }
+          return repoUndo;
+        }
+        undoRepoCtx = {
+          repoRoot: targetEdit.repoRoot || state.meta.repoRoot || repoRoot,
+          rollbackSnapshots: repoUndo.rollbackSnapshots || [],
+        };
+        for (const [rel, rec] of Object.entries(repoUndo.updatedHashes || {})) {
+          if (rec === null) delete nextFileHashes[rel];
+          else nextFileHashes[rel] = rec;
+        }
+      }
       const nextDoc = normalizeManagedDoc(applied.doc);
       const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(nextDoc.progress);
       const hasEpcDelta = ('beforeExpectedPassCount' in targetEdit || 'afterExpectedPassCount' in targetEdit)
@@ -1122,17 +1793,27 @@ export function createManagedDocStore(options = {}) {
         const { conflictKind: _ck, ...rest } = e;
         return { ...rest, status: 'undone', undoneAt: t };
       });
+      let externalEdits = state.meta.externalEdits || [];
+      const undoRoot = resolveRepoRootForSync(pid, state.meta);
+      if (undoRoot && state.meta.mode === 'docs') {
+        externalEdits = (await detectExternalRepoEdits(undoRoot, nextFileHashes, state.meta.docsPaths)).map((ext) => ({
+          ...ext,
+          detectedAt: t,
+        }));
+      }
       const meta = {
         ...state.meta,
+        fileHashes: nextFileHashes,
+        externalEdits,
         expectedPassCount: nextExpected,
         progressUpdatedAt: progressChanged ? t : state.meta.progressUpdatedAt,
         updatedAt: t,
       };
-      await writeCommittedBundle(p, {
+      await commitBundleWithRepoRollback(p, {
         doc: nextDoc,
         edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
         meta,
-      });
+      }, preRaw, undoRepoCtx);
       indexEntry(pid, p.dirName, meta, nextDoc, state.rules, { edits: nextEdits, handoffs: state.handoffs });
       return { ok: true, doc: nextDoc, undoneEdit: nextEdits[idx] };
     });
@@ -1182,11 +1863,26 @@ export function createManagedDocStore(options = {}) {
         nextRules = [...state.rules, item].slice(-DOCS_RULES_LIMIT);
       }
       const deduped = dedupeRulesById(nextRules);
-      const meta = { ...state.meta, updatedAt: t };
-      await writeCommittedBundle(p, {
+      const preRaw = await snapshotRawBundleState(p);
+      const repoSync = await applyRepoSyncLocked({
+        projectId: pid,
+        meta: { ...state.meta, updatedAt: t },
+        doc: state.doc,
+        rules: deduped,
+        sections: ['rules'],
+        nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
+      });
+      if (repoSync.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
+        throw createStoreError('slate/conflict', `External edit conflict on ${repoSync.conflictRelPaths?.join(', ') || 'RULES.md'}`);
+      }
+      const meta = repoSync.meta;
+      await commitBundleWithRepoRollback(p, {
         rules: { version: DOCS_SCHEMA_VERSION, items: deduped },
         meta,
-      });
+      }, preRaw, repoSync);
       indexEntry(pid, p.dirName, meta, state.doc, deduped);
       return deduped;
     });
@@ -1233,11 +1929,26 @@ export function createManagedDocStore(options = {}) {
       const nextRules = dedupeRulesById(
         state.rules.map((r) => (r && r.id === ruleId ? { ...r, active: Boolean(active), updatedAt: t } : r)),
       );
-      const meta = { ...state.meta, updatedAt: t };
-      await writeCommittedBundle(p, {
+      const preRaw = await snapshotRawBundleState(p);
+      const repoSync = await applyRepoSyncLocked({
+        projectId: pid,
+        meta: { ...state.meta, updatedAt: t },
+        doc: state.doc,
+        rules: nextRules,
+        sections: ['rules'],
+        nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
+      });
+      if (repoSync.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
+        return { ok: false, reason: repoSync.reason || 'conflict', conflictRelPaths: repoSync.conflictRelPaths || [] };
+      }
+      const meta = repoSync.meta;
+      await commitBundleWithRepoRollback(p, {
         rules: { version: DOCS_SCHEMA_VERSION, items: nextRules },
         meta,
-      });
+      }, preRaw, repoSync);
       indexEntry(pid, p.dirName, meta, state.doc, nextRules);
       const updated = nextRules.find((r) => r && r.id === ruleId) || nextRules[idx];
       return { ok: true, rule: updated, rules: nextRules };
@@ -1285,12 +1996,27 @@ export function createManagedDocStore(options = {}) {
       nextRules = dedupeRulesById(nextRules);
       const rule = nextRules.find((r) => r.id === baseRule.id) || baseRule;
       const nextInjections = state.injections.map((item, i) => (i === idx ? { ...item, promotedRuleId: rule.id } : item));
-      const meta = { ...state.meta, updatedAt: t };
-      await writeCommittedBundle(p, {
+      const preRaw = await snapshotRawBundleState(p);
+      const repoSync = await applyRepoSyncLocked({
+        projectId: pid,
+        meta: { ...state.meta, updatedAt: t },
+        doc: state.doc,
+        rules: nextRules,
+        sections: ['rules'],
+        nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
+      });
+      if (repoSync.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
+        return { ok: false, reason: repoSync.reason || 'conflict', conflictRelPaths: repoSync.conflictRelPaths || [] };
+      }
+      const meta = repoSync.meta;
+      await commitBundleWithRepoRollback(p, {
         rules: { version: DOCS_SCHEMA_VERSION, items: nextRules },
         injections: { version: DOCS_SCHEMA_VERSION, items: nextInjections },
         meta,
-      });
+      }, preRaw, repoSync);
       indexEntry(pid, p.dirName, meta, state.doc, nextRules);
       return { ok: true, rule, injection: nextInjections[idx] };
     });
@@ -1310,6 +2036,8 @@ export function createManagedDocStore(options = {}) {
       let nextEdits = state.edits;
       let progressUpdated = false;
       const bundle = {};
+      let repoSync = { meta: { ...state.meta, updatedAt: t }, repoFilePatches: [], rollbackSnapshots: [] };
+      const preRaw = await snapshotRawBundleState(p);
       if (backfillItems.length > 0 && !h.synced) {
         const beforeSeg = readDocSegment(state.doc, 'progress');
         const nextProgress = [...state.doc.progress];
@@ -1330,6 +2058,24 @@ export function createManagedDocStore(options = {}) {
         }
         nextDoc = docWithExpectedPass({ ...state.doc, progress: nextProgress }, readExpectedPassCount(state.doc, state.meta));
         const afterSeg = readDocSegment(nextDoc, 'progress');
+        repoSync = await applyRepoSyncLocked({
+          projectId: pid,
+          meta: { ...state.meta, updatedAt: t },
+          doc: nextDoc,
+          rules: state.rules,
+          sections: ['progress'],
+          nowMs: t,
+          onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+          onAfterCleanRollback: makePostCleanRollbackJournal(p),
+        });
+        if (repoSync.ok === false) {
+          await removeStoragePath(root, p.tx).catch(() => {});
+          return {
+            ok: false,
+            reason: repoSync.reason || 'conflict',
+            conflictRelPaths: repoSync.conflictRelPaths || [],
+          };
+        }
         const entry = createEditEntry({
           targetFile: 'doc.json',
           targetPath: 'progress',
@@ -1342,6 +2088,8 @@ export function createManagedDocStore(options = {}) {
           sourceRef: h.id,
           summary: `Synced backfill from handoff ${h.id}`,
           addLines: addedLines,
+          repoRoot: repoSync.repoRoot || state.meta.repoRoot || null,
+          repoFilePatches: repoSync.repoFilePatches,
           at: t,
         });
         if (entry.baseHash !== entry.afterHash) {
@@ -1353,13 +2101,13 @@ export function createManagedDocStore(options = {}) {
       }
       const nextHandoffs = state.handoffs.map((item, i) => (i === idx ? { ...item, synced: true, syncedAt: t } : item));
       const meta = {
-        ...state.meta,
+        ...repoSync.meta,
         progressUpdatedAt: progressUpdated ? t : state.meta.progressUpdatedAt,
         updatedAt: t,
       };
       bundle.handoffs = { version: DOCS_SCHEMA_VERSION, items: nextHandoffs };
       bundle.meta = meta;
-      await writeCommittedBundle(p, bundle);
+      await commitBundleWithRepoRollback(p, bundle, preRaw, repoSync);
       indexEntry(pid, p.dirName, meta, nextDoc, state.rules, { edits: nextEdits, handoffs: nextHandoffs });
       return { ok: true, handoff: nextHandoffs[idx], doc: nextDoc };
     });
@@ -1541,6 +2289,468 @@ export function createManagedDocStore(options = {}) {
     return { migrated };
   }
 
+  function pruneExpiredInitTokens(t) {
+    for (const [k, rec] of initTokens.entries()) {
+      if (!rec || rec.expiresAt <= t) initTokens.delete(k);
+    }
+  }
+
+  /**
+   * Read-only Steps 1-4 of 5-step repo `docs/` init.
+   * Writes zero files and issues `initToken` bound to confirmed policy, hashes, and draft digest ONLY when `issueToken === true`.
+   */
+  async function inspectRepoInit(projectId, repoRoot, opts = {}) {
+    if (!repoRoot || typeof repoRoot !== 'string' || !repoRoot.trim()) {
+      return { ok: false, reason: 'missing-repo-root' };
+    }
+    let realRoot;
+    try {
+      realRoot = await realpath(repoRoot);
+      const st = await stat(realRoot);
+      if (!st.isDirectory()) return { ok: false, reason: 'invalid-repo-root' };
+    } catch {
+      return { ok: false, reason: 'missing-repo-root' };
+    }
+
+    const progressStrategy = opts.progressStrategy === 'migrate-to-docs' ? 'migrate-to-docs' : 'keep-root';
+    const agentsPolicy = opts.agentsPolicy === 'append-pointer' ? 'append-pointer' : 'untouched';
+    const existingDocsPolicy = opts.existingDocsPolicy === 'overwrite' ? 'overwrite' : 'merge';
+    const locale = opts.locale === 'en' ? 'en' : 'zh';
+
+    return withProjectLock(projectId, async (pid, p, lockInfo) => {
+      const state = lockInfo?.exists === false
+        ? { meta: normalizeMeta(null, pid, now()), doc: emptyManagedDoc(), rules: [] }
+        : await readStateLocked(pid, p);
+      if (state.meta.repoRoot) {
+        let boundReal = state.meta.repoRoot;
+        try { boundReal = await realpath(state.meta.repoRoot); } catch {}
+        if (boundReal !== realRoot) {
+          return { ok: false, reason: 'repo-root-mismatch' };
+        }
+      }
+      const preview = await buildRepoInitPreview({
+        repoRoot: realRoot,
+        managedState: { doc: state.doc, rules: state.rules },
+        progressStrategy,
+        agentsPolicy,
+        existingDocsPolicy,
+        projectId: pid,
+        locale,
+      });
+      let initToken = null;
+      if (opts.issueToken === true) {
+        const t = now();
+        pruneExpiredInitTokens(t);
+        initToken = `slinit_${randomBytes(16).toString('hex')}`;
+        initTokens.set(initToken, {
+          projectId: pid,
+          realRepoRoot: realRoot,
+          progressStrategy: preview.conflicts.progressStrategy,
+          agentsPolicy: preview.conflicts.agentsPolicy,
+          existingDocsPolicy: preview.conflicts.existingDocsPolicy,
+          locale,
+          targetHashes: preview.targetHashes,
+          draftDigest: preview.draftDigest,
+          expectedStoreDigest: computeStoreSnapshotDigest(state),
+          preview,
+          issuedAt: t,
+          expiresAt: t + INIT_TOKEN_TTL_MS,
+        });
+      }
+      return {
+        ok: true,
+        projectId: pid,
+        ...(initToken ? { initToken } : {}),
+        draftDigest: preview.draftDigest,
+        scan: preview.scan,
+        conflicts: preview.conflicts,
+        estimate: preview.estimate,
+        paths: preview.paths,
+        sections: preview.sections,
+      };
+    }, { createDir: false });
+  }
+
+  /**
+   * Step 5 of repo `docs/` init: atomically consumes a single-use `initToken`, verifies policy/hashes/draft match,
+   * and writes the exact previewed drafts (never regenerates unreviewed drafts, never runs `git commit`).
+   */
+  async function commitRepoInit(projectId, opts = {}) {
+    const initToken = typeof opts.initToken === 'string' ? opts.initToken.trim() : '';
+    if (!initToken) {
+      return { ok: false, blocked: true, reason: 'init-token-required' };
+    }
+    const t0 = now();
+    pruneExpiredInitTokens(t0);
+    const tokenRec = initTokens.get(initToken);
+    if (!tokenRec || tokenRec.expiresAt <= t0) {
+      return { ok: false, blocked: true, reason: 'invalid-or-used-init-token' };
+    }
+
+    const candidateRoot = typeof opts.repoRoot === 'string' && opts.repoRoot.trim()
+      ? opts.repoRoot.trim()
+      : tokenRec.realRepoRoot;
+    let realRoot;
+    try {
+      realRoot = await realpath(candidateRoot);
+    } catch {
+      return { ok: false, blocked: true, reason: 'missing-repo-root' };
+    }
+    if (realRoot !== tokenRec.realRepoRoot) {
+      return { ok: false, blocked: true, reason: 'init-token-root-mismatch' };
+    }
+
+    // Reject parameter tampering vs what was shown when issuing the confirmation token.
+    if (opts.progressStrategy !== undefined && opts.progressStrategy !== tokenRec.progressStrategy) {
+      return { ok: false, blocked: true, reason: 'init-token-params-mismatch' };
+    }
+    if (opts.agentsPolicy !== undefined && opts.agentsPolicy !== tokenRec.agentsPolicy) {
+      return { ok: false, blocked: true, reason: 'init-token-params-mismatch' };
+    }
+    if (opts.existingDocsPolicy !== undefined && opts.existingDocsPolicy !== tokenRec.existingDocsPolicy) {
+      return { ok: false, blocked: true, reason: 'init-token-params-mismatch' };
+    }
+    if (opts.draftDigest !== undefined && opts.draftDigest !== tokenRec.draftDigest) {
+      return { ok: false, blocked: true, reason: 'init-token-params-mismatch' };
+    }
+
+    return withProjectLock(projectId, async (pid, p) => {
+      const currentTok = initTokens.get(initToken);
+      const t = now();
+      if (!currentTok || currentTok.expiresAt <= t) {
+        return { ok: false, blocked: true, reason: 'invalid-or-used-init-token' };
+      }
+      const sameProj = pid === currentTok.projectId
+        || (resolveId(pid) && resolveId(pid) === resolveId(currentTok.projectId));
+      if (!sameProj || realRoot !== currentTok.realRepoRoot) {
+        return { ok: false, blocked: true, reason: 'init-token-project-mismatch' };
+      }
+      // Consume single-use token atomically before any disk write.
+      initTokens.delete(initToken);
+
+      const state = await readStateLocked(pid, p);
+      // P1 #5b: Reject stale init preview if managed doc.json / rules.json changed after preview token was issued.
+      if (currentTok.expectedStoreDigest && computeStoreSnapshotDigest(state) !== currentTok.expectedStoreDigest) {
+        return {
+          ok: false,
+          blocked: true,
+          reason: 'conflict',
+          conflictRelPaths: ['doc.json'],
+        };
+      }
+      const preview = currentTok.preview;
+      const preRaw = await snapshotRawBundleState(p);
+
+      const applied = await applyRepoDocsInit({
+        repoRoot: realRoot,
+        preview,
+        expectedTargetHashes: currentTok.targetHashes,
+        nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
+      });
+      if (applied.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
+        return {
+          ok: false,
+          blocked: true,
+          reason: applied.reason || 'conflict',
+          conflictRelPaths: applied.conflictRelPaths || [],
+        };
+      }
+
+      const fullCollected = collectRepoFileStatesSync(realRoot, applied.paths, t);
+      const mergedHashes = {
+        ...(fullCollected?.fileHashes || {}),
+        ...applied.fileHashes,
+      };
+
+      const nextDoc = preview.mergedDoc;
+      const nextRules = preview.rules;
+      const nextExpected = nextDoc.contextMeta?.expectedPassCount ?? readExpectedPassCount(state.doc, state.meta);
+      const aliases = normalizeAliases([...(state.meta.aliases || []), ...(opts.aliases || [])], pid);
+      const nextAdrRelById = { ...(state.meta.adrRelById || {}), ...(preview.adrRelById || {}) };
+      for (const d of (Array.isArray(nextDoc.decision) ? nextDoc.decision : [])) {
+        if (d?.id && !nextAdrRelById[d.id]) {
+          nextAdrRelById[d.id] = `${applied.paths.decision}/${safeAdrFileName(d.id)}`;
+        }
+      }
+      const meta = {
+        ...state.meta,
+        name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : state.meta.name,
+        mode: 'docs',
+        docsPath: applied.docsPath,
+        repoRoot: realRoot,
+        docsPaths: applied.paths,
+        fileHashes: mergedHashes,
+        ...(Object.keys(nextAdrRelById).length > 0 ? { adrRelById: nextAdrRelById } : {}),
+        externalEdits: [],
+        openQuestions: preview.estimate.openQuestions || [],
+        expectedPassCount: nextExpected,
+        aliases,
+        updatedAt: t,
+      };
+
+      await commitBundleWithRepoRollback(p, {
+        doc: nextDoc,
+        rules: { version: DOCS_SCHEMA_VERSION, items: nextRules },
+        meta,
+      }, preRaw, { repoRoot: realRoot, rollbackSnapshots: applied.rollbackSnapshots || [] });
+      checkoutBaselines.set(realRoot, mergedHashes);
+      indexEntry(pid, p.dirName, meta, nextDoc, nextRules, {
+        edits: state.edits,
+        handoffs: state.handoffs,
+        externalEdits: [],
+      });
+      rootPresence.set(realRoot, {
+        hasDocsSlate: true,
+        docsPath: applied.docsPath,
+        repoRoot: realRoot,
+        paths: applied.paths,
+        invalidReason: null,
+      });
+
+      return {
+        ok: true,
+        projectId: pid,
+        paths: applied.paths,
+        writtenFiles: applied.writtenFiles,
+        openQuestions: preview.estimate.openQuestions || [],
+        conflicts: preview.conflicts,
+        meta,
+      };
+    });
+  }
+
+  /**
+   * Detect external manual edits vs recorded hashes and cache sanitized descriptors on the entry.
+   */
+  async function getExternalEdits(projectId, repoRoot = null) {
+    const pid = resolveId(projectId) || projectId;
+    let entry = pid ? cache.get(pid) : null;
+    const targetRoot = resolveRepoRootForSync(pid, entry?.meta, repoRoot);
+    if (!targetRoot) return [];
+    const cfg = await readSlateConfig(targetRoot);
+    if (!cfg.valid) return [];
+    if (pid && (!entry || !entry.meta?.fileHashes || Object.keys(entry.meta.fileHashes).length === 0)) {
+      await seedCheckoutBaselineLocked(pid, cfg, now());
+      entry = cache.get(pid);
+    }
+    const hashes = entry?.meta?.fileHashes || checkoutBaselines.get(cfg.repoRoot) || {};
+    if (Object.keys(hashes).length === 0) return [];
+    const raw = await detectExternalRepoEdits(cfg.repoRoot, hashes, cfg.paths);
+    const t = now();
+    const prevByRel = new Map((entry?.meta?.externalEdits || []).map((e) => [e.relPath, e]));
+    const externalEdits = raw.map((ext) => ({
+      ...ext,
+      detectedAt: prevByRel.get(ext.relPath)?.detectedAt || t,
+    }));
+    if (entry) {
+      entry.meta = { ...entry.meta, externalEdits };
+      const prevAttn = attentionCache.get(pid) || { pendingEdits: 0, unsyncedBackfills: 0, externalEdits: 0 };
+      attentionCache.set(pid, { ...prevAttn, externalEdits: externalEdits.length });
+    }
+    return sanitizeExternalEdits(externalEdits);
+  }
+
+  /**
+   * Acknowledge unverified external edits:
+   *  - Accepts explicit `items: [{ relPath, expectedHash }]` (P1 #8) so only entries whose on-disk hash still matches
+   *    what the user inspected get acknowledged & merged; newly changed files stay in `externalEdits`.
+   *  - Confirmed deleted files wipe their corresponding `doc.json`/`rules.json` entries (P2 #13).
+   *  - Never lowers or overwrites `expectedPassCount` from unrelated file acks such as `RULES.md` (P1 #9).
+   */
+  async function acknowledgeExternalEdits(projectId, opts = {}) {
+    const requestedItems = Array.isArray(opts.items) && opts.items.length > 0
+      ? opts.items
+          .map((it) => (it && typeof it.relPath === 'string' && it.relPath.trim()
+            ? { relPath: it.relPath.trim(), expectedHash: 'expectedHash' in it ? (it.expectedHash ?? null) : undefined }
+            : null))
+          .filter(Boolean)
+      : null;
+    const relSet = requestedItems
+      ? new Set(requestedItems.map((i) => i.relPath))
+      : (Array.isArray(opts.relPaths) && opts.relPaths.length > 0
+          ? new Set(opts.relPaths.map((r) => String(r).trim()).filter(Boolean))
+          : null);
+    const expectedByRel = new Map((requestedItems || []).map((i) => [i.relPath, i.expectedHash]));
+
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const targetRoot = resolveRepoRootForSync(pid, state.meta, opts.repoRoot || null);
+      if (!targetRoot) {
+        return { ok: false, reason: 'no-repo-root' };
+      }
+      const cfg = await readSlateConfig(targetRoot);
+      if (!cfg.valid) {
+        return { ok: false, reason: cfg.reason || 'invalid-docs-config' };
+      }
+      if (state.meta.repoRoot) {
+        let boundReal = state.meta.repoRoot;
+        try { boundReal = await realpath(state.meta.repoRoot); } catch {}
+        if (boundReal !== cfg.repoRoot) {
+          return { ok: false, reason: 'repo-root-mismatch' };
+        }
+      }
+      const liveParsed = readRepoDocsSync(cfg.repoRoot);
+      const t = now();
+      const baseHashes = state.meta.fileHashes && Object.keys(state.meta.fileHashes).length > 0
+        ? state.meta.fileHashes
+        : (checkoutBaselines.get(cfg.repoRoot) || {});
+      const nextFileHashes = { ...baseHashes };
+      const liveHashes = liveParsed?.fileHashes || {};
+
+      const detected = await detectExternalRepoEdits(cfg.repoRoot, nextFileHashes, cfg.paths);
+      const ackedRels = new Set();
+      const mismatchedRels = [];
+      for (const item of detected) {
+        if (relSet && !relSet.has(item.relPath)) continue;
+        const liveRec = liveHashes[item.relPath];
+        const liveDiskHash = liveRec?.exists ? liveRec.hash : null;
+        if (expectedByRel.has(item.relPath)) {
+          const expected = expectedByRel.get(item.relPath);
+          if (expected !== undefined && expected !== liveDiskHash) {
+            mismatchedRels.push(item.relPath);
+            continue;
+          }
+        }
+        ackedRels.add(item.relPath);
+        if (item.kind === 'deleted' || !liveRec?.exists) {
+          nextFileHashes[item.relPath] = { exists: false, hash: null, section: item.section || 'doc', at: t };
+        } else {
+          nextFileHashes[item.relPath] = {
+            exists: true,
+            hash: liveRec.hash,
+            section: item.section || 'doc',
+            at: t,
+          };
+        }
+      }
+      if (!relSet && !requestedItems) {
+        for (const [rel, rec] of Object.entries(liveHashes)) {
+          if (!nextFileHashes[rel] || nextFileHashes[rel].hash !== rec.hash || nextFileHashes[rel].exists !== Boolean(rec.exists)) {
+            ackedRels.add(rel);
+            nextFileHashes[rel] = {
+              exists: Boolean(rec.exists),
+              hash: rec.exists ? rec.hash : null,
+              section: nextFileHashes[rel]?.section || rec.section || 'doc',
+              at: t,
+            };
+          }
+        }
+      }
+
+      let nextDoc = normalizeManagedDoc(state.doc);
+      let nextRules = state.rules;
+      let nextExpected = readExpectedPassCount(state.doc, state.meta);
+      const nextAdrRelById = { ...(state.meta.adrRelById || {}) };
+      if (liveParsed) {
+        const present = liveParsed.presentSections || {};
+        if (ackedRels.has(cfg.paths.spec)) {
+          nextDoc.spec = present.spec ? liveParsed.doc.spec : [];
+        }
+        if (ackedRels.has(cfg.paths.context)) {
+          if (present.context) {
+            nextDoc.context = liveParsed.doc.context;
+            const parsedCm = liveParsed.doc.contextMeta || {};
+            const mergedCm = {
+              ...(nextDoc.contextMeta || {}),
+              ...parsedCm,
+            };
+            const oldEpc = nextExpected;
+            const newEpc = Number.isInteger(parsedCm.expectedPassCount) ? parsedCm.expectedPassCount : null;
+            nextExpected = (oldEpc !== null || newEpc !== null) ? Math.max(oldEpc ?? -1, newEpc ?? -1) : null;
+            if (nextExpected !== null && nextExpected >= 0) mergedCm.expectedPassCount = nextExpected;
+            nextDoc.contextMeta = mergedCm;
+          } else {
+            nextDoc.context = [];
+            delete nextDoc.contextMeta;
+            nextExpected = null;
+          }
+        }
+        if (ackedRels.has(cfg.paths.progress)) {
+          nextDoc.progress = present.progress ? liveParsed.doc.progress : [];
+        }
+        // P1 #4: Only import/update/remove ADR entries for the specific acked ADR file(s), never unconfirmed sibling ADRs.
+        const ackedAdrRels = [...ackedRels].filter((r) => r.startsWith(`${cfg.paths.decision}/`));
+        if (ackedAdrRels.length > 0) {
+          const ackedAdrSet = new Set(ackedAdrRels);
+          const decisionByRel = liveParsed.decisionByRel || {};
+          const diskRelById = {};
+          for (const [adrRel, items] of Object.entries(decisionByRel)) {
+            for (const it of items) {
+              if (it?.id && !diskRelById[it.id]) diskRelById[it.id] = adrRel;
+            }
+          }
+          const kept = [];
+          for (const d of (Array.isArray(nextDoc.decision) ? nextDoc.decision : [])) {
+            if (!d) continue;
+            const ownerRel = nextAdrRelById[d.id] || diskRelById[d.id] || `${cfg.paths.decision}/${safeAdrFileName(d.id)}`;
+            if (!nextAdrRelById[d.id] && diskRelById[d.id]) {
+              nextAdrRelById[d.id] = diskRelById[d.id];
+            }
+            if (ackedAdrSet.has(ownerRel)) {
+              delete nextAdrRelById[d.id];
+              continue;
+            }
+            kept.push(d);
+          }
+          const seenDecIds = new Set(kept.map((d) => d.id));
+          for (const adrRel of ackedAdrRels) {
+            const fileItems = Array.isArray(decisionByRel[adrRel]) ? decisionByRel[adrRel] : [];
+            for (const it of fileItems) {
+              if (!it || !it.id) continue;
+              nextAdrRelById[it.id] = adrRel;
+              if (!seenDecIds.has(it.id)) {
+                seenDecIds.add(it.id);
+                kept.push(it);
+              }
+            }
+          }
+          nextDoc.decision = kept;
+        }
+        if (ackedRels.has(cfg.paths.rules)) {
+          nextRules = present.rules ? dedupeRulesById(liveParsed.rules) : [];
+        }
+        nextDoc = normalizeManagedDoc(nextDoc);
+      }
+
+      const remainingRaw = await detectExternalRepoEdits(cfg.repoRoot, nextFileHashes, cfg.paths);
+      const remaining = remainingRaw.map((ext) => ({ ...ext, detectedAt: t }));
+      const meta = {
+        ...state.meta,
+        mode: 'docs',
+        docsPath: cfg.docsPath,
+        repoRoot: cfg.repoRoot,
+        docsPaths: cfg.paths,
+        fileHashes: nextFileHashes,
+        ...(Object.keys(nextAdrRelById).length > 0 ? { adrRelById: nextAdrRelById } : { adrRelById: {} }),
+        externalEdits: remaining,
+        expectedPassCount: nextExpected,
+        updatedAt: t,
+      };
+      checkoutBaselines.set(cfg.repoRoot, nextFileHashes);
+      await writeCommittedBundle(p, {
+        doc: nextDoc,
+        rules: { version: DOCS_SCHEMA_VERSION, items: nextRules },
+        meta,
+      });
+      indexEntry(pid, p.dirName, meta, nextDoc, nextRules, {
+        edits: state.edits,
+        handoffs: state.handoffs,
+        externalEdits: remaining,
+      });
+      return {
+        ok: true,
+        ackedRelPaths: [...ackedRels],
+        mismatchedRelPaths: mismatchedRels,
+        externalEdits: sanitizeExternalEdits(remaining),
+        doc: nextDoc,
+        rules: nextRules,
+      };
+    });
+  }
+
   return {
     root: docsRoot,
     preloadAll,
@@ -1550,6 +2760,10 @@ export function createManagedDocStore(options = {}) {
     isManaged,
     getSnapshot,
     refreshDocsPresence,
+    inspectRepoInit,
+    commitRepoInit,
+    getExternalEdits,
+    acknowledgeExternalEdits,
     ensureProject,
     readProject,
     mutateDoc,
@@ -1574,15 +2788,18 @@ export function createManagedDocStore(options = {}) {
     getM1AttentionSummary() {
       let pendingEdits = 0;
       let unsyncedBackfills = 0;
+      let externalEdits = 0;
       const byProject = new Map();
       for (const [pid, counts] of attentionCache.entries()) {
         const pe = Number(counts?.pendingEdits) || 0;
         const ub = Number(counts?.unsyncedBackfills) || 0;
+        const ee = Number(counts?.externalEdits) || 0;
         pendingEdits += pe;
         unsyncedBackfills += ub;
-        if (pe > 0 || ub > 0) byProject.set(pid, { pendingEdits: pe, unsyncedBackfills: ub });
+        externalEdits += ee;
+        if (pe > 0 || ub > 0 || ee > 0) byProject.set(pid, { pendingEdits: pe, unsyncedBackfills: ub, externalEdits: ee });
       }
-      return { pendingEdits, unsyncedBackfills, byProject };
+      return { pendingEdits, unsyncedBackfills, externalEdits, byProject };
     },
     /** Test/inspection helper */
     clearCache: () => {
@@ -1591,6 +2808,8 @@ export function createManagedDocStore(options = {}) {
       aliasToId.clear();
       docsPresence.clear();
       rootPresence.clear();
+      initTokens.clear();
+      checkoutBaselines.clear();
     },
   };
 }

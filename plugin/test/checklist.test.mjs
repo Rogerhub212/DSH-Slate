@@ -526,7 +526,7 @@ test('X19: only src/store.js writes files; checklist code has no fs write calls'
       if (e.isDirectory()) await walk(url);
       else if (e.name.endsWith('.js')) {
         const rel = url.pathname.slice(src.pathname.length);
-        if (rel === 'store.js' || rel === 'remind/store.js' || rel === 'rules/store.js' || rel === 'learn/store.js') continue;
+        if (rel === 'store.js' || rel === 'remind/store.js' || rel === 'rules/store.js' || rel === 'learn/store.js' || rel === 'docs/repo-docs.js') continue;
         const text = await readFile(url, 'utf8');
         if (WRITE.test(text)) offenders.push(rel);
       }

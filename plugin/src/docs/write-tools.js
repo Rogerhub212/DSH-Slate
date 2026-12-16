@@ -13,9 +13,10 @@ import { createHash } from 'node:crypto';
 import { emitDecisionSuperseded, sanitizeExportText } from '../slate-context.js';
 import { UNASSIGNED_ID } from '../identity.js';
 import { classifyCheckKind } from '../observer.js';
+import { resolveWorkspaceRepoRoot } from './repo-docs.js';
 import { readDocSegment } from './undo.js';
 
-export const SLATE_TOOL_NAMES = Object.freeze(['slate_propose', 'slate_record']);
+export const SLATE_TOOL_NAMES = Object.freeze(['slate_propose', 'slate_record', 'slate_init']);
 const PROPOSE_SECTIONS = new Set(['spec', 'context', 'decision']);
 const PROPOSE_ACTIONS = new Set(['add', 'update', 'supersede']);
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -132,8 +133,10 @@ async function resolveProjectForExec(exec, { identity, index }) {
   let projectId = rec?.projectId && rec.projectId !== UNASSIGNED_ID ? rec.projectId : '';
   let aliases = [];
   let name = '';
+  let roots = cwd ? identity?.rootsOf?.(cwd) : null;
   if (cwd || sessionId) {
     const resolved = await identity?.resolveCwd?.(cwd, { session, sessionId }).catch(() => null);
+    roots = roots || (cwd ? identity?.rootsOf?.(cwd) : null);
     if (resolved?.projectId && resolved.projectId !== UNASSIGNED_ID) {
       projectId = resolved.projectId;
       aliases = resolved.aliases || [];
@@ -143,7 +146,8 @@ async function resolveProjectForExec(exec, { identity, index }) {
   if (!projectId || projectId === UNASSIGNED_ID) {
     return { ok: false, sessionId, rec, error: 'Unable to determine a project workspace for this session.' };
   }
-  return { ok: true, projectId, aliases, name, sessionId, rec };
+  const repoRoot = resolveWorkspaceRepoRoot({ cwd, roots });
+  return { ok: true, projectId, aliases, name, sessionId, rec, repoRoot };
 }
 
 /**
@@ -180,7 +184,7 @@ export function createWriteTools(deps) {
 
     const target = await resolveProjectForExec(exec, { identity, index });
     if (!target.ok) return `slate_propose failed: ${target.error}`;
-    const { projectId, aliases, name, sessionId, rec } = target;
+    const { projectId, aliases, name, sessionId, rec, repoRoot } = target;
 
     const explicitId = typeof args?.id === 'string' && args.id.trim() ? args.id.trim() : '';
     if (explicitId && !SAFE_ID_RE.test(explicitId)) {
@@ -390,6 +394,7 @@ export function createWriteTools(deps) {
         addLines,
         aliases,
         name,
+        ...(repoRoot ? { repoRoot } : {}),
         ...(supersededEvent ? { supersededEvent } : {}),
         ...(section === 'context' && expectedPassCount !== null ? { expectedPassCount } : {}),
       };
@@ -399,6 +404,7 @@ export function createWriteTools(deps) {
         mode: autonomy === 'confirm' ? 'pending' : 'apply',
         targetPath: section,
         doc,
+        ...(repoRoot ? { repoRoot } : {}),
         editMeta,
         itemId,
       };
@@ -452,7 +458,7 @@ export function createWriteTools(deps) {
     }
     const target = await resolveProjectForExec(exec, { identity, index });
     if (!target.ok) return `slate_record failed: ${target.error}`;
-    const { projectId, aliases, name, sessionId, rec } = target;
+    const { projectId, aliases, name, sessionId, rec, repoRoot } = target;
 
     const evidenceRaw = typeof args?.evidence === 'string' ? args.evidence : '';
     const cleanEvidence = sanitizeExportText(evidenceRaw, 300);
@@ -549,6 +555,7 @@ export function createWriteTools(deps) {
         addLines: [sanitizeExportText(entryText, 200)],
         aliases,
         name,
+        ...(repoRoot ? { repoRoot } : {}),
         ...(Number.isInteger(counts?.passed) ? { observedPassed: counts.passed } : {}),
         hasPassingEvidence,
         ...(nextExpected !== null ? { expectedPassCount: nextExpected } : {}),
@@ -559,6 +566,7 @@ export function createWriteTools(deps) {
         mode: autonomy === 'confirm' ? 'pending' : 'apply',
         targetPath: 'progress',
         doc,
+        ...(repoRoot ? { repoRoot } : {}),
         editMeta,
         itemId,
       };
@@ -601,10 +609,87 @@ export function createWriteTools(deps) {
     });
   }
 
+  async function runInit(args, exec) {
+    const step = args?.step === 'scan' ? 'scan' : 'apply';
+    const progressStrategy = args?.progressStrategy === 'migrate-to-docs' ? 'migrate-to-docs' : 'keep-root';
+    const agentsPolicy = args?.agentsPolicy === 'append-pointer' ? 'append-pointer' : 'untouched';
+    const existingDocsPolicy = args?.existingDocsPolicy === 'overwrite' ? 'overwrite' : 'merge';
+    const target = await resolveProjectForExec(exec, { identity, index });
+    if (!target.ok) return JSON.stringify({ ok: false, reason: 'missing-workspace', message: target.error });
+    const { projectId, aliases, name, repoRoot } = target;
+    if (!repoRoot) {
+      return JSON.stringify({ ok: false, reason: 'missing-repo-root', message: 'Unable to resolve repository root for this workspace.' });
+    }
+
+    if (step === 'scan') {
+      const inspected = await managedStore.inspectRepoInit(projectId, repoRoot, {
+        progressStrategy,
+        agentsPolicy,
+        existingDocsPolicy,
+        issueToken: false,
+      });
+      if (!inspected.ok) {
+        return JSON.stringify({ ok: false, reason: inspected.reason || 'scan-failed' });
+      }
+      return JSON.stringify({
+        ok: true,
+        step: 'scan',
+        projectId: inspected.projectId,
+        draftDigest: inspected.draftDigest,
+        scan: inspected.scan,
+        conflicts: inspected.conflicts,
+        estimate: inspected.estimate,
+        paths: inspected.paths,
+        sections: inspected.sections.map((s) => ({ key: s.key, relPath: s.relPath, count: s.count })),
+        requiresConfirmationToken: true,
+        message: 'Scan complete without writing files. Ask the user to confirm in the Slate docs init modal to obtain a one-time initToken before applying.',
+      });
+    }
+
+    const initToken = typeof args?.initToken === 'string' ? args.initToken.trim() : '';
+    if (!initToken) {
+      return JSON.stringify({
+        ok: false,
+        blocked: true,
+        reason: 'init-token-required',
+        message: 'slate_init write requires a one-time initToken issued by the user confirmation flow in Slate.',
+      });
+    }
+
+    const committed = await managedStore.commitRepoInit(projectId, {
+      initToken,
+      repoRoot,
+      ...(args?.progressStrategy !== undefined ? { progressStrategy } : {}),
+      ...(args?.agentsPolicy !== undefined ? { agentsPolicy } : {}),
+      ...(args?.existingDocsPolicy !== undefined ? { existingDocsPolicy } : {}),
+      ...(typeof args?.draftDigest === 'string' && args.draftDigest.trim() ? { draftDigest: args.draftDigest.trim() } : {}),
+      aliases,
+      name,
+    });
+    if (!committed.ok) {
+      return JSON.stringify({
+        ok: false,
+        blocked: Boolean(committed.blocked),
+        reason: committed.reason || 'init-failed',
+        message: 'slate_init apply was blocked.',
+      });
+    }
+    onMutation(projectId);
+    return JSON.stringify({
+      ok: true,
+      step: 'apply',
+      projectId: committed.projectId,
+      writtenFiles: committed.writtenFiles,
+      paths: committed.paths,
+      openQuestions: committed.openQuestions,
+      gitCommitted: false,
+    });
+  }
+
   return [
     {
       name: 'slate_propose',
-      description: 'Update Slate managed project spec, context, or decisions. Spec and new decision updates require a real quote from the user in this session (matched deterministically via userMessageId or quote). Writes only to Slate managed storage.',
+      description: 'Update Slate managed project spec, context, or decisions. Spec and new decision updates require a real quote from the user in this session (matched deterministically via userMessageId or quote). Writes to Slate storage and syncs repo docs/ when docs/.slate.json exists.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -623,11 +708,11 @@ export function createWriteTools(deps) {
       },
       output: textOutput,
       isConcurrencySafe: () => false,
-      execute: (args, exec) => runPropose(args, exec).catch((err) => `slate_propose failed: ${err?.message || err}`),
+      execute: (args, exec) => runPropose(args, exec).catch((err) => `slate_propose failed: ${sanitizeExportText(err?.code || err?.message || 'error', 120)}`),
     },
     {
       name: 'slate_record',
-      description: 'Record project progress or milestone completion with execution/test/archive evidence in Slate managed storage. Blocks completion when test pass count drops below the project expectedPassCount.',
+      description: 'Record project progress or milestone completion with execution/test/archive evidence in Slate storage and synced repo docs/. Blocks completion when test pass count drops below the project expectedPassCount.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -640,12 +725,35 @@ export function createWriteTools(deps) {
       },
       output: textOutput,
       isConcurrencySafe: () => false,
-      execute: (args, exec) => runRecord(args, exec).catch((err) => `slate_record failed: ${err?.message || err}`),
+      execute: (args, exec) => runRecord(args, exec).catch((err) => `slate_record failed: ${sanitizeExportText(err?.code || err?.message || 'error', 120)}`),
+    },
+    {
+      name: 'slate_init',
+      description: 'Scan or initialize repository docs/.slate.json and Markdown files (SPEC/CONTEXT/PROGRESS/ADR/RULES). Read-only scan works directly; writing files requires a one-time initToken confirmed by the user and never commits git changes.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          step: { type: 'string', enum: ['scan', 'apply'], description: 'Use scan for read-only Steps 1-4 preview, apply for Step 5 write.' },
+          initToken: { type: 'string', description: 'One-time confirmation token issued after user preview confirmation.' },
+          progressStrategy: { type: 'string', enum: ['keep-root', 'migrate-to-docs'], description: 'How to handle existing root PROGRESS.md.' },
+          agentsPolicy: { type: 'string', enum: ['untouched', 'append-pointer'], description: 'Keep AGENTS.md/CLAUDE.md untouched by default or append a one-line pointer.' },
+          existingDocsPolicy: { type: 'string', enum: ['merge', 'overwrite'], description: 'Merge existing repository Markdown content by default or explicitly overwrite.' },
+          draftDigest: { type: 'string', description: 'Optional digest matching the inspected preview.' },
+        },
+      },
+      output: textOutput,
+      isConcurrencySafe: () => false,
+      execute: (args, exec) => runInit(args, exec).catch((err) => JSON.stringify({
+        ok: false,
+        reason: typeof err?.code === 'string' && /^[A-Za-z0-9/_-]{1,64}$/.test(err.code) ? err.code : 'slate-init-error',
+        message: 'slate_init failed due to a workspace error.',
+      })),
     },
   ];
 }
 
-/** Register the static `[slate_propose, slate_record]` tool pair on a context that has `tools`. */
+/** Register the static `[slate_propose, slate_record, slate_init]` tool tuple on a context that has `tools`. */
 export function mountWriteTools(ctx, deps) {
   if (!ctx?.tools || typeof ctx.tools.register !== 'function') return () => {};
   const tools = createWriteTools({ ctx, ...deps });

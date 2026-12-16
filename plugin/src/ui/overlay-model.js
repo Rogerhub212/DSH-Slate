@@ -135,6 +135,18 @@ export function ovActionFailureSpec(res) {
   if (reason === 'deliverer-unavailable' || reason === 'empty-notice' || reason === 'delivery-failed' || reason === 'duplicate-notice' || reason === 'budget-exhausted') {
     return { key: 'overlay.notice.reinjectBlocked', params: undefined, refresh: false };
   }
+  if (reason === 'missing-repo-root' || reason === 'invalid-repo-root') {
+    return { key: 'overlay.notice.missingRepoRoot', params: undefined, refresh: false };
+  }
+  if (reason === 'repo-root-mismatch' || reason === 'init-token-root-mismatch') {
+    return { key: 'overlay.notice.repoRootMismatch', params: undefined, refresh: true };
+  }
+  if (reason === 'init-token-params-mismatch') {
+    return { key: 'overlay.notice.initParamsMismatch', params: undefined, refresh: false };
+  }
+  if (reason === 'init-token-required' || reason === 'invalid-or-used-init-token' || reason === 'init-token-project-mismatch') {
+    return { key: 'overlay.notice.initTokenInvalid', params: undefined, refresh: false };
+  }
   return { key: 'overlay.actionFailed', params: undefined, refresh: false };
 }
 
@@ -172,7 +184,8 @@ export function ovAttentionCount(overlayState) {
   const pending = ovPendingEdits(overlayState).length;
   const conflicts = Array.isArray(overlayState.conflicts) ? overlayState.conflicts.length : 0;
   const backfills = ovUnsyncedBackfills(overlayState).length;
-  return pending + conflicts + backfills;
+  const externalEdits = Array.isArray(overlayState.externalEdits) ? overlayState.externalEdits.length : 0;
+  return pending + conflicts + backfills + externalEdits;
 }
 
 export function ovDocCounts(overlayState) {

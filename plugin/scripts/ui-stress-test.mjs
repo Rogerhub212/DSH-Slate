@@ -745,6 +745,41 @@ async function main() {
             value = { ok: true, rule: r, injection: inj };
           } else if (endpoint === 'reinjectReminder') {
             value = { ok: true };
+          } else if (endpoint === 'acknowledgeExternalEdits') {
+            assert.ok(Array.isArray(payload?.items) && payload.items.length === 1 && payload.items[0].expectedHash === 'sha256:ext_ui_1');
+            st.externalEdits = [];
+            value = { ok: true, externalEdits: [], ackedRelPaths: ['docs/SPEC.md'], mismatchedRelPaths: [] };
+          } else if (endpoint === 'previewRepoDocsInit') {
+            // Simulate a repo with NO root PROGRESS.md so server normalizes initial keep-root -> migrate-to-docs (P1 #5a)
+            const progStrat = 'migrate-to-docs';
+            const agentsPol = payload?.agentsPolicy === 'append-pointer' ? 'append-pointer' : 'untouched';
+            value = {
+              ok: true,
+              projectId: st.projectId,
+              initToken: 'slinit_ui_stress_token_1',
+              draftDigest: 'sha256:ui_digest_1',
+              scan: { detectedVerifyCmd: 'npm test', detectedFiles: ['package.json', 'AGENTS.md'] },
+              conflicts: { agentsPolicy: agentsPol, agentsFiles: ['AGENTS.md'], progressStrategy: progStrat, hasRootProgressMd: false, existingNonEmptyFiles: [] },
+              estimate: { estimatedChars: 420, estimatedTokens: 105, fileCount: 5, migratedItems: 4, openQuestions: [locale === 'zh' ? '补齐项目目标说明' : 'Confirm project goal'] },
+              paths: { spec: 'docs/SPEC.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/RULES.md' },
+              sections: [
+                { key: 'spec', relPath: 'docs/SPEC.md', count: 1, preview: '# Project Specification\n- Goal: cursor paging' },
+                { key: 'context', relPath: 'docs/CONTEXT.md', count: 1, preview: '# Project Context\n- Verify command: `npm test`' },
+              ],
+            };
+          } else if (endpoint === 'commitRepoDocsInit') {
+            assert.equal(payload?.progressStrategy, 'migrate-to-docs', `${combo}: commitRepoDocsInit must submit normalized preview progressStrategy`);
+            st.docsDetected = true;
+            st.docsPaths = { spec: 'docs/SPEC.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/RULES.md' };
+            st.externalEdits = [{ relPath: 'docs/SPEC.md', section: 'spec', kind: 'modified', currentHash: 'sha256:ext_ui_1' }];
+            value = {
+              ok: true,
+              projectId: st.projectId,
+              paths: st.docsPaths,
+              writtenFiles: ['docs/.slate.json', 'docs/SPEC.md', 'docs/CONTEXT.md', 'docs/PROGRESS.md', 'docs/RULES.md'],
+              openQuestions: [],
+              docsDetected: true,
+            };
           }
           return route.fulfill({ json: { ok: true, value } });
         });
@@ -895,12 +930,24 @@ async function main() {
         await setTab('eco');
         assert.ok((await ov.innerText()).includes('DSH-Strata'));
         assert.ok((await ov.innerText()).includes('DSH-Mem0'));
+        await ov.locator('[data-slate-eco-init-wizard]').click();
+        const initModal = page.locator('[data-slate-init-modal]');
+        await initModal.waitFor({ state: 'visible', timeout: 3000 });
+        await initModal.locator('[data-slate-init-confirm]').click();
+        await initModal.waitFor({ state: 'detached', timeout: 3000 });
+
+        await setTab('docs');
+        const extCard = ov.locator('[data-slate-external-edits]');
+        await extCard.waitFor({ state: 'visible', timeout: 3000 });
+        await ov.locator('[data-slate-ack-external-edits]').click();
+        await extCard.waitFor({ state: 'detached', timeout: 3000 });
+        assert.ok((await ov.locator('[data-slate-open-init-wizard]').count()) === 1, `${combo}: docs tab has init wizard trigger`);
 
         const calledEndpoints = new Set(rpcCalls.map((c) => c.endpoint));
         for (const ep of [
           'getOverlayState', 'approvePendingEdit', 'rejectPendingEdit', 'resolveFileConflict', 'syncBackfill',
           'setAutonomy', 'undoDocEdit', 'reinjectReminder', 'promoteInjectionToRule',
-          'muteInjection', 'addManualRule', 'toggleRule',
+          'muteInjection', 'addManualRule', 'toggleRule', 'previewRepoDocsInit', 'commitRepoDocsInit', 'acknowledgeExternalEdits',
         ]) {
           assert.equal(calledEndpoints.has(ep), true, `${combo}: missing RPC call ${ep}`);
         }

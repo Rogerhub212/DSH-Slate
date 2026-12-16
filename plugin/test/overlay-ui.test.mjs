@@ -219,6 +219,18 @@ test('snapshot.js attaches latestHandoff only when provided', () => {
   });
   assert.deepEqual(withHandoff.m1Attention, { pendingEdits: 2, conflicts: 1, unsyncedBackfills: 1, total: 4 });
   assert.equal(dockM1AttentionCount(withHandoff), 4);
+  const withExternal = buildSnapshotBody({
+    records: [],
+    projects: new Map(),
+    settings: { ...DEFAULT_SETTINGS },
+    capabilities: {},
+    now,
+    reconciledAt: now,
+    eventAt: now,
+    m1Attention: { pendingEdits: 0, conflicts: 0, unsyncedBackfills: 0, externalEdits: 2 },
+  });
+  assert.deepEqual(withExternal.m1Attention, { pendingEdits: 0, conflicts: 0, unsyncedBackfills: 0, externalEdits: 2, total: 2 });
+  assert.equal(ovAttentionCount({ externalEdits: [{ relPath: 'docs/SPEC.md' }] }), 1);
   assert.equal(dockAppearance({ counts: {}, m1Attention: 4 }).tone, 'error');
   const dv = dockView(createTranslator('en'), { snapshot: withHandoff, now });
   assert.equal(dv.tone, 'error');

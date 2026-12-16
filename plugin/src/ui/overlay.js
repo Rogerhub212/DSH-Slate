@@ -164,6 +164,278 @@ function SlateFullDocModal({ open, doc, activeSection, onSelectSection, onClose,
   );
 }
 
+function SlateInitWizardModal({
+  open,
+  loading,
+  writing,
+  errorText,
+  preview,
+  progressStrategy,
+  agentsPolicy,
+  onChangeProgressStrategy,
+  onChangeAgentsPolicy,
+  existingDocsPolicy,
+  onChangeExistingDocsPolicy,
+  onRefresh,
+  onConfirm,
+  onClose,
+  t,
+  locale,
+}) {
+  const modalRef = React.useRef(null);
+  const closeBtnRef = React.useRef(null);
+  const returnFocusRef = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!open || typeof document === 'undefined') return undefined;
+    returnFocusRef.current = document.activeElement;
+    const focusTimer = setTimeout(() => {
+      const target = closeBtnRef.current || modalRef.current;
+      target?.focus?.();
+    }, 0);
+    const onKeyDown = (e) => {
+      if (e.key !== 'Tab' || !modalRef.current) return;
+      const focusables = [...modalRef.current.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      clearTimeout(focusTimer);
+      document.removeEventListener('keydown', onKeyDown, true);
+      const prev = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (prev && typeof prev.focus === 'function' && document.contains(prev)) {
+        setTimeout(() => prev.focus(), 0);
+      }
+    };
+  }, [open]);
+
+  if (!open) return null;
+
+  const scan = preview?.scan || {};
+  const conflicts = preview?.conflicts || {};
+  const estimate = preview?.estimate || {};
+  const sections = Array.isArray(preview?.sections) ? preview.sections : [];
+  const openQuestions = Array.isArray(estimate.openQuestions) ? estimate.openQuestions : [];
+
+  return h(
+    'div',
+    {
+      className: 'sl-ov-modal-backdrop',
+      'data-slate-init-modal': 'true',
+      lang: locale,
+      onClick: (e) => {
+        if (e.target === e.currentTarget && !writing) onClose();
+      },
+    },
+    h(
+      'div',
+      { ref: modalRef, className: 'sl-ov-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('overlay.initModal.title'), tabIndex: -1 },
+      h(
+        'div',
+        { className: 'sl-ov-modal-head' },
+        h('h3', { className: 'sl-ov-modal-title' }, t('overlay.initModal.title')),
+        h('button', { ref: closeBtnRef, type: 'button', className: 'sl-ov-btn', disabled: writing, 'data-slate-init-modal-close': 'true', onClick: onClose }, t('overlay.action.close'))
+      ),
+      h(
+        'div',
+        { className: 'sl-ov-modal-body' },
+        errorText
+          ? h('div', { className: 'sl-ov-banner is-error' }, errorText)
+          : null,
+        loading && !preview
+          ? h('div', { className: 'sl-ov-empty' }, t('shell.loading'))
+          : h(
+              'div',
+              { className: 'sl-ov-init-steps' },
+              h(
+                'div',
+                { className: 'sl-ov-meta-box' },
+                h('strong', null, t('overlay.initModal.stepScan')),
+                h(
+                  'div',
+                  { className: 'sl-ov-meta-row' },
+                  h('span', null, t('overlay.initModal.detectedCmd')),
+                  h('code', { className: 'sl-ov-code' }, scan.detectedVerifyCmd || t('overlay.initModal.noneFound'))
+                ),
+                Array.isArray(scan.detectedFiles) && scan.detectedFiles.length > 0
+                  ? h(
+                      'div',
+                      { className: 'sl-ov-path-list' },
+                      scan.detectedFiles.map((rel) => h('span', { key: rel, className: 'sl-ov-badge' }, rel))
+                    )
+                  : null
+              ),
+              h(
+                'div',
+                { className: 'sl-ov-meta-box' },
+                h('strong', null, t('overlay.initModal.stepConflicts')),
+                h('div', { className: 'sl-ov-row-sub' }, t('overlay.initModal.agentsNote')),
+                h(
+                  'label',
+                  { className: 'sl-ov-init-opt' },
+                  h('input', {
+                    type: 'radio',
+                    name: 'slate-init-agents',
+                    checked: agentsPolicy !== 'append-pointer',
+                    disabled: writing || loading,
+                    onChange: () => onChangeAgentsPolicy('untouched'),
+                  }),
+                  h('span', null, t('overlay.initModal.agentsUntouched'))
+                ),
+                h(
+                  'label',
+                  { className: 'sl-ov-init-opt' },
+                  h('input', {
+                    type: 'radio',
+                    name: 'slate-init-agents',
+                    checked: agentsPolicy === 'append-pointer',
+                    disabled: writing || loading,
+                    onChange: () => onChangeAgentsPolicy('append-pointer'),
+                  }),
+                  h('span', null, t('overlay.initModal.agentsAppend'))
+                ),
+                conflicts.hasRootProgressMd
+                  ? h(
+                      React.Fragment,
+                      null,
+                      h(
+                        'label',
+                        { className: 'sl-ov-init-opt' },
+                        h('input', {
+                          type: 'radio',
+                          name: 'slate-init-progress',
+                          checked: progressStrategy !== 'migrate-to-docs',
+                          disabled: writing || loading,
+                          onChange: () => onChangeProgressStrategy('keep-root'),
+                        }),
+                        h('span', null, t('overlay.initModal.progressKeep'))
+                      ),
+                      h(
+                        'label',
+                        { className: 'sl-ov-init-opt' },
+                        h('input', {
+                          type: 'radio',
+                          name: 'slate-init-progress',
+                          checked: progressStrategy === 'migrate-to-docs',
+                          disabled: writing || loading,
+                          onChange: () => onChangeProgressStrategy('migrate-to-docs'),
+                        }),
+                        h('span', null, t('overlay.initModal.progressMigrate'))
+                      )
+                    )
+                  : null,
+                Array.isArray(conflicts.existingNonEmptyFiles) && conflicts.existingNonEmptyFiles.length > 0
+                  ? h(
+                      React.Fragment,
+                      null,
+                      h(
+                        'div',
+                        { className: 'sl-ov-row-sub', style: { marginTop: '4px' } },
+                        t('overlay.initModal.existingFound'),
+                        ' ',
+                        conflicts.existingNonEmptyFiles.join(', ')
+                      ),
+                      h(
+                        'label',
+                        { className: 'sl-ov-init-opt' },
+                        h('input', {
+                          type: 'radio',
+                          name: 'slate-init-existing',
+                          checked: existingDocsPolicy !== 'overwrite',
+                          disabled: writing || loading,
+                          onChange: () => onChangeExistingDocsPolicy('merge'),
+                        }),
+                        h('span', null, t('overlay.initModal.existingMerge'))
+                      ),
+                      h(
+                        'label',
+                        { className: 'sl-ov-init-opt' },
+                        h('input', {
+                          type: 'radio',
+                          name: 'slate-init-existing',
+                          checked: existingDocsPolicy === 'overwrite',
+                          disabled: writing || loading,
+                          onChange: () => onChangeExistingDocsPolicy('overwrite'),
+                        }),
+                        h('span', null, t('overlay.initModal.existingOverwrite'))
+                      )
+                    )
+                  : null
+              ),
+              h(
+                'div',
+                { className: 'sl-ov-meta-box' },
+                h('strong', null, t('overlay.initModal.stepEstimate')),
+                h('div', null, t('overlay.initModal.estimatedChars', {
+                  files: estimate.fileCount ?? 5,
+                  chars: estimate.estimatedChars ?? 0,
+                  tokens: estimate.estimatedTokens ?? Math.max(1, Math.ceil((estimate.estimatedChars ?? 0) / 4)),
+                })),
+                h('div', { className: 'sl-ov-row-sub' }, t('overlay.initModal.migratedItems', { n: estimate.migratedItems ?? 0 })),
+                openQuestions.length > 0
+                  ? h(
+                      'div',
+                      { className: 'sl-ov-row-sub' },
+                      h('strong', null, t('overlay.docs.openQuestionsLabel'), ' '),
+                      openQuestions.join(' · ')
+                    )
+                  : null
+              ),
+              h(
+                'div',
+                { className: 'sl-ov-init-section-list' },
+                h('strong', { style: { fontSize: '12px' } }, t('overlay.initModal.stepPreview')),
+                sections.map((sec) =>
+                  h(
+                    'div',
+                    { key: sec.key, className: 'sl-ov-doc-item', 'data-slate-init-sec': sec.key },
+                    h(
+                      'div',
+                      { className: 'sl-ov-doc-item-top' },
+                      h('code', { className: 'sl-ov-code' }, sec.relPath),
+                      h('span', { className: 'sl-ov-badge' }, String(sec.count ?? 0))
+                    ),
+                    h('pre', { className: 'sl-ov-init-pre' }, sec.preview || '')
+                  )
+                )
+              )
+            )
+      ),
+      h(
+        'div',
+        { className: 'sl-ov-modal-foot' },
+        h('button', { type: 'button', className: 'sl-ov-btn', disabled: loading || writing, onClick: onRefresh }, t('overlay.initModal.refreshPreview')),
+        h(
+          'button',
+          {
+            type: 'button',
+            className: 'sl-ov-btn is-pri',
+            disabled: loading || writing || !preview?.initToken,
+            'data-slate-init-confirm': 'true',
+            onClick: onConfirm,
+          },
+          writing ? t('overlay.initModal.writing') : t('overlay.initModal.confirmWrite')
+        )
+      )
+    )
+  );
+}
+
 function SlateOverlayDiffBox({ item, t }) {
   const delLines = Array.isArray(item?.delLines) ? item.delLines : [];
   const addLines = Array.isArray(item?.addLines) ? item.addLines : [];
@@ -213,17 +485,28 @@ function SlateStatusOverlay({
   const [ruleInput, setRuleInput] = React.useState('');
   const [modalOpen, setModalOpen] = React.useState(false);
   const [modalSec, setModalSec] = React.useState('context');
+  const [initModalOpen, setInitModalOpen] = React.useState(false);
+  const [initLoading, setInitLoading] = React.useState(false);
+  const [initWriting, setInitWriting] = React.useState(false);
+  const [initPreview, setInitPreview] = React.useState(null);
+  const [initError, setInitError] = React.useState('');
+  const [initProgressStrategy, setInitProgressStrategy] = React.useState('keep-root');
+  const [initAgentsPolicy, setInitAgentsPolicy] = React.useState('untouched');
+  const [initExistingDocsPolicy, setInitExistingDocsPolicy] = React.useState('merge');
   const [boxStyle, setBoxStyle] = React.useState(null);
 
   const cardRef = React.useRef(null);
   const modalOpenRef = React.useRef(false);
+  const initModalOpenRef = React.useRef(false);
   const reqSeqRef = React.useRef(0);
+  const initReqSeqRef = React.useRef(0);
   const projectEpochRef = React.useRef(0);
   const wasOpenRef = React.useRef(false);
   const lastAppliedInitialRef = React.useRef(null);
   const snapshot = feedState?.snapshot || null;
 
   modalOpenRef.current = modalOpen;
+  initModalOpenRef.current = initModalOpen;
 
   const resetProjectEphemeralState = React.useCallback((nextPid) => {
     projectEpochRef.current += 1;
@@ -233,6 +516,14 @@ function SlateStatusOverlay({
     setExpandedInjIds({});
     setUndoConflicts({});
     setApproveNotices({});
+    setInitModalOpen(false);
+    setInitPreview(null);
+    setInitError('');
+    setInitLoading(false);
+    setInitWriting(false);
+    setInitProgressStrategy('keep-root');
+    setInitAgentsPolicy('untouched');
+    setInitExistingDocsPolicy('merge');
     setLoadError('');
     setBusyKey('');
     setSelectedProjectId(nextPid || null);
@@ -265,6 +556,7 @@ function SlateStatusOverlay({
       wasOpenRef.current = false;
       lastAppliedInitialRef.current = null;
       setModalOpen(false);
+      setInitModalOpen(false);
       return;
     }
     const opening = !wasOpenRef.current;
@@ -330,6 +622,10 @@ function SlateStatusOverlay({
     if (!open || typeof document === 'undefined') return undefined;
     const onKeyDown = (e) => {
       if (e.key !== 'Escape') return;
+      if (initModalOpenRef.current) {
+        setInitModalOpen(false);
+        return;
+      }
       if (modalOpenRef.current) {
         setModalOpen(false);
         return;
@@ -337,7 +633,7 @@ function SlateStatusOverlay({
       onClose();
     };
     const onPointerDown = (e) => {
-      if (modalOpenRef.current) return;
+      if (modalOpenRef.current || initModalOpenRef.current) return;
       const target = e.target;
       if (target && !document.contains(target)) return;
       if (cardRef.current?.contains(target)) return;
@@ -369,6 +665,8 @@ function SlateStatusOverlay({
   const pendingEdits = ovPendingEdits(scopedOverlay);
   const sortedEdits = ovSortedEdits(scopedOverlay);
   const conflicts = Array.isArray(scopedOverlay?.conflicts) ? scopedOverlay.conflicts : [];
+  const externalEdits = Array.isArray(scopedOverlay?.externalEdits) ? scopedOverlay.externalEdits : [];
+  const openQuestions = Array.isArray(scopedOverlay?.openQuestions) ? scopedOverlay.openQuestions : [];
   const handoffs = Array.isArray(scopedOverlay?.handoffs) ? scopedOverlay.handoffs : [];
   const unsyncedBackfills = ovUnsyncedBackfills(scopedOverlay);
   const latestHandoff = ovLatestHandoff(scopedOverlay);
@@ -479,6 +777,130 @@ function SlateStatusOverlay({
       (pid) => api.setAutonomy({ projectId: pid, autonomy: nextLevel }),
       t('overlay.notice.autonomySaved', { level: t(`overlay.autonomy.${nextLevel}`) })
     );
+  };
+
+  const handleAckExternalEdits = async () => {
+    const items = externalEdits.map((ext) => ({
+      relPath: ext.relPath,
+      expectedHash: ext.currentHash ?? null,
+    }));
+    const actionEpoch = projectEpochRef.current;
+    const res = await runAction(
+      'ack-external-edits',
+      (pid) => api.acknowledgeExternalEdits({ projectId: pid, items }),
+      t('overlay.notice.externalEditsAcked'),
+      { customFailureNotice: true }
+    );
+    if (projectEpochRef.current !== actionEpoch || !res) return;
+    if (res.ok === false) {
+      const failSpec = ovActionFailureSpec(res);
+      notify('warn', t(failSpec.key, failSpec.params));
+    } else if (Array.isArray(res.mismatchedRelPaths) && res.mismatchedRelPaths.length > 0) {
+      notify('warn', t('overlay.notice.extPartialMismatch'));
+    }
+  };
+
+  const loadInitPreview = async ({
+    progressStrategy = initProgressStrategy,
+    agentsPolicy = initAgentsPolicy,
+    existingDocsPolicy = initExistingDocsPolicy,
+  } = {}) => {
+    if (!activePid || !projectReady || !api?.previewRepoDocsInit) return;
+    const targetPid = activePid;
+    const seq = ++initReqSeqRef.current;
+    const epoch = projectEpochRef.current;
+    // Invalidate any stale confirmation token immediately on option change or refresh.
+    setInitPreview(null);
+    setInitLoading(true);
+    setInitError('');
+    try {
+      const res = await api.previewRepoDocsInit({
+        projectId: targetPid,
+        progressStrategy,
+        agentsPolicy,
+        existingDocsPolicy,
+        locale,
+      });
+      if (seq !== initReqSeqRef.current || epoch !== projectEpochRef.current) return;
+      if (res && res.ok === false) {
+        const failSpec = ovActionFailureSpec(res);
+        setInitPreview(null);
+        setInitError(t(failSpec.key, failSpec.params));
+        return;
+      }
+      setInitPreview(res || null);
+    } catch (err) {
+      if (seq !== initReqSeqRef.current || epoch !== projectEpochRef.current) return;
+      setInitPreview(null);
+      setInitError(t(ovSafeErrorKey(err, 'overlay.actionFailed')));
+    } finally {
+      if (seq === initReqSeqRef.current && epoch === projectEpochRef.current) {
+        setInitLoading(false);
+      }
+    }
+  };
+
+  const openInitWizard = () => {
+    if (!activePid || !projectReady) return;
+    setInitProgressStrategy('keep-root');
+    setInitAgentsPolicy('untouched');
+    setInitExistingDocsPolicy('merge');
+    setInitPreview(null);
+    setInitError('');
+    setInitModalOpen(true);
+    void loadInitPreview({ progressStrategy: 'keep-root', agentsPolicy: 'untouched', existingDocsPolicy: 'merge' });
+  };
+
+  const handleChangeProgressStrategy = (nextStrategy) => {
+    setInitProgressStrategy(nextStrategy);
+    void loadInitPreview({ progressStrategy: nextStrategy, agentsPolicy: initAgentsPolicy, existingDocsPolicy: initExistingDocsPolicy });
+  };
+
+  const handleChangeAgentsPolicy = (nextPolicy) => {
+    setInitAgentsPolicy(nextPolicy);
+    void loadInitPreview({ progressStrategy: initProgressStrategy, agentsPolicy: nextPolicy, existingDocsPolicy: initExistingDocsPolicy });
+  };
+
+  const handleChangeExistingDocsPolicy = (nextExistingPolicy) => {
+    setInitExistingDocsPolicy(nextExistingPolicy);
+    void loadInitPreview({ progressStrategy: initProgressStrategy, agentsPolicy: initAgentsPolicy, existingDocsPolicy: nextExistingPolicy });
+  };
+
+  const handleConfirmInitWrite = async () => {
+    if (!activePid || !projectReady || !initPreview?.initToken || !api?.commitRepoDocsInit) return;
+    const targetPid = activePid;
+    const epoch = projectEpochRef.current;
+    setInitWriting(true);
+    setInitError('');
+    try {
+      const effectiveProgressStrategy = initPreview.conflicts?.progressStrategy || initProgressStrategy;
+      const effectiveAgentsPolicy = initPreview.conflicts?.agentsPolicy || initAgentsPolicy;
+      const effectiveExistingDocsPolicy = initPreview.conflicts?.existingDocsPolicy || initExistingDocsPolicy;
+      const res = await api.commitRepoDocsInit({
+        projectId: targetPid,
+        initToken: initPreview.initToken,
+        draftDigest: initPreview.draftDigest,
+        progressStrategy: effectiveProgressStrategy,
+        agentsPolicy: effectiveAgentsPolicy,
+        existingDocsPolicy: effectiveExistingDocsPolicy,
+        locale,
+      });
+      if (projectEpochRef.current !== epoch) return;
+      if (res && res.ok === false) {
+        const failSpec = ovActionFailureSpec(res);
+        setInitError(t(failSpec.key, failSpec.params));
+        return;
+      }
+      setInitModalOpen(false);
+      setInitPreview(null);
+      notify('ok', t('overlay.notice.initApplied', { n: res?.writtenFiles?.length || 0 }));
+      await fetchState(targetPid);
+    } catch (err) {
+      if (projectEpochRef.current !== epoch) return;
+      setInitError(t(ovSafeErrorKey(err, 'overlay.actionFailed')));
+    } finally {
+      if (projectEpochRef.current === epoch) setInitWriting(false);
+    }
   };
 
   const handleToggleRule = async (rule) => {
@@ -767,6 +1189,48 @@ function SlateStatusOverlay({
   };
 
   const renderDocsTab = () => {
+    const docsPaths = scopedOverlay?.docsPaths && typeof scopedOverlay.docsPaths === 'object'
+      ? Object.values(scopedOverlay.docsPaths).filter((v) => typeof v === 'string' && v.trim())
+      : [];
+    const extBannerCard = externalEdits.length > 0
+      ? h(
+          'div',
+          { key: 'ext-edits', className: 'sl-ov-mod-card sl-ov-ext-card', 'data-slate-external-edits': 'true' },
+          h(
+            'div',
+            { className: 'sl-ov-mod-head' },
+            h('span', { className: 'sl-ov-mod-title' }, h('i', { className: 'sl-ov-ico is-warn' }), t('overlay.docs.unverifiedTitle')),
+            h('span', { className: 'sl-ov-badge is-warn' }, t('overlay.docs.unverifiedBadge'))
+          ),
+          h('div', { className: 'sl-ov-row-sub' }, t('overlay.docs.unverifiedDesc')),
+          externalEdits.map((ext) => {
+            const secKey = ['spec', 'context', 'decision', 'progress', 'rules', 'doc'].includes(ext.section) ? ext.section : 'doc';
+            const kindKey = ['modified', 'added', 'deleted'].includes(ext.kind) ? ext.kind : 'modified';
+            return h(
+              'div',
+              { key: ext.relPath, className: 'sl-ov-row', 'data-slate-external-edit-row': ext.relPath },
+              h(
+                'div',
+                { className: 'sl-ov-row-top' },
+                h('code', { className: 'sl-ov-code' }, ext.relPath),
+                h('span', { className: 'sl-ov-badge is-warn' }, `${t(`overlay.extSection.${secKey}`)} · ${t(`overlay.extKind.${kindKey}`)}`)
+              )
+            );
+          }),
+          h(
+            'div',
+            { className: 'sl-ov-acts' },
+            h('button', {
+              type: 'button',
+              className: 'sl-ov-btn is-pri',
+              disabled: actionDisabled,
+              'data-slate-ack-external-edits': 'true',
+              onClick: handleAckExternalEdits,
+            }, t('overlay.action.ackExternalEdits'))
+          )
+        )
+      : null;
+
     const modeCard = h(
       'div',
       { key: 'mode', className: 'sl-ov-mod-card' },
@@ -780,6 +1244,22 @@ function SlateStatusOverlay({
         'div',
         { className: 'sl-ov-row' },
         h('div', { className: 'sl-ov-row-sub' }, overlayState?.docsDetected ? t('overlay.docs.detectedDesc') : t('overlay.docs.managedDesc')),
+        docsPaths.length > 0
+          ? h(
+              'div',
+              { className: 'sl-ov-row-sub' },
+              h('strong', null, t('overlay.docs.pathsLabel'), ' '),
+              docsPaths.map((p) => h('code', { key: p, className: 'sl-ov-code', style: { marginRight: '4px' } }, p))
+            )
+          : null,
+        openQuestions.length > 0
+          ? h(
+              'div',
+              { className: 'sl-ov-row-sub' },
+              h('strong', null, t('overlay.docs.openQuestionsLabel'), ' '),
+              openQuestions.join(' · ')
+            )
+          : null,
         h(
           'div',
           { className: 'sl-ov-auto-row' },
@@ -808,7 +1288,16 @@ function SlateStatusOverlay({
         h(
           'div',
           { className: 'sl-ov-acts' },
-          h('button', { type: 'button', className: 'sl-ov-btn is-pri', 'data-slate-open-full-docs': 'true', onClick: () => openModal('context') }, t('overlay.action.viewFullDocs'))
+          h('button', { type: 'button', className: 'sl-ov-btn is-pri', 'data-slate-open-full-docs': 'true', onClick: () => openModal('context') }, t('overlay.action.viewFullDocs')),
+          api?.previewRepoDocsInit
+            ? h('button', {
+                type: 'button',
+                className: 'sl-ov-btn',
+                disabled: actionDisabled,
+                'data-slate-open-init-wizard': 'true',
+                onClick: openInitWizard,
+              }, scopedOverlay?.docsDetected ? t('overlay.action.reinitRepoDocs') : t('overlay.action.initRepoDocs'))
+            : null
         )
       )
     );
@@ -902,7 +1391,7 @@ function SlateStatusOverlay({
           })
     );
 
-    return [modeCard, editsCard];
+    return extBannerCard ? [extBannerCard, modeCard, editsCard] : [modeCard, editsCard];
   };
 
   const renderRulesTab = () => [
@@ -1052,6 +1541,30 @@ function SlateStatusOverlay({
         h('div', { className: 'sl-ov-eco-row' }, h('span', { className: 'sl-ov-eco-k' }, t('overlay.eco.syncKey')), h('span', { className: 'sl-ov-eco-v' }, t('overlay.eco.mem0Desc'))),
         h('div', { className: 'sl-ov-eco-row' }, h('span', { className: 'sl-ov-eco-k' }, t('overlay.eco.reserveKey')), h('span', { className: 'sl-ov-eco-v' }, t('overlay.eco.mem0Reserve')))
       ),
+      h(
+        'div',
+        { key: 'repo-docs', className: 'sl-ov-mod-card' },
+        h(
+          'div',
+          { className: 'sl-ov-mod-head' },
+          h('span', { className: 'sl-ov-mod-title' }, h('i', { className: `sl-ov-ico${scopedOverlay?.docsDetected ? ' is-ok' : ''}` }), t('overlay.eco.docsBridgeTitle')),
+          h('span', { className: `sl-ov-badge${scopedOverlay?.docsDetected ? ' is-ok' : ''}` }, scopedOverlay?.docsDetected ? t('overlay.eco.docsBridgeReady') : t('overlay.eco.docsBridgeNone'))
+        ),
+        h('div', { className: 'sl-ov-row-sub' }, t('overlay.eco.docsBridgeDesc')),
+        api?.previewRepoDocsInit
+          ? h(
+              'div',
+              { className: 'sl-ov-acts' },
+              h('button', {
+                type: 'button',
+                className: 'sl-ov-btn is-pri',
+                disabled: actionDisabled,
+                'data-slate-eco-init-wizard': 'true',
+                onClick: openInitWizard,
+              }, scopedOverlay?.docsDetected ? t('overlay.action.reinitRepoDocs') : t('overlay.action.initRepoDocs'))
+            )
+          : null
+      ),
     ];
   };
 
@@ -1178,6 +1691,24 @@ function SlateStatusOverlay({
       activeSection: modalSec,
       onSelectSection: setModalSec,
       onClose: () => setModalOpen(false),
+      t,
+      locale,
+    }),
+    h(SlateInitWizardModal, {
+      open: initModalOpen,
+      loading: initLoading,
+      writing: initWriting,
+      errorText: initError,
+      preview: initPreview,
+      progressStrategy: initProgressStrategy,
+      agentsPolicy: initAgentsPolicy,
+      existingDocsPolicy: initExistingDocsPolicy,
+      onChangeProgressStrategy: handleChangeProgressStrategy,
+      onChangeAgentsPolicy: handleChangeAgentsPolicy,
+      onChangeExistingDocsPolicy: handleChangeExistingDocsPolicy,
+      onRefresh: () => loadInitPreview({ progressStrategy: initProgressStrategy, agentsPolicy: initAgentsPolicy, existingDocsPolicy: initExistingDocsPolicy }),
+      onConfirm: handleConfirmInitWrite,
+      onClose: () => setInitModalOpen(false),
       t,
       locale,
     })

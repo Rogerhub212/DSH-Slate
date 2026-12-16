@@ -96,12 +96,12 @@ test('Headless (no connection): nothing is mounted, nothing touches tools / prom
   assert.equal(calls.llmPrepareCall, 0);
 });
 
-test('With connection: RPC + SSE routes, 2 static doc tools, and single pre-step hook mount; 0 systemPrompt, 0 system-prompt/assemble, 0 LLM calls (including handoff)', async () => {
+test('With connection: RPC + SSE routes, 3 static doc tools, and single pre-step hook mount; 0 systemPrompt, 0 system-prompt/assemble, 0 LLM calls (including handoff)', async () => {
   const { ctx, calls } = spyCtx({ withConnection: true });
   const plugin = new DshSlate(ctx, { refreshSeconds: 30, dockDetails: true });
   assert.deepEqual(calls.fetchRegister.sort(), ['/api/dsh-slate/events', '/api/dsh-slate/rpc']);
-  assert.equal(calls.toolsRegister, 2);
-  assert.deepEqual(calls.registeredToolNames, ['slate_propose', 'slate_record']);
+  assert.equal(calls.toolsRegister, 3);
+  assert.deepEqual(calls.registeredToolNames, ['slate_propose', 'slate_record', 'slate_init']);
   assert.equal(calls.systemPromptSection, 0);
   assert.equal(calls.systemPromptAny, 0);
   assert.equal(calls.runtimeContext, 0);
