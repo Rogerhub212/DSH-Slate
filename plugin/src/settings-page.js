@@ -934,7 +934,7 @@ function SlateAssistDialog({ t, dialog, on }) {
     ];
   }
 
-  return h(
+  const modalNode = h(
     'div',
     {
       className: 'slate-modal-bg',
@@ -957,6 +957,7 @@ function SlateAssistDialog({ t, dialog, on }) {
       ...body
     )
   );
+  return typeof renderInBodyPortal === 'function' ? renderInBodyPortal(modalNode) : modalNode;
 }
 
 function SlateLearnCard({ t, locale, ctx, ldraft, setL, writable, hostSettings, caps, learnSummary, callRpc, api, openSession }) {

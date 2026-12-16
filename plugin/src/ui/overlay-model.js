@@ -65,6 +65,12 @@ export function ovProjectDisplayName({ projectId = null, snapshot = null, overla
   if (pid && latest && latest.projectId === pid && typeof latest.projectLabel === 'string' && latest.projectLabel.trim()) {
     return latest.projectLabel.trim();
   }
+  if (pid && pid !== 'unassigned' && Array.isArray(snapshot?.projects)) {
+    const sp = snapshot.projects.find((p) => p && p.projectId === pid);
+    if (sp && typeof sp.name === 'string' && sp.name.trim()) {
+      return sp.name.trim();
+    }
+  }
   if (pid) {
     return ovAnonymousProjectName(pid, fallbackName);
   }

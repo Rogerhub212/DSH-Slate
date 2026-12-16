@@ -606,3 +606,49 @@ test('SSE: one global snapshot stream per window; an open stream counts as a vis
     for (const dispose of ctx.disposers) dispose();
   });
 });
+
+test('Issue #62: getOverlayState projectsList resolves real names, root basename (never raw OS path), and disambiguates duplicates', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'slate-rpc-names-'));
+  try {
+    const pidNamed = 'p1000000000000001';
+    const pidDupA = 'p1000000000000002';
+    const pidDupB = 'p1000000000000003';
+    const pidRootOnly = 'p1000000000000004';
+    const pidAnon = 'p1000000000000005';
+    const stateDir = join(dir, 'storages', 'dsh-slate', 'v3', 'state', 'projects');
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      join(stateDir, `${pidNamed}.json`),
+      JSON.stringify({ schemaVersion: 3, projectId: pidNamed, name: 'Slate-Workbench', kind: 'git' }),
+    );
+
+    const { createSlateEngine } = await import('../index.js');
+    const engine = createSlateEngine({ get: () => undefined }, { dshHome: dir, now: () => 1700000000000, setTimer: () => null });
+    await engine.managedStore.preloadAll();
+
+    // Known project without live name: resolved from v3/state/projects/<id>.json
+    engine.projects.set(pidNamed, { kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    // Two projects sharing basename with distinct parent folders: disambiguated cleanly without full OS path
+    engine.projects.set(pidDupA, { name: 'web-app', kind: 'git', mode: 'auto', repoRoot: '/workspace/team-one/web-app', goal: null, revision: 0 });
+    engine.projects.set(pidDupB, { name: 'web-app', kind: 'git', mode: 'auto', repoRoot: '/workspace/team-two/web-app', goal: null, revision: 0 });
+    // Root-only project without explicit name: uses folder basename, never raw path
+    engine.projects.set(pidRootOnly, { kind: 'git', mode: 'auto', repoRoot: '/workspace/clients/billing-api', goal: null, revision: 0 });
+    // Nameless project without root: falls back cleanly to anonymous label
+    engine.projects.set(pidAnon, { kind: 'cwd', mode: 'auto', goal: null, revision: 0 });
+
+    const ov = await engine.endpoints.getOverlayState({ projectId: pidNamed });
+    const byId = new Map(ov.projects.map((p) => [p.projectId, p.name]));
+    assert.equal(byId.get(pidNamed), 'Slate-Workbench');
+    assert.equal(byId.get(pidRootOnly), 'billing-api');
+    assert.equal(byId.get(pidDupA), 'web-app (team-one)');
+    assert.equal(byId.get(pidDupB), 'web-app (team-two)');
+    assert.equal(byId.get(pidAnon), 'Project 000005');
+    assert.equal(JSON.stringify(ov.projects).includes('/workspace/'), false, 'never leak full OS paths in overlay projects');
+    engine.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

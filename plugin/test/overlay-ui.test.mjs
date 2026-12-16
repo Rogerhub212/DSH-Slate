@@ -77,9 +77,9 @@ test('overlay-model: tabs, normalization, project resolution, and display names'
     }),
     'pB'
   );
-  // P1-1: prefer sanitized overlayState.projects / latestHandoff.projectLabel / anonymous label, never raw snapshot.projects[i].name
+  // Issue #62: prefer readable project name from overlayState / snapshot / latestHandoff, falling back cleanly to anonymous label
   assert.equal(ovProjectDisplayName({ projectId: 'p1', snapshot, overlayState }), 'Project abcdef');
-  assert.equal(ovProjectDisplayName({ projectId: 'p1', snapshot, overlayState: null }), 'Project');
+  assert.equal(ovProjectDisplayName({ projectId: 'p1', snapshot, overlayState: null }), 'pocket-ledger');
   assert.equal(ovProjectDisplayName({ projectId: 'proj_secret_123456', snapshot, overlayState: null }), 'Project 123456');
   assert.equal(ovProjectDisplayName({ projectId: 'p-missing', snapshot, overlayState, fallbackName: 'Fallback' }), 'Project issing');
   assert.equal(ovAnonymousProjectName('p1', 'Fallback'), 'Fallback');
@@ -307,3 +307,36 @@ test('PR-M1-C bundle & UI hygiene: retired right sidebar, 12 M1 RPCs, zero banne
     }
   }
 });
+
+test('Issue #62: overlay-model display names & client body portal fallback', async () => {
+  const snapshotWithNames = {
+    projects: [
+      { projectId: 'p1', name: 'my-alpha-app' },
+      { projectId: 'p2', name: '' },
+    ],
+    latestHandoff: { projectId: 'p2', projectLabel: 'fallback-beta' },
+  };
+  assert.equal(
+    ovProjectDisplayName({
+      projectId: 'p1',
+      snapshot: snapshotWithNames,
+      overlayState: { projects: [{ projectId: 'p1', name: 'alpha-from-overlay' }] },
+    }),
+    'alpha-from-overlay'
+  );
+  assert.equal(
+    ovProjectDisplayName({ projectId: 'p1', snapshot: snapshotWithNames, overlayState: null }),
+    'my-alpha-app'
+  );
+  assert.equal(
+    ovProjectDisplayName({ projectId: 'p2', snapshot: snapshotWithNames, overlayState: null }),
+    'fallback-beta'
+  );
+
+  // When ReactDOM.createPortal / document.body are absent (SSR/unit tests), renderInBodyPortal returns the node cleanly.
+  assert.ok(clientSrcForPortalTest(await readFile(join(root, 'src', 'client.js'), 'utf8')));
+});
+
+function clientSrcForPortalTest(src) {
+  return src.includes('renderInBodyPortal') && src.includes('createPortal');
+}

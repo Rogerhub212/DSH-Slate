@@ -71,16 +71,17 @@ function SlateFullDocModal({ open, doc, activeSection, onSelectSection, onOpenAr
   const items = Array.isArray(doc?.[sec]) ? doc[sec] : [];
   const meta = sec === 'context' && doc?.contextMeta ? doc.contextMeta : null;
 
-  return h(
-    'div',
-    {
-      className: 'sl-ov-modal-backdrop',
-      'data-slate-doc-modal': 'true',
-      lang: locale,
-      onClick: (e) => {
-        if (e.target === e.currentTarget) onClose();
+  return renderInBodyPortal(
+    h(
+      'div',
+      {
+        className: 'sl-ov-modal-backdrop',
+        'data-slate-doc-modal': 'true',
+        lang: locale,
+        onClick: (e) => {
+          if (e.target === e.currentTarget) onClose();
+        },
       },
-    },
     h(
       'div',
       { ref: modalRef, className: 'sl-ov-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('overlay.modal.title'), tabIndex: -1 },
@@ -173,6 +174,7 @@ function SlateFullDocModal({ open, doc, activeSection, onSelectSection, onOpenAr
             )
       )
     )
+    )
   );
 }
 
@@ -233,38 +235,40 @@ function SlateArchiveModal({ open, loading, archiveRef, result, onClose, t, loca
             ? 'overlay.archive.forbidden'
             : 'overlay.archive.error';
 
-  return h(
-    'div',
-    {
-      className: 'sl-ov-modal-backdrop',
-      'data-slate-archive-modal': 'true',
-      lang: locale,
-      onClick: (e) => {
-        if (e.target === e.currentTarget) onClose();
-      },
-    },
+  return renderInBodyPortal(
     h(
       'div',
-      { ref: modalRef, className: 'sl-ov-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('overlay.archive.title'), tabIndex: -1 },
+      {
+        className: 'sl-ov-modal-backdrop',
+        'data-slate-archive-modal': 'true',
+        lang: locale,
+        onClick: (e) => {
+          if (e.target === e.currentTarget) onClose();
+        },
+      },
       h(
         'div',
-        { className: 'sl-ov-modal-head' },
-        h('h3', { className: 'sl-ov-modal-title' }, t('overlay.archive.title')),
-        h('button', { ref: closeBtnRef, type: 'button', className: 'sl-ov-btn', 'data-slate-archive-modal-close': 'true', onClick: onClose }, t('overlay.action.close'))
-      ),
-      h(
-        'div',
-        { className: 'sl-ov-modal-body' },
-        archiveRef ? h('div', { className: 'sl-ov-row-sub' }, h('code', { className: 'sl-ov-code' }, archiveRef)) : null,
-        loading
-          ? h('div', { className: 'sl-ov-empty' }, t('overlay.archive.loading'))
-          : result?.ok
-            ? [
-                result.label ? h('div', { key: 'lbl', className: 'sl-ov-row-title' }, result.label) : null,
-                result.partial ? h('span', { key: 'part', className: 'sl-ov-badge is-warn' }, t('overlay.archive.partial')) : null,
-                h('pre', { key: 'pre', className: 'sl-ov-archive-pre', 'data-slate-archive-content': 'true' }, result.content || ''),
-              ]
-            : h('div', { className: 'sl-ov-empty', 'data-slate-archive-status': st || 'error' }, t(statusKey))
+        { ref: modalRef, className: 'sl-ov-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('overlay.archive.title'), tabIndex: -1 },
+        h(
+          'div',
+          { className: 'sl-ov-modal-head' },
+          h('h3', { className: 'sl-ov-modal-title' }, t('overlay.archive.title')),
+          h('button', { ref: closeBtnRef, type: 'button', className: 'sl-ov-btn', 'data-slate-archive-modal-close': 'true', onClick: onClose }, t('overlay.action.close'))
+        ),
+        h(
+          'div',
+          { className: 'sl-ov-modal-body' },
+          archiveRef ? h('div', { className: 'sl-ov-row-sub' }, h('code', { className: 'sl-ov-code' }, archiveRef)) : null,
+          loading
+            ? h('div', { className: 'sl-ov-empty' }, t('overlay.archive.loading'))
+            : result?.ok
+              ? [
+                  result.label ? h('div', { key: 'lbl', className: 'sl-ov-row-title' }, result.label) : null,
+                  result.partial ? h('span', { key: 'part', className: 'sl-ov-badge is-warn' }, t('overlay.archive.partial')) : null,
+                  h('pre', { key: 'pre', className: 'sl-ov-archive-pre', 'data-slate-archive-content': 'true' }, result.content || ''),
+                ]
+              : h('div', { className: 'sl-ov-empty', 'data-slate-archive-status': st || 'error' }, t(statusKey))
+        )
       )
     )
   );
@@ -338,16 +342,17 @@ function SlateInitWizardModal({
   const sections = Array.isArray(preview?.sections) ? preview.sections : [];
   const openQuestions = Array.isArray(estimate.openQuestions) ? estimate.openQuestions : [];
 
-  return h(
-    'div',
-    {
-      className: 'sl-ov-modal-backdrop',
-      'data-slate-init-modal': 'true',
-      lang: locale,
-      onClick: (e) => {
-        if (e.target === e.currentTarget && !writing) onClose();
+  return renderInBodyPortal(
+    h(
+      'div',
+      {
+        className: 'sl-ov-modal-backdrop',
+        'data-slate-init-modal': 'true',
+        lang: locale,
+        onClick: (e) => {
+          if (e.target === e.currentTarget && !writing) onClose();
+        },
       },
-    },
     h(
       'div',
       { ref: modalRef, className: 'sl-ov-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('overlay.initModal.title'), tabIndex: -1 },
@@ -538,6 +543,7 @@ function SlateInitWizardModal({
           writing ? t('overlay.initModal.writing') : t('overlay.initModal.confirmWrite')
         )
       )
+    )
     )
   );
 }
@@ -757,6 +763,7 @@ function SlateStatusOverlay({
     const onPointerDown = (e) => {
       if (modalOpenRef.current || initModalOpenRef.current || archiveModalOpenRef.current) return;
       const target = e.target;
+      if (target?.closest?.('.sl-ov-modal-backdrop')) return;
       if (target && !document.contains(target)) return;
       if (cardRef.current?.contains(target)) return;
       if (anchorRef?.current?.contains(target)) return;
@@ -1448,8 +1455,8 @@ function SlateStatusOverlay({
       ),
       h(
         'div',
-        { className: 'sl-ov-row' },
-        h('div', { className: 'sl-ov-row-sub' }, overlayState?.docsDetected ? t('overlay.docs.detectedDesc') : t('overlay.docs.managedDesc')),
+        { className: 'sl-ov-row sl-ov-docs-mode' },
+        h('div', { className: 'sl-ov-row-sub sl-ov-docs-mode-desc' }, overlayState?.docsDetected ? t('overlay.docs.detectedDesc') : t('overlay.docs.managedDesc')),
         docsPaths.length > 0
           ? h(
               'div',

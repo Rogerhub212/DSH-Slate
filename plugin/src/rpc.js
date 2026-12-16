@@ -887,6 +887,85 @@ export function createEngineEndpoints(engine) {
     });
   }
 
+  function safeFolderLabel(rootPath) {
+    if (typeof rootPath !== 'string') return { folder: '', parent: '' };
+    const clean = rootPath.trim().replace(/[\\/]+$/, '');
+    if (!clean || /^[A-Za-z]:$/.test(clean)) return { folder: '', parent: '' };
+    const parts = clean.split(/[\\/]+/).filter(Boolean);
+    const cleanParts = parts.filter((seg, idx) => !(idx === 0 && /^[A-Za-z]:$/.test(seg)));
+    if (cleanParts.length === 0) return { folder: '', parent: '' };
+    const folder = cleanParts[cleanParts.length - 1] || '';
+    const parentRaw = cleanParts.length >= 2 ? cleanParts[cleanParts.length - 2] : '';
+    const parent = parentRaw && !/^(?:users|home)$/i.test(parentRaw) ? parentRaw : '';
+    return { folder, parent };
+  }
+
+  function disambiguateProjectEntries(entries) {
+    const counts = new Map();
+    for (const item of entries) {
+      if (item.isFallback) continue;
+      counts.set(item.baseName, (counts.get(item.baseName) || 0) + 1);
+    }
+    const groups = new Map();
+    for (const item of entries) {
+      if (!item.isFallback && (counts.get(item.baseName) || 0) > 1) {
+        if (!groups.has(item.baseName)) groups.set(item.baseName, []);
+        groups.get(item.baseName).push(item);
+      }
+    }
+    return entries.map((item) => {
+      if (item.isFallback || (counts.get(item.baseName) || 0) <= 1) {
+        return { ...item, name: item.baseName };
+      }
+      const peers = groups.get(item.baseName) || [];
+      const parentUnique = Boolean(
+        item.parent
+        && peers.filter((p) => p.parent === item.parent).length === 1
+      );
+      if (parentUnique) {
+        return { ...item, name: `${item.baseName} (${item.parent})` };
+      }
+      const short4 = item.projectId.slice(-4);
+      const short4Unique = peers.filter((p) => p.projectId.slice(-4) === short4).length === 1;
+      const suffix = short4Unique ? short4 : item.projectId.slice(-6);
+      return { ...item, name: `${item.baseName} (${suffix})` };
+    });
+  }
+
+  async function resolveProjectDisplayEntries(projectIds) {
+    const raw = [];
+    for (const pid of projectIds) {
+      const snap = engine.managedStore?.getSnapshot?.(pid) || null;
+      const projEntry = engine.projects?.get?.(pid) || null;
+      let explicitName = typeof projEntry?.name === 'string' ? projEntry.name.trim() : '';
+      let storedProj = null;
+      if (typeof engine.store?.readProject === 'function') {
+        storedProj = await engine.store.readProject(pid).catch(() => null);
+      }
+      if (!explicitName && typeof storedProj?.name === 'string' && storedProj.name.trim()) {
+        explicitName = storedProj.name.trim();
+      }
+      if (!explicitName && typeof snap?.meta?.name === 'string' && snap.meta.name.trim()) {
+        explicitName = snap.meta.name.trim();
+      }
+      const fallbackRoot = [
+        projEntry?.repoRoot,
+        projEntry?.root,
+        storedProj?.repoRoot,
+        storedProj?.root,
+        snap?.meta?.repoRoot,
+        snap?.meta?.root,
+        typeof engine.projectRootsOf === 'function' ? (engine.projectRootsOf(pid) || [])[0] : '',
+      ].find((v) => typeof v === 'string' && v.trim())?.trim() || '';
+      const resolvedRoot = resolveProjectRepoRoot(pid, null, snap) || fallbackRoot;
+      const { folder, parent } = safeFolderLabel(resolvedRoot);
+      const baseName = explicitName || folder || anonymousProjectLabel(pid);
+      const isFallback = !explicitName && !folder;
+      raw.push({ projectId: pid, baseName, parent, isFallback });
+    }
+    return disambiguateProjectEntries(raw);
+  }
+
   async function getOverlayStateHandler(payload) {
     if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
     const body = requirePayloadObject(payload);
@@ -905,9 +984,10 @@ export function createEngineEndpoints(engine) {
       }
       if (!projectId) projectId = [...projectIds][0] || '';
     }
-    const projectsList = [...projectIds].map((pid) => ({
+    const displayEntries = await resolveProjectDisplayEntries([...projectIds]);
+    const projectsList = displayEntries.map(({ projectId: pid, name }) => ({
       projectId: pid,
-      name: anonymousProjectLabel(pid),
+      name,
       managed: engine.managedStore.isManaged(pid),
       autonomy: engine.managedStore.getAutonomy(pid, settings.autonomyLevel || 'default'),
     }));

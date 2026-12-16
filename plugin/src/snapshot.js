@@ -242,10 +242,12 @@ export function buildSnapshotBody(input) {
   if (input.latestHandoff && typeof input.latestHandoff === 'object' && input.latestHandoff.id) {
     const pid = String(input.latestHandoff.projectId || '');
     const explicitLabel = typeof input.latestHandoff.projectLabel === 'string' ? input.latestHandoff.projectLabel.trim() : '';
+    const projectEntry = pid && projects instanceof Map ? projects.get(pid) : null;
+    const projectName = typeof projectEntry?.name === 'string' ? projectEntry.name.trim() : '';
     body.latestHandoff = {
       id: String(input.latestHandoff.id),
       projectId: pid,
-      projectLabel: explicitLabel || anonymousProjectLabel(pid),
+      projectLabel: explicitLabel || projectName || anonymousProjectLabel(pid),
       sessionId: String(input.latestHandoff.sessionId || ''),
       at: iso(input.latestHandoff.at),
       backfilled: Boolean(input.latestHandoff.backfilled),
