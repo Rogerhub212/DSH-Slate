@@ -520,11 +520,12 @@ test('R8 P1-1 & P2-4: snapshot redacts secrets in project names/handoff and disa
   // R10 P1-1, P1-2 & P1-3: snapshot rejects slash-containing credential, empty-user URL credential, and AIza*_backup
   const snapR10 = buildSnapshotBody({
     records: [],
-    extraProjectIds: ['p_slash_111111', 'p_redis_222222', 'p_aiza_333333'],
+    extraProjectIds: ['p_slash_111111', 'p_redis_222222', 'p_aiza_333333', 'p_tok_444444'],
     projects: new Map([
       ['p_slash_111111', { name: 'password=abc/def123', kind: 'git' }],
       ['p_redis_222222', { name: 'redis://:fakepass@host', kind: 'git' }],
       ['p_aiza_333333', { name: `demo_AIza${'A'.repeat(35)}_backup`, kind: 'git' }],
+      ['p_tok_444444', { name: '_TOKEN=demoSecret', kind: 'git' }],
     ]),
     settings: { ...DEFAULT_SETTINGS },
     capabilities: {},
@@ -543,6 +544,7 @@ test('R8 P1-1 & P2-4: snapshot redacts secrets in project names/handoff and disa
   assert.equal(snapR10.projects.find((p) => p.projectId === 'p_slash_111111')?.name, '');
   assert.equal(snapR10.projects.find((p) => p.projectId === 'p_redis_222222')?.name, '');
   assert.equal(snapR10.projects.find((p) => p.projectId === 'p_aiza_333333')?.name, '');
+  assert.equal(snapR10.projects.find((p) => p.projectId === 'p_tok_444444')?.name, '');
   assert.equal(snapR10.latestHandoff.projectLabel, 'Project 111111');
 
   // R13 P2-4 & R14 P2-5: server-sanitized POSIX folder names like A:demo (even when persisted name is already A:demo with repoRoot /work/A:demo) must not collapse

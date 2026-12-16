@@ -64,11 +64,18 @@ test('underscore-prefixed vendor tokens are redacted', () => {
     'https://example.com/?token=one&key=two',
     'https://example.com/?token=sk-1234567890+SecretSuffix',
     "GH_TOKEN='ExampleSecret\\' OTHER_TOKEN='AnotherSecret'",
+    "GH_TOKEN='abc\\';OTHER_TOKEN='AnotherSecret'",
+    '--token="abc"SecretSuffix',
+    'API_TOKEN="abc"SecretSuffix',
+    'https://first@host/?next=https://SecondSecret@other',
+    "https://h/?token=foo'SecretSuffix",
+    "https://h/?key='SecretSuffix'",
+    '_TOKEN=demoSecret',
   ]) {
     const out = redactSecrets(sample);
     assert.notEqual(out, sample, `must redact ${sample}`);
     assert.ok(out.includes('[REDACTED]'), `must include [REDACTED] for ${sample}`);
-    for (const secret of ['SecretSuffix', 'ExampleSecret', 'AnotherSecret', 'supersecret', 'private-token', 'fakepass', 'def123', '=one', '=two']) {
+    for (const secret of ['SecretSuffix', 'ExampleSecret', 'AnotherSecret', 'SecondSecret', 'demoSecret', 'supersecret', 'private-token', 'fakepass', 'def123', '=one', '=two']) {
       assert.equal(out.includes(secret), false, `must not retain ${secret} in ${out}`);
     }
   }
