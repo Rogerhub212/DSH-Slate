@@ -1094,26 +1094,53 @@ async function readBeforeSnapshot(repoRoot, relPath, opts = {}) {
   return { ok: true, rel: check.rel, abs: check.abs, realRoot: check.realRoot, existed, beforeText, beforeHash };
 }
 
-export async function rollbackRepoWrites(repoRoot, appliedSnapshots = []) {
-  let realRoot;
-  try {
-    realRoot = await realpath(repoRoot);
-  } catch {
-    return;
+export async function rollbackRepoWrites(repoRoot, appliedSnapshots = [], opts = {}) {
+  if (!Array.isArray(appliedSnapshots) || appliedSnapshots.length === 0) {
+    return { ok: true, restored: 0, skipped: 0 };
   }
+  const realRoot = await realpath(repoRoot);
+  const errors = [];
+  let restored = 0;
+  let skipped = 0;
   for (let i = appliedSnapshots.length - 1; i >= 0; i -= 1) {
     const snap = appliedSnapshots[i];
     if (!snap || typeof snap.rel !== 'string') continue;
     try {
-      if (!snap.existed) {
-        await removeSafeRepoFile(realRoot, snap.rel);
-      } else {
-        await writeAtomicText(realRoot, snap.rel, snap.beforeText ?? '');
+      const allowCfg = snap.rel.toLowerCase() === SLATE_CONFIG_REL.toLowerCase();
+      const allowAg = isAgentRulesRel(snap.rel);
+      const check = await resolveSafeRepoPath(realRoot, snap.rel, {
+        allowConfig: allowCfg,
+        allowAgents: allowAg,
+        allowMarkdownOnly: !allowCfg && !allowAg,
+      });
+      if (!check.ok) {
+        throw new Error(`Unsafe rollback target (${check.reason})`);
       }
-    } catch {
-      // best-effort rollback across previously written files
+      const liveSnap = await openNoFollowRead(check.abs);
+      if (opts.onlyIfCurrentMatchesAfterHash === true && 'expectedAfterHash' in snap) {
+        if (liveSnap.hash !== snap.expectedAfterHash) {
+          skipped += 1;
+          continue;
+        }
+      }
+      const expectedBefore = 'expectedAfterHash' in snap ? snap.expectedAfterHash : liveSnap.hash;
+      if (!snap.existed) {
+        await removeSafeRepoFile(realRoot, check.rel, { expectedBeforeHash: expectedBefore });
+      } else {
+        await writeAtomicText(realRoot, check.rel, snap.beforeText ?? '', { expectedBeforeHash: expectedBefore });
+      }
+      restored += 1;
+    } catch (err) {
+      errors.push({ rel: snap.rel, message: err?.message || 'rollback failed' });
     }
   }
+  if (errors.length > 0) {
+    const rbErr = new Error(`Repository rollback failed for ${errors.map((e) => e.rel).join(', ')}`);
+    rbErr.code = 'SLATE_ROLLBACK_FAILED';
+    rbErr.rollbackErrors = errors;
+    throw rbErr;
+  }
+  return { ok: true, restored, skipped };
 }
 
 /**
@@ -1128,8 +1155,10 @@ export async function syncRepoMarkdownFiles({
   sections = ['spec', 'context', 'decision', 'progress', 'rules'],
   openQuestions = [],
   recordedHashes = null,
+  adrRelById = null,
   nowMs = Date.now(),
   onBeforeCommitRepoWrites = null,
+  onAfterCleanRollback = null,
   _beforeWrite = null,
 }) {
   const cfg = await readSlateConfig(repoRoot);
@@ -1151,7 +1180,10 @@ export async function syncRepoMarkdownFiles({
     const decisions = Array.isArray(doc?.decision) ? doc.decision : [];
     for (const item of decisions) {
       if (!item || !item.id) continue;
-      specs.push({ relPath: `${adrDirCheck.rel}/${safeAdrFileName(item.id)}`, section: 'decision', builder: (existing) => renderAdrMarkdown(item, existing) });
+      const customRel = adrRelById && typeof adrRelById[item.id] === 'string' && adrRelById[item.id].startsWith(`${adrDirCheck.rel}/`)
+        ? adrRelById[item.id]
+        : `${adrDirCheck.rel}/${safeAdrFileName(item.id)}`;
+      specs.push({ relPath: customRel, section: 'decision', builder: (existing) => renderAdrMarkdown(item, existing) });
     }
   }
 
@@ -1208,7 +1240,12 @@ export async function syncRepoMarkdownFiles({
   if (changedPlanned.length > 0 && typeof onBeforeCommitRepoWrites === 'function') {
     await onBeforeCommitRepoWrites(
       realRoot,
-      changedPlanned.map((item) => ({ rel: item.rel, existed: item.existed, beforeText: item.beforeText })),
+      changedPlanned.map((item) => ({
+        rel: item.rel,
+        existed: item.existed,
+        beforeText: item.beforeText,
+        expectedAfterHash: item.afterHash,
+      })),
     );
   }
 
@@ -1223,7 +1260,12 @@ export async function syncRepoMarkdownFiles({
           await _beforeWrite(item.rel);
         }
         await writeAtomicText(realRoot, item.rel, item.nextText, { expectedBeforeHash: item.beforeHash });
-        writtenSnaps.push(item);
+        writtenSnaps.push({
+          rel: item.rel,
+          existed: item.existed,
+          beforeText: item.beforeText,
+          expectedAfterHash: item.afterHash,
+        });
         patches.push({
           relPath: item.rel,
           section: item.section,
@@ -1235,7 +1277,14 @@ export async function syncRepoMarkdownFiles({
       }
     }
   } catch (err) {
-    await rollbackRepoWrites(realRoot, writtenSnaps);
+    try {
+      await rollbackRepoWrites(realRoot, writtenSnaps, { onlyIfCurrentMatchesAfterHash: true });
+      if (typeof onAfterCleanRollback === 'function') {
+        await onAfterCleanRollback();
+      }
+    } catch (rbErr) {
+      err.rollbackError = rbErr;
+    }
     throw err;
   }
 
@@ -1292,7 +1341,12 @@ export async function applyRepoFilePatchesUndo(repoRoot, repoFilePatches = [], o
   if (typeof opts.onBeforeCommitRepoWrites === 'function') {
     await opts.onBeforeCommitRepoWrites(
       realRoot,
-      verified.map((v) => ({ rel: v.rel, existed: v.existed, beforeText: v.beforeTextUndo })),
+      verified.map((v) => ({
+        rel: v.rel,
+        existed: v.existed,
+        beforeText: v.beforeTextUndo,
+        expectedAfterHash: (v.beforeText === null || v.existedBefore === false) ? null : sha256Text(v.beforeText),
+      })),
     );
   }
 
@@ -1320,17 +1374,25 @@ export async function applyRepoFilePatchesUndo(repoRoot, repoFilePatches = [], o
       }
       if (p.beforeText === null || p.existedBefore === false) {
         await removeSafeRepoFile(realRoot, p.rel, { expectedBeforeHash: p.afterHash });
-        undoSnapshots.push({ rel: p.rel, existed: p.existed, beforeText: p.beforeTextUndo });
+        undoSnapshots.push({ rel: p.rel, existed: p.existed, beforeText: p.beforeTextUndo, expectedAfterHash: null });
         updatedHashes[p.rel] = { exists: false, hash: null, section: p.section || 'doc', at: Date.now() };
       } else {
+        const afterUndoHash = sha256Text(p.beforeText);
         await writeAtomicText(realRoot, p.rel, p.beforeText, { expectedBeforeHash: p.afterHash });
-        undoSnapshots.push({ rel: p.rel, existed: p.existed, beforeText: p.beforeTextUndo });
-        updatedHashes[p.rel] = { exists: true, hash: sha256Text(p.beforeText), section: p.section || 'doc', at: Date.now() };
+        undoSnapshots.push({ rel: p.rel, existed: p.existed, beforeText: p.beforeTextUndo, expectedAfterHash: afterUndoHash });
+        updatedHashes[p.rel] = { exists: true, hash: afterUndoHash, section: p.section || 'doc', at: Date.now() };
       }
     }
   } catch (err) {
-    await rollbackRepoWrites(realRoot, undoSnapshots);
-    if (err?.code === 'SLATE_PREWRITE_CONFLICT') {
+    try {
+      await rollbackRepoWrites(realRoot, undoSnapshots, { onlyIfCurrentMatchesAfterHash: true });
+      if (typeof opts.onAfterCleanRollback === 'function') {
+        await opts.onAfterCleanRollback();
+      }
+    } catch (rbErr) {
+      err.rollbackError = rbErr;
+    }
+    if (err?.code === 'SLATE_PREWRITE_CONFLICT' && !err.rollbackError) {
       return {
         ok: false,
         reason: 'conflict',
@@ -1739,7 +1801,7 @@ export async function buildRepoInitPreview({
   const adrFiles = (Array.isArray(baseDoc.decision) ? baseDoc.decision : [])
     .filter((d) => d && d.id)
     .map((d) => {
-      const relPath = `${paths.decision}/${safeAdrFileName(d.id)}`;
+      const relPath = adrRelById[d.id] || `${paths.decision}/${safeAdrFileName(d.id)}`;
       const existingAdrText = keepExistingBodies ? (existingRawByRel[relPath] || '') : '';
       return {
         relPath,
@@ -1862,6 +1924,8 @@ export async function applyRepoDocsInit({
   expectedTargetHashes = null,
   nowMs = Date.now(),
   onBeforeCommitRepoWrites = null,
+  onAfterCleanRollback = null,
+  _beforeWrite = null,
 }) {
   const safeRoot = await realpath(repoRoot);
   const cfgCheck = await resolveSafeRepoPath(safeRoot, SLATE_CONFIG_REL, { allowConfig: true, allowMarkdownOnly: false });
@@ -1918,12 +1982,22 @@ export async function applyRepoDocsInit({
     preSnapshots.push({ ...snap, ...item });
   }
 
-  const allPlanned = [...preSnapshots, cfgSnap];
+  const allPlanned = [
+    ...preSnapshots.map((item) => ({
+      rel: item.rel,
+      existed: item.existed,
+      beforeText: item.beforeText,
+      expectedAfterHash: sha256Text(item.content),
+    })),
+    {
+      rel: cfgSnap.rel,
+      existed: cfgSnap.existed,
+      beforeText: cfgSnap.beforeText,
+      expectedAfterHash: sha256Text(preview.drafts.configText),
+    },
+  ];
   if (allPlanned.length > 0 && typeof onBeforeCommitRepoWrites === 'function') {
-    await onBeforeCommitRepoWrites(
-      safeRoot,
-      allPlanned.map((item) => ({ rel: item.rel, existed: item.existed, beforeText: item.beforeText })),
-    );
+    await onBeforeCommitRepoWrites(safeRoot, allPlanned);
   }
 
   const fileHashes = {};
@@ -1932,20 +2006,35 @@ export async function applyRepoDocsInit({
   try {
     // 1. Write content files first; rollback if any intermediate write fails.
     for (const item of preSnapshots) {
+      if (typeof _beforeWrite === 'function') {
+        await _beforeWrite(item.rel);
+      }
+      const afterHash = sha256Text(item.content);
       await writeAtomicText(safeRoot, item.rel, item.content, { expectedBeforeHash: item.beforeHash });
-      writtenSnapshots.push(item);
+      writtenSnapshots.push({ rel: item.rel, existed: item.existed, beforeText: item.beforeText, expectedAfterHash: afterHash });
       if (item.section !== 'agents') {
-        fileHashes[item.rel] = { exists: true, hash: sha256Text(item.content), section: item.section, at: nowMs };
+        fileHashes[item.rel] = { exists: true, hash: afterHash, section: item.section, at: nowMs };
       }
       writtenFiles.push(item.rel);
     }
 
     // 2. Write docs/.slate.json LAST as the activation marker.
+    if (typeof _beforeWrite === 'function') {
+      await _beforeWrite(cfgSnap.rel);
+    }
+    const cfgAfterHash = sha256Text(preview.drafts.configText);
     await writeAtomicText(safeRoot, cfgSnap.rel, preview.drafts.configText, { expectedBeforeHash: cfgSnap.beforeHash });
-    writtenSnapshots.push(cfgSnap);
+    writtenSnapshots.push({ rel: cfgSnap.rel, existed: cfgSnap.existed, beforeText: cfgSnap.beforeText, expectedAfterHash: cfgAfterHash });
     writtenFiles.push(cfgSnap.rel);
   } catch (err) {
-    await rollbackRepoWrites(safeRoot, writtenSnapshots);
+    try {
+      await rollbackRepoWrites(safeRoot, writtenSnapshots, { onlyIfCurrentMatchesAfterHash: true });
+      if (typeof onAfterCleanRollback === 'function') {
+        await onAfterCleanRollback();
+      }
+    } catch (rbErr) {
+      err.rollbackError = rbErr;
+    }
     throw err;
   }
 

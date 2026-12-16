@@ -525,7 +525,7 @@ export function createManagedDocStore(options = {}) {
     return null;
   }
 
-  async function applyRepoSyncLocked({ projectId, meta, doc, rules, explicitRepoRoot = null, sections = ['spec', 'context', 'decision', 'progress', 'rules'], nowMs, onBeforeCommitRepoWrites = null }) {
+  async function applyRepoSyncLocked({ projectId, meta, doc, rules, explicitRepoRoot = null, sections = ['spec', 'context', 'decision', 'progress', 'rules'], nowMs, onBeforeCommitRepoWrites = null, onAfterCleanRollback = null }) {
     const candidateRoot = resolveRepoRootForSync(projectId, meta, explicitRepoRoot);
     if (!candidateRoot) {
       return { ok: true, meta, repoFilePatches: [], rollbackSnapshots: [], synced: false };
@@ -551,6 +551,18 @@ export function createManagedDocStore(options = {}) {
     if (!checkoutBaselines.has(cfg.repoRoot) && Object.keys(existingHashes).length > 0) {
       checkoutBaselines.set(cfg.repoRoot, existingHashes);
     }
+    const baseAdrRelById = { ...(meta.adrRelById || {}) };
+    const missingRealAdr = Array.isArray(doc?.decision) && doc.decision.some((d) => d?.id && !baseAdrRelById[d.id]);
+    if (missingRealAdr) {
+      const diskAdrs = readRepoDocsSync(cfg.repoRoot, cfg.paths);
+      if (diskAdrs?.decisionByRel) {
+        for (const [adrRel, items] of Object.entries(diskAdrs.decisionByRel)) {
+          for (const it of items) {
+            if (it?.id && !baseAdrRelById[it.id]) baseAdrRelById[it.id] = adrRel;
+          }
+        }
+      }
+    }
     const syncRes = await syncRepoMarkdownFiles({
       repoRoot: cfg.repoRoot,
       paths: cfg.paths,
@@ -559,8 +571,10 @@ export function createManagedDocStore(options = {}) {
       sections,
       openQuestions: meta.openQuestions || [],
       recordedHashes: existingHashes,
+      adrRelById: baseAdrRelById,
       nowMs,
       onBeforeCommitRepoWrites,
+      onAfterCleanRollback,
     });
     if (syncRes.ok === false) {
       return {
@@ -580,9 +594,9 @@ export function createManagedDocStore(options = {}) {
         nextFileHashes[rel] = rec;
       }
     }
-    const nextAdrRelById = { ...(meta.adrRelById || {}) };
+    const nextAdrRelById = { ...baseAdrRelById };
     for (const d of (Array.isArray(doc?.decision) ? doc.decision : [])) {
-      if (d?.id) {
+      if (d?.id && !nextAdrRelById[d.id]) {
         nextAdrRelById[d.id] = `${cfg.paths.decision}/${safeAdrFileName(d.id)}`;
       }
     }
@@ -719,6 +733,12 @@ export function createManagedDocStore(options = {}) {
     };
   }
 
+  function makePostCleanRollbackJournal(p) {
+    return async () => {
+      await removeStoragePath(root, p.tx);
+    };
+  }
+
   async function commitBundleWithRepoRollback(p, bundle, preRawState, repoCtx = null) {
     try {
       await writeCommittedBundle(p, bundle, options._beforeInternalCommit);
@@ -731,10 +751,14 @@ export function createManagedDocStore(options = {}) {
           await writeAtomicJson(p[key], preRawState[key]).catch(() => {});
         }
       }
-      if (repoCtx?.repoRoot && Array.isArray(repoCtx.rollbackSnapshots) && repoCtx.rollbackSnapshots.length > 0) {
-        await rollbackRepoWrites(repoCtx.repoRoot, repoCtx.rollbackSnapshots);
+      try {
+        if (repoCtx?.repoRoot && Array.isArray(repoCtx.rollbackSnapshots) && repoCtx.rollbackSnapshots.length > 0) {
+          await rollbackRepoWrites(repoCtx.repoRoot, repoCtx.rollbackSnapshots, { onlyIfCurrentMatchesAfterHash: true });
+        }
+        await removeStoragePath(root, p.tx).catch(() => {});
+      } catch (rbErr) {
+        err.rollbackError = rbErr;
       }
-      await removeStoragePath(root, p.tx).catch(() => {});
       throw err;
     }
     await removeStoragePath(root, p.tx).catch(() => {});
@@ -744,9 +768,11 @@ export function createManagedDocStore(options = {}) {
     const pendingTx = await readJsonOrNull(p.tx);
     if (!pendingTx) return;
     if (pendingTx.committed !== true || !pendingTx.files || typeof pendingTx.files !== 'object') {
-      // Crash between repo write and internal store commit: roll back half-committed repo files.
+      // Crash between repo write and internal store commit: roll back ONLY files whose live hash matches expectedAfterHash.
       if (pendingTx.repoRollback?.repoRoot && Array.isArray(pendingTx.repoRollback.snapshots)) {
-        await rollbackRepoWrites(pendingTx.repoRollback.repoRoot, pendingTx.repoRollback.snapshots);
+        await rollbackRepoWrites(pendingTx.repoRollback.repoRoot, pendingTx.repoRollback.snapshots, {
+          onlyIfCurrentMatchesAfterHash: true,
+        });
       }
       await removeStoragePath(root, p.tx);
       return;
@@ -1288,6 +1314,7 @@ export function createManagedDocStore(options = {}) {
         sections: sectionsToSync,
         nowMs: t,
         onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
       });
       if (repoSync.ok === false) {
         await removeStoragePath(root, p.tx).catch(() => {});
@@ -1455,6 +1482,7 @@ export function createManagedDocStore(options = {}) {
         sections: sectionsToSync,
         nowMs: t,
         onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
       });
       if (repoSync.ok === false) {
         await removeStoragePath(root, p.tx).catch(() => {});
@@ -1637,6 +1665,7 @@ export function createManagedDocStore(options = {}) {
         sections: sectionsToSync,
         nowMs: t,
         onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
       });
       if (repoSync.ok === false) {
         await removeStoragePath(root, p.tx).catch(() => {});
@@ -1735,6 +1764,7 @@ export function createManagedDocStore(options = {}) {
         const repoUndo = await applyRepoFilePatchesUndo(repoRoot, targetEdit.repoFilePatches, {
           expectedRepoRoot: targetEdit.repoRoot || state.meta.repoRoot || null,
           onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+          onAfterCleanRollback: makePostCleanRollbackJournal(p),
         });
         if (!repoUndo.ok) {
           await removeStoragePath(root, p.tx).catch(() => {});
@@ -1842,6 +1872,7 @@ export function createManagedDocStore(options = {}) {
         sections: ['rules'],
         nowMs: t,
         onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
       });
       if (repoSync.ok === false) {
         await removeStoragePath(root, p.tx).catch(() => {});
@@ -1907,6 +1938,7 @@ export function createManagedDocStore(options = {}) {
         sections: ['rules'],
         nowMs: t,
         onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
       });
       if (repoSync.ok === false) {
         await removeStoragePath(root, p.tx).catch(() => {});
@@ -1973,6 +2005,7 @@ export function createManagedDocStore(options = {}) {
         sections: ['rules'],
         nowMs: t,
         onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
       });
       if (repoSync.ok === false) {
         await removeStoragePath(root, p.tx).catch(() => {});
@@ -2033,6 +2066,7 @@ export function createManagedDocStore(options = {}) {
           sections: ['progress'],
           nowMs: t,
           onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+          onAfterCleanRollback: makePostCleanRollbackJournal(p),
         });
         if (repoSync.ok === false) {
           await removeStoragePath(root, p.tx).catch(() => {});
@@ -2413,6 +2447,7 @@ export function createManagedDocStore(options = {}) {
         expectedTargetHashes: currentTok.targetHashes,
         nowMs: t,
         onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
       });
       if (applied.ok === false) {
         await removeStoragePath(root, p.tx).catch(() => {});
@@ -2436,7 +2471,9 @@ export function createManagedDocStore(options = {}) {
       const aliases = normalizeAliases([...(state.meta.aliases || []), ...(opts.aliases || [])], pid);
       const nextAdrRelById = { ...(state.meta.adrRelById || {}), ...(preview.adrRelById || {}) };
       for (const d of (Array.isArray(nextDoc.decision) ? nextDoc.decision : [])) {
-        if (d?.id) nextAdrRelById[d.id] = `${applied.paths.decision}/${safeAdrFileName(d.id)}`;
+        if (d?.id && !nextAdrRelById[d.id]) {
+          nextAdrRelById[d.id] = `${applied.paths.decision}/${safeAdrFileName(d.id)}`;
+        }
       }
       const meta = {
         ...state.meta,
@@ -2639,10 +2676,19 @@ export function createManagedDocStore(options = {}) {
         if (ackedAdrRels.length > 0) {
           const ackedAdrSet = new Set(ackedAdrRels);
           const decisionByRel = liveParsed.decisionByRel || {};
+          const diskRelById = {};
+          for (const [adrRel, items] of Object.entries(decisionByRel)) {
+            for (const it of items) {
+              if (it?.id && !diskRelById[it.id]) diskRelById[it.id] = adrRel;
+            }
+          }
           const kept = [];
           for (const d of (Array.isArray(nextDoc.decision) ? nextDoc.decision : [])) {
             if (!d) continue;
-            const ownerRel = nextAdrRelById[d.id] || `${cfg.paths.decision}/${safeAdrFileName(d.id)}`;
+            const ownerRel = nextAdrRelById[d.id] || diskRelById[d.id] || `${cfg.paths.decision}/${safeAdrFileName(d.id)}`;
+            if (!nextAdrRelById[d.id] && diskRelById[d.id]) {
+              nextAdrRelById[d.id] = diskRelById[d.id];
+            }
             if (ackedAdrSet.has(ownerRel)) {
               delete nextAdrRelById[d.id];
               continue;

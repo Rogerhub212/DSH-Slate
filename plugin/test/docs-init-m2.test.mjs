@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, chmod, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -890,5 +891,124 @@ test('M2 Round-2 P1 #2/#3 & #5a: internal store commit failure rollback + crash 
     assert.equal(undoRaceRes.ok, false);
     assert.equal(undoRaceRes.reason, 'conflict');
     assert.equal(await readFile(join(repoFail, 'docs', 'SPEC.md'), 'utf8'), f1TextAfter, 'file 1 rolled back when file 2 hit TOCTOU conflict');
+  });
+});
+
+test('M2 Round-3 P1-1 & P1-2: crash rollback matches expectedAfterHash without clobbering external/unwritten files, sync failure clears tx journal, and custom ADR filenames preserve real adrRelById', async () => {
+  await withTempDirs(async ({ base, dshHome, repo }) => {
+    // P1-1a: Crash recovery tx.pending.json only rolls back files whose current disk hash === expectedAfterHash
+    await mkdir(join(repo, 'docs', 'adr'), { recursive: true });
+    await writeFile(join(repo, 'docs', '.slate.json'), JSON.stringify({ version: 1 }), 'utf8');
+    const origSpec = '# SPEC\n- Original baseline\n';
+    const writtenSpec = '# SPEC\n- Written by aborted tx\n';
+    const externalCtx = '# CONTEXT\n- External edit made right before tx conflict\n';
+    const unwrittenExternalRules = '# RULES\n- External rule added independently\n';
+    await writeFile(join(repo, 'docs', 'SPEC.md'), writtenSpec, 'utf8');
+    await writeFile(join(repo, 'docs', 'CONTEXT.md'), externalCtx, 'utf8');
+    await writeFile(join(repo, 'docs', 'RULES.md'), unwrittenExternalRules, 'utf8');
+
+    const pid = 'p8888999900001111';
+    const projStoreDir = join(dshHome, 'storages', 'dsh-slate', 'v3', 'docs', pid);
+    await mkdir(projStoreDir, { recursive: true });
+    await writeFile(join(projStoreDir, 'meta.json'), JSON.stringify({ version: 1, projectId: pid, mode: 'docs', repoRoot: repo }), 'utf8');
+    await writeFile(join(projStoreDir, 'doc.json'), JSON.stringify({ version: 1, spec: [], context: [], decision: [], progress: [] }), 'utf8');
+    await writeFile(join(projStoreDir, 'tx.pending.json'), JSON.stringify({
+      version: 1,
+      committed: false,
+      repoRollback: {
+        repoRoot: repo,
+        snapshots: [
+          { rel: 'docs/SPEC.md', existed: true, beforeText: origSpec, expectedAfterHash: sha256Text(writtenSpec) },
+          { rel: 'docs/CONTEXT.md', existed: true, beforeText: '# CONTEXT\n- Old\n', expectedAfterHash: sha256Text('# CONTEXT\n- Planned tx write\n') },
+          { rel: 'docs/RULES.md', existed: false, beforeText: null, expectedAfterHash: sha256Text('# RULES\n- Planned new rules\n') },
+        ],
+      },
+    }), 'utf8');
+
+    const storeRec = createManagedDocStore({ dshHome });
+    await storeRec.preloadAll();
+    assert.equal(await readFile(join(repo, 'docs', 'SPEC.md'), 'utf8'), origSpec, 'tx-written SPEC.md rolled back cleanly');
+    assert.equal(await readFile(join(repo, 'docs', 'CONTEXT.md'), 'utf8'), externalCtx, 'conflicting external CONTEXT.md NOT clobbered');
+    assert.equal(await readFile(join(repo, 'docs', 'RULES.md'), 'utf8'), unwrittenExternalRules, 'uncreated external RULES.md NOT deleted');
+    assert.equal(existsSync(join(projStoreDir, 'tx.pending.json')), false, 'pending tx marker removed after clean recovery');
+
+    // P1-1b: Mid-sync write conflict clears tx journal after clean synchronous rollback
+    const txJournalPath = join(base, 'sync-journal.json');
+    await writeFile(join(repo, 'docs', 'SPEC.md'), origSpec, 'utf8');
+    await writeFile(join(repo, 'docs', 'CONTEXT.md'), '# CONTEXT\n- Before race\n', 'utf8');
+    let journalDeleted = false;
+    await assert.rejects(() => syncRepoMarkdownFiles({
+      repoRoot: repo,
+      doc: {
+        spec: [{ id: 'sp_r3', text: 'Should revert', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 }],
+        context: [{ id: 'cx_r3', text: 'Race target', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 }],
+      },
+      rules: [],
+      sections: ['spec', 'context'],
+      onBeforeCommitRepoWrites: async (_r, snaps) => {
+        await writeFile(txJournalPath, JSON.stringify({ snapshots: snaps }), 'utf8');
+      },
+      onAfterCleanRollback: async () => {
+        await rm(txJournalPath, { force: true });
+        journalDeleted = true;
+      },
+      _beforeWrite: async (rel) => {
+        if (rel === 'docs/CONTEXT.md') {
+          await writeFile(join(repo, 'docs', 'CONTEXT.md'), externalCtx, 'utf8');
+        }
+      },
+    }), /hash mismatch/);
+    assert.equal(journalDeleted, true, 'clean sync rollback triggers tx journal cleanup');
+    assert.equal(existsSync(txJournalPath), false);
+    assert.equal(await readFile(join(repo, 'docs', 'SPEC.md'), 'utf8'), origSpec, 'SPEC.md rolled back');
+    assert.equal(await readFile(join(repo, 'docs', 'CONTEXT.md'), 'utf8'), externalCtx, 'conflicting external CONTEXT.md preserved');
+
+    // P1-2: Custom ADR filename (`docs/adr/0001-use-sqlite.md`) keeps real adrRelById across init, mutateDoc, and delete ack
+    const repoAdr = join(base, 'repo-custom-adr');
+    await mkdir(join(repoAdr, 'docs', 'adr'), { recursive: true });
+    await writeFile(
+      join(repoAdr, 'docs', 'adr', '0001-use-sqlite.md'),
+      '# 0001 Use SQLite\n\nCustom architecture note.\n\n- Use SQLite WAL <!-- slate:item id=dec_custom_sqlite source=user status=active created=1 updated=1 -->\n',
+      'utf8',
+    );
+    const dshAdr = join(base, 'dsh-adr');
+    const storeAdr = createManagedDocStore({ dshHome: dshAdr });
+    await storeAdr.preloadAll();
+    const pidAdr = 'p9999000011112222';
+    const prevAdr = await storeAdr.inspectRepoInit(pidAdr, repoAdr, { issueToken: true, existingDocsPolicy: 'merge', locale: 'en' });
+    assert.equal((await storeAdr.commitRepoInit(pidAdr, {
+      initToken: prevAdr.initToken,
+      repoRoot: repoAdr,
+      progressStrategy: prevAdr.conflicts.progressStrategy,
+      agentsPolicy: prevAdr.conflicts.agentsPolicy,
+      existingDocsPolicy: 'merge',
+      draftDigest: prevAdr.draftDigest,
+    })).ok, true);
+
+    assert.equal((await storeAdr.readProject(pidAdr)).meta.adrRelById?.dec_custom_sqlite, 'docs/adr/0001-use-sqlite.md');
+    await storeAdr.mutateDoc(pidAdr, (doc) => {
+      doc.spec.push({ id: 'sp_keep_adr_map', text: 'Keep custom ADR filename mapping', source: 'user', status: 'active', createdAt: 2, updatedAt: 2 });
+    }, { targetPath: 'spec', op: 'add:spec' });
+    assert.equal((await storeAdr.readProject(pidAdr)).meta.adrRelById?.dec_custom_sqlite, 'docs/adr/0001-use-sqlite.md', 'mutateDoc did not overwrite custom adrRelById with safeAdrFileName');
+    assert.equal(existsSync(join(repoAdr, 'docs', 'adr', 'ADR-dec_custom_sqlite.md')), false, 'no duplicate ADR-<id>.md created');
+
+    // Update dec_custom_sqlite -> updates docs/adr/0001-use-sqlite.md in place
+    await storeAdr.mutateDoc(pidAdr, (doc) => {
+      const target = doc.decision.find((d) => d.id === 'dec_custom_sqlite');
+      if (target) target.text = 'Use SQLite WAL with strict mode';
+    }, { targetPath: 'decision', op: 'update:decision' });
+    assert.match(await readFile(join(repoAdr, 'docs', 'adr', '0001-use-sqlite.md'), 'utf8'), /Use SQLite WAL with strict mode/);
+    assert.equal(existsSync(join(repoAdr, 'docs', 'adr', 'ADR-dec_custom_sqlite.md')), false);
+
+    // Delete docs/adr/0001-use-sqlite.md and confirm ONLY that file -> decision cleanly removed
+    await rm(join(repoAdr, 'docs', 'adr', '0001-use-sqlite.md'), { force: true });
+    const delExts = await storeAdr.getExternalEdits(pidAdr, repoAdr);
+    const customDel = delExts.find((e) => e.relPath === 'docs/adr/0001-use-sqlite.md' && e.kind === 'deleted');
+    assert.ok(customDel);
+    const ackDel = await storeAdr.acknowledgeExternalEdits(pidAdr, {
+      items: [{ relPath: customDel.relPath, expectedHash: null }],
+    });
+    assert.equal(ackDel.ok, true);
+    assert.equal(ackDel.doc.decision.some((d) => d.id === 'dec_custom_sqlite'), false, 'deleting custom ADR file removes its decision on ack');
   });
 });
