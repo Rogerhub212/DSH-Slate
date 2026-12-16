@@ -369,6 +369,19 @@ export function createWriteTools(deps) {
             errorText: `slate_propose failed: ambiguous or missing target id for ${section} supersede.`,
           };
         }
+        if (targetItem.status === 'superseded') {
+          const activeIds = list
+            .filter((it) => it && it.status !== 'superseded' && it.id)
+            .slice(-5)
+            .map((it) => it.id);
+          const hint = activeIds.length > 0 ? ` Active ${section} ids: ${activeIds.join(', ')}.` : '';
+          return {
+            ok: false,
+            blocked: true,
+            reason: 'already-superseded',
+            message: `Blocked ${section} supersede: target ${actualTargetId} is already superseded.${hint}`,
+          };
+        }
         itemId = actualTargetId;
         supersededOldSummary = targetItem.text;
         const willCreateReplacement = Boolean(replacementSummary && replacementSummary !== targetItem.text);
@@ -588,6 +601,25 @@ export function createWriteTools(deps) {
               ...(expectedPassCount !== null ? { expectedPassCount } : {}),
               ...(Number.isInteger(counts.passed) ? { observedPassed: counts.passed } : {}),
               message: `Blocked completion record: verification still shows failing run (exit ${counts.exitCode ?? 1}, failed ${counts.failed ?? 1}).`,
+            };
+          }
+          if (claimed.passed !== null && expectedPassCount !== null && expectedPassCount > 0 && claimed.passed < expectedPassCount) {
+            return {
+              ok: false,
+              blocked: true,
+              reason: 'test-count-regressed',
+              expectedPassCount,
+              observedPassed: claimed.passed,
+              message: `Blocked completion record: claimed ${claimed.passed} passing tests, below expected count ${expectedPassCount}. Run full verification before marking complete.`,
+            };
+          }
+          if (claimed.failed !== null && claimed.failed > 0) {
+            return {
+              ok: false,
+              blocked: true,
+              reason: 'tests-failing',
+              ...(expectedPassCount !== null ? { expectedPassCount } : {}),
+              message: `Blocked completion record: text/evidence claims ${claimed.failed} failing tests.`,
             };
           }
           return {
