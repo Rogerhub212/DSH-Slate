@@ -15,6 +15,7 @@ import { lstat, mkdir, open, readdir, readFile, realpath, unlink } from 'node:fs
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { renameWithRetry } from '../store.js';
 import { sanitizeExportText } from '../slate-context.js';
+import { parseArchiveRef } from '../interop.js';
 
 const SAFE_META_ID_RE = /^[A-Za-z0-9._-]{1,80}$/;
 const SAFE_SOURCE_RE = /^[A-Za-z0-9._-]{1,40}$/;
@@ -574,6 +575,8 @@ function formatItemLine(item) {
   if (item.userMessageId) parts.push(`userMessageId=${item.userMessageId}`);
   if (item.quote) parts.push(`quote=${b64e(item.quote)}`);
   if (item.sessionId) parts.push(`sessionId=${item.sessionId}`);
+  if (item.archiveRef) parts.push(`archiveRef=${b64e(item.archiveRef)}`);
+  if (item.foldId) parts.push(`foldId=${item.foldId}`);
   const text = cleanSingleLineText(item.text);
   return `- ${item.status === 'superseded' ? '~~' : ''}${text}${item.status === 'superseded' ? '~~' : ''} <!-- slate:item ${parts.join(' ')} -->`;
 }
@@ -676,6 +679,13 @@ function parseItemsFromMarkdown(mdText, sectionKey) {
       }
       if (attrs.sessionId && SAFE_META_ID_RE.test(attrs.sessionId)) {
         item.sessionId = attrs.sessionId;
+      }
+      if (attrs.archiveRef) {
+        const parsedRef = parseArchiveRef(b64d(attrs.archiveRef) || attrs.archiveRef);
+        if (parsedRef) item.archiveRef = parsedRef.ref;
+      }
+      if (attrs.foldId && SAFE_META_ID_RE.test(attrs.foldId)) {
+        item.foldId = attrs.foldId;
       }
       items.push(item);
       continue;

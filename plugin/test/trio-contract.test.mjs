@@ -160,3 +160,55 @@ test('slateContext v1 contract: checkContract compatibility and compat break det
   assert.equal(checkContract(makeCtx({ ...svc, version: 2 }), contract).ok, true, 'v2 with compat 1 stays readable');
   assert.equal(checkContract(makeCtx({ ...svc, version: 2, compat: 2 }), contract).ok, false, 'breaking compat 2 stops v1 readers');
 });
+
+test('M3 contracts: real DSH-Strata strataArchive v1 and DSH-Mem0 mem0Sync v1 link and respect compat', { skip }, async () => {
+  const t = await trio();
+  const { createArchiveService } = await load(STRATA, 'lib/archive-service.js');
+  const { createMem0Sync } = await load(MEM0, 'lib/slate-sync.js');
+  const strataArchive = createArchiveService({ fallbackRoot: () => join(home, 'strata-archives') });
+  const mem0Sync = createMem0Sync({
+    config: { enabled: true, backend: 'oss', projectPartitions: true },
+    client: { async search() { return { results: [] }; }, async add() { return { results: [] }; }, async update() {} },
+  });
+
+  const ctx = t.ctxOf({ strataArchive, mem0Sync });
+  const contracts = t.slate.interopContracts(ctx);
+  assert.deepEqual(contracts.strataBudget, { state: 'linked', detail: 'v2' });
+  assert.deepEqual(contracts.strataArchive, { state: 'linked', detail: 'v1' });
+  assert.deepEqual(contracts.mem0Context, { state: 'linked', detail: 'v1' });
+  assert.deepEqual(contracts.mem0Sync, { state: 'linked', detail: 'v1' });
+
+  const r = t.read(ctx);
+  assert.deepEqual(r.slate.strata, { state: 'linked', detail: 'v2' });
+  assert.deepEqual(r.slate.mem0, { state: 'linked', detail: 'v1' });
+
+  // Compat break stops M3 contract while leaving family reporting cleanly.
+  const brokenContracts = t.slate.interopContracts(t.ctxOf({
+    strataArchive: { ...strataArchive, version: 2, compat: 2 },
+    mem0Sync: { ...mem0Sync, version: 2, compat: 2 },
+  }));
+  assert.deepEqual(brokenContracts.strataArchive, { state: 'off', detail: 'new' });
+  assert.deepEqual(brokenContracts.mem0Sync, { state: 'off', detail: 'new' });
+});
+
+test('slate/decision-superseded event formatted by Slate satisfies Mem0 normalizeSupersededEvent; milestone-accepted is never emitted', { skip }, async () => {
+  const { formatDecisionSupersededEvent } = await load(PLUGIN, 'src/slate-context.js');
+  const { normalizeSupersededEvent } = await load(MEM0, 'lib/slate-sync.js');
+  const formatted = formatDecisionSupersededEvent({
+    projectId: 'p1111222233334444',
+    decisionId: 'dec_1',
+    oldSummary: 'Used offset pagination in /Users/alice/app',
+    replacementSummary: 'Switched to cursor pagination',
+    keywords: ['pagination', 'offset', 'cursor'],
+    at: 1734300000000,
+  });
+  assert.ok(formatted && formatted.version === 1);
+  assert.equal(formatted.oldSummary.includes('/Users/alice'), false);
+  const acceptedByMem0 = normalizeSupersededEvent(formatted);
+  assert.ok(acceptedByMem0 && acceptedByMem0.projectId === 'p1111222233334444' && acceptedByMem0.decisionId === 'dec_1');
+
+  const sourceIndex = lf(join(PLUGIN, 'index.js'));
+  const sourceRpc = lf(join(PLUGIN, 'src', 'rpc.js'));
+  assert.equal(sourceIndex.includes('slate/milestone-accepted'), false);
+  assert.equal(sourceRpc.includes('slate/milestone-accepted'), false);
+});

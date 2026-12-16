@@ -391,6 +391,7 @@ export function mountReminderHooks(ctx, engine, deliverer, opts = {}) {
       });
       const hasSlateNotice = currentStepNotices.some((m) => m?.source?.kind === 'dsh-slate' && m?.source?.form === 'notice');
       const remainingChars = deliverer?.notePreStep ? deliverer.notePreStep(sid, activeList) : TURN_NOTICE_MAX_CHARS;
+      let slateCandidate = null;
       if (typeof opts?.handoffPlanner === 'function') {
         if (typeof opts?.ensureReady === 'function' && (typeof opts?.isReady !== 'function' || !opts.isReady())) {
           try {
@@ -399,35 +400,33 @@ export function mountReminderHooks(ctx, engine, deliverer, opts = {}) {
             // Best-effort preload wait; planner decides readiness next.
           }
         }
-        const handoffNotice = opts.handoffPlanner(sid, agent?.session || null, activeList, {
+        slateCandidate = opts.handoffPlanner(sid, agent?.session || null, activeList, {
           maxChars: remainingChars,
           hasOtherNotice,
           hasSlateNotice,
         });
-        if (handoffNotice) {
-          deliverer?.markNoticeSent?.(sid, handoffNotice.source?.handoffId || handoffNotice.id || '', handoffNotice);
-          outMessages = [...activeList, handoffNotice];
-        } else if (typeof opts?.externalEditPlanner === 'function') {
-          const extNotice = opts.externalEditPlanner(sid, agent?.session || null, activeList, {
-            maxChars: remainingChars,
-            hasOtherNotice,
-            hasSlateNotice,
-          });
-          if (extNotice) {
-            deliverer?.markNoticeSent?.(sid, extNotice.id || '', extNotice);
-            outMessages = [...activeList, extNotice];
-          }
-        }
-      } else if (typeof opts?.externalEditPlanner === 'function') {
-        const extNotice = opts.externalEditPlanner(sid, agent?.session || null, activeList, {
+      }
+      if (!slateCandidate && typeof opts?.externalEditPlanner === 'function') {
+        slateCandidate = opts.externalEditPlanner(sid, agent?.session || null, activeList, {
           maxChars: remainingChars,
           hasOtherNotice,
           hasSlateNotice,
         });
-        if (extNotice) {
-          deliverer?.markNoticeSent?.(sid, extNotice.id || '', extNotice);
-          outMessages = [...activeList, extNotice];
-        }
+      }
+      if (!slateCandidate && typeof opts?.ruleNoticePlanner === 'function') {
+        slateCandidate = opts.ruleNoticePlanner(sid, agent?.session || null, activeList, {
+          maxChars: remainingChars,
+          hasOtherNotice,
+          hasSlateNotice,
+        });
+      }
+      if (slateCandidate) {
+        deliverer?.markNoticeSent?.(
+          sid,
+          slateCandidate.source?.handoffId || slateCandidate.id || '',
+          slateCandidate,
+        );
+        outMessages = [...activeList, slateCandidate];
       }
       return outMessages ? { ...decision, messages: outMessages } : decision;
     } catch {

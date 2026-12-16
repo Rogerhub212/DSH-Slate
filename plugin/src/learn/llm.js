@@ -1404,3 +1404,81 @@ export async function testDecisionEndpoint(config, opts = {}) {
     };
   }
 }
+
+/** Safe lookup for out-of-session LLM services on a Cordis context (gate X22). */
+export function resolveLlmServicesFromCtx(ctx) {
+  let llm = null;
+  let agentDefaultModel = null;
+  try { llm = ctx?.get?.('llm') ?? null; } catch { llm = null; }
+  try { agentDefaultModel = ctx?.get?.('agentDefaultModel') ?? null; } catch { agentDefaultModel = null; }
+  return { llm, agentDefaultModel };
+}
+
+/**
+ * Out-of-session JSON completion against a configured custom OpenAI-compatible
+ * endpoint (matching `runner.js` `custom-decision` credentials & HTTPS guard).
+ */
+export async function completeCustomLearningJson({
+  baseUrl,
+  model,
+  apiKey,
+  system,
+  prompt,
+  maxTokens = 280,
+  timeoutMs = DEFAULT_DECISION_TIMEOUT_MS,
+  signal,
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+} = {}) {
+  if (isInsecureDecisionBaseUrl(baseUrl)) {
+    throw new DshLlmError('Custom decision model Base URL must use https', { code: 'INSECURE_URL' });
+  }
+  const cleanBase = sanitizeDecisionBaseUrl(baseUrl);
+  const cleanModel = typeof model === 'string' ? model.trim() : '';
+  if (!cleanBase || !cleanModel) {
+    throw new DshLlmError('Invalid custom decision model configuration', { code: 'INVALID_CONFIG' });
+  }
+  if (typeof fetchImpl !== 'function') {
+    throw new DshLlmError('HTTP fetch is unavailable', { code: 'NO_SERVICE' });
+  }
+  const resolvedKey = resolveDecisionApiKey(apiKey, env);
+  const endpointUrl = cleanBase.endsWith('/chat/completions') ? cleanBase : `${cleanBase}/chat/completions`;
+  const headers = { 'content-type': 'application/json' };
+  if (resolvedKey.token) headers.authorization = `Bearer ${resolvedKey.token}`;
+
+  const abortCtx = createLinkedAbort(timeoutMs, signal);
+  try {
+    const res = await fetchImpl(endpointUrl, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        model: cleanModel,
+        messages: [
+          ...(system ? [{ role: 'system', content: String(system) }] : []),
+          { role: 'user', content: String(prompt ?? '') },
+        ],
+        temperature: 0,
+        max_tokens: maxTokens,
+      }),
+      signal: abortCtx.signal,
+    });
+    if (!res.ok) {
+      throw new DshLlmError(`Custom learning HTTP ${res.status}`, {
+        code: res.status === 401 || res.status === 403 ? 'AUTH' : (res.status === 429 ? 'RATE_LIMIT' : 'LLM_FAILED'),
+      });
+    }
+    const data = await res.json();
+    const first = Array.isArray(data?.choices) ? data.choices[0] : null;
+    const rawText = typeof first?.message?.content === 'string'
+      ? first.message.content
+      : (typeof first?.text === 'string' ? first.text : '');
+    return {
+      json: parseJsonObjectFromText(rawText),
+      rawText,
+      usage: normalizeOpenAiUsage(data?.usage),
+      model: cleanModel,
+    };
+  } finally {
+    abortCtx.dispose?.();
+  }
+}

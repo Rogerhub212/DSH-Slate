@@ -20,6 +20,7 @@
 
 import { redactBlock, redactLine } from './redact.js';
 import { checkContract, familyFromChecks, siblingInstalled } from './family.js';
+import { sanitizeExportText, toIsoTimestamp } from './slate-context.js';
 
 export { siblingInstalled };
 
@@ -28,13 +29,24 @@ export { siblingInstalled };
  * version links too while its `compat` is at most 2 (src/family.js).
  */
 export const STRATA_BUDGET_VERSIONS = Object.freeze([1, 2]);
+export const STRATA_ARCHIVE_VERSION = 1;
+export const STRATA_ARCHIVE_VERSIONS = Object.freeze([STRATA_ARCHIVE_VERSION]);
 export const MEM0_CONTEXT_VERSION = 1;
+export const MEM0_SYNC_VERSION = 1;
+export const MEM0_SYNC_VERSIONS = Object.freeze([MEM0_SYNC_VERSION]);
 export const MEM0_RECALL_VERSION = 1;
 export const MEM0_RECALL_TIMEOUT_MS = 3000;
 export const MEM0_RECALL_MAX_LIMIT = 20;
 export const MEM0_RECALL_MAX_ITEM_CHARS = 500;
 export const MEM0_RECALL_MAX_TOTAL_CHARS = 6000;
 export const RATIO_SHOW_MIN = 0.65;
+const ARCHIVE_REF_PREFIX = 'strata://archive/';
+const SAFE_ARCHIVE_SEG_RE = /^[A-Za-z0-9._:-]{1,160}$/;
+const SAFE_SYNC_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+export const SAFE_ARCHIVE_STATUSES = Object.freeze(['available', 'rotated', 'missing', 'unavailable', 'invalid-ref', 'forbidden', 'error']);
+const SAFE_ARCHIVE_STATUS_SET = new Set(SAFE_ARCHIVE_STATUSES);
+export const SAFE_PROMOTE_REASONS = Object.freeze(['unavailable', 'invalid-request', 'unconfirmed', 'invalid-rule-id', 'invalid-timestamp', 'empty-or-unsafe', 'error']);
+const SAFE_PROMOTE_REASON_SET = new Set(SAFE_PROMOTE_REASONS);
 
 /**
  * Slate's contract table (family spec §1.3 ① ②). `checkContract` tells why a contract does not
@@ -47,10 +59,21 @@ export const STRATA_CONTRACT = Object.freeze({
   versions: STRATA_BUDGET_VERSIONS,
   shapeOk: (svc) => typeof svc.pressure === 'function',
 });
+export const STRATA_ARCHIVE_CONTRACT = Object.freeze({
+  service: 'strataArchive',
+  versions: STRATA_ARCHIVE_VERSIONS,
+  shapeOk: (svc) => typeof svc.exists === 'function' && typeof svc.get === 'function',
+});
 export const MEM0_CONTRACT = Object.freeze({
   service: 'mem0Context',
   versions: Object.freeze([MEM0_CONTEXT_VERSION]),
   shapeOk: (svc) => typeof svc.available === 'function',
+  available: (svc) => svc.available(),
+});
+export const MEM0_SYNC_CONTRACT = Object.freeze({
+  service: 'mem0Sync',
+  versions: MEM0_SYNC_VERSIONS,
+  shapeOk: (svc) => typeof svc.available === 'function' && typeof svc.promoteRule === 'function',
   available: (svc) => svc.available(),
 });
 export const MEM0_RECALL_CONTRACT = Object.freeze({
@@ -62,6 +85,28 @@ export const MEM0_RECALL_CONTRACT = Object.freeze({
 /** `strataBudget` with its reason: `{ ok: true, version, svc }` or `{ ok: false, why }`. */
 export function strataBudgetCheck(ctx) {
   return checkContract(ctx, STRATA_CONTRACT);
+}
+
+/** `strataArchive` with its reason: `{ ok: true, version, svc }` or `{ ok: false, why }`. */
+export function strataArchiveCheck(ctx) {
+  return checkContract(ctx, STRATA_ARCHIVE_CONTRACT);
+}
+
+/** `strataArchive` service if present and compatible, else null. */
+export function strataArchive(ctx) {
+  const r = strataArchiveCheck(ctx);
+  return r.ok ? r.svc : null;
+}
+
+/** `mem0Sync` with its reason: `{ ok: true, version, svc }` or `{ ok: false, why }`. */
+export function mem0SyncCheck(ctx) {
+  return checkContract(ctx, MEM0_SYNC_CONTRACT);
+}
+
+/** `mem0Sync` service if present, compatible, and available, else null. */
+export function mem0Sync(ctx) {
+  const r = mem0SyncCheck(ctx);
+  return r.ok ? r.svc : null;
 }
 
 /** `mem0Context` with its reason: `{ ok: true, version, svc }` or `{ ok: false, why }`. */
@@ -185,6 +230,188 @@ export function normalizeFoldLanded(payload, now = Date.now()) {
   const tier = Number.isInteger(payload.tier) && payload.tier > 0 ? payload.tier : 1;
   const topic = redactLine(typeof payload.topic === 'string' ? payload.topic : '', 60);
   return { sessionId, fold: { foldId: foldId.slice(0, 80), tier, topic, at: now } };
+}
+
+/**
+ * Strictly parse `strata://archive/<encSession>/<encArchive>`.
+ * Rejects control characters, traversal segments (`..`), slashes, and invalid encoding.
+ * @param {unknown} rawRef
+ * @returns {{ sessionId: string, archiveId: string, ref: string } | null}
+ */
+export function parseArchiveRef(rawRef) {
+  if (typeof rawRef !== 'string') return null;
+  const trimmed = rawRef.trim();
+  if (!trimmed.startsWith(ARCHIVE_REF_PREFIX) || trimmed.length > 512) return null;
+  const rest = trimmed.slice(ARCHIVE_REF_PREFIX.length);
+  if (!rest || rest.includes('?') || rest.includes('#')) return null;
+  const parts = rest.split('/');
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  let sessionId;
+  let archiveId;
+  try {
+    sessionId = decodeURIComponent(parts[0]);
+    archiveId = decodeURIComponent(parts[1]);
+  } catch {
+    return null;
+  }
+  if (!sessionId || !archiveId || sessionId === '.' || sessionId === '..' || archiveId === '.' || archiveId === '..') {
+    return null;
+  }
+  if (sessionId.includes('..') || archiveId.includes('..')) return null;
+  if (!SAFE_ARCHIVE_SEG_RE.test(sessionId) || !SAFE_ARCHIVE_SEG_RE.test(archiveId)) return null;
+  return {
+    sessionId,
+    archiveId,
+    ref: `${ARCHIVE_REF_PREFIX}${encodeURIComponent(sessionId)}/${encodeURIComponent(archiveId)}`,
+  };
+}
+
+/**
+ * Full M3 fold payload normalization (retaining sanitized summary, auto, archiveRef, and range
+ * separately from `normalizeFoldLanded` so the tracker fold cache stays minimal).
+ */
+export function normalizeFoldLandedFull(payload, now = Date.now()) {
+  const base = normalizeFoldLanded(payload, now);
+  if (!base) return null;
+  const hasArchiveRef = typeof payload.archiveRef === 'string' && payload.archiveRef.trim() !== '';
+  const parsedRef = hasArchiveRef ? parseArchiveRef(payload.archiveRef) : null;
+  if (hasArchiveRef) {
+    if (!parsedRef || parsedRef.sessionId !== base.sessionId || parsedRef.archiveId !== base.fold.foldId) {
+      return null;
+    }
+  } else if (payload.archiveRef !== undefined && payload.archiveRef !== null && payload.archiveRef !== '') {
+    return null;
+  }
+  // P2-10: Only explicit boolean `false` counts as manual fold; missing or non-boolean defaults to safe auto=true (0 LLM).
+  const auto = payload.auto !== false;
+  const topic = sanitizeExportText(typeof payload.topic === 'string' ? payload.topic : '', 60);
+  const summary = sanitizeExportText(typeof payload.summary === 'string' ? payload.summary : '', 600);
+  const range = payload.range && typeof payload.range === 'object'
+    ? {
+        start: Number.isInteger(payload.range.start) ? payload.range.start : null,
+        end: Number.isInteger(payload.range.end) ? payload.range.end : null,
+      }
+    : null;
+  return {
+    sessionId: base.sessionId,
+    foldId: base.fold.foldId,
+    tier: base.fold.tier,
+    topic,
+    at: base.fold.at,
+    auto,
+    archiveRef: parsedRef ? parsedRef.ref : null,
+    summary,
+    range,
+    createdAt: typeof payload.createdAt === 'string' && payload.createdAt.trim()
+      ? toIsoTimestamp(payload.createdAt, now)
+      : toIsoTimestamp(now, now),
+  };
+}
+
+function sanitizeArchiveMultiline(rawText) {
+  const { content } = redactBlock(String(rawText ?? ''), 64_000);
+  return content
+    .split(/\r?\n/)
+    .map((line) => (line.trim() ? sanitizeExportText(line, 1000) : ''))
+    .join('\n')
+    .trim();
+}
+
+/**
+ * Safely read a Strata archive by `strata://archive/...` reference, stripping secrets and OS paths.
+ * Returns `{ ok: true, status: 'available', sessionId, archiveId, ref, label, content, partial }`
+ * or `{ ok: false, status: 'invalid-ref' | 'unavailable' | 'rotated' | 'missing' | 'error' }`.
+ */
+export async function readStrataArchive(ctx, rawRef, { maxChars = 12_000 } = {}) {
+  const parsed = parseArchiveRef(rawRef);
+  if (!parsed) return { ok: false, status: 'invalid-ref' };
+  const svc = strataArchive(ctx);
+  if (!svc) return { ok: false, status: 'unavailable' };
+  try {
+    const ex = await Promise.resolve(svc.exists(parsed.sessionId, parsed.archiveId));
+    if (!ex || ex.ok !== true || ex.status !== 'available') {
+      const st = ex?.status === 'rotated' || ex?.status === 'missing' ? ex.status : 'missing';
+      return { ok: false, status: st, ref: parsed.ref };
+    }
+    const clampedMax = Math.max(256, Math.min(24_000, Number.isInteger(maxChars) ? maxChars : 12_000));
+    const got = await Promise.resolve(svc.get(parsed.sessionId, parsed.archiveId, { maxChars: clampedMax }));
+    if (!got || got.ok !== true) {
+      const safeStatus = typeof got?.status === 'string' && SAFE_ARCHIVE_STATUS_SET.has(got.status) && got.status !== 'available'
+        ? got.status
+        : 'error';
+      return { ok: false, status: safeStatus, ref: parsed.ref };
+    }
+    const rawBody = typeof got.text === 'string'
+      ? got.text
+      : (typeof got.content === 'string'
+          ? got.content
+          : (typeof got.summary === 'string' ? got.summary : ''));
+    return {
+      ok: true,
+      status: 'available',
+      sessionId: parsed.sessionId,
+      archiveId: parsed.archiveId,
+      ref: parsed.ref,
+      label: sanitizeExportText(got.label ?? '', 120),
+      content: sanitizeArchiveMultiline(rawBody),
+      partial: Boolean(got.partial || got.truncated),
+    };
+  } catch {
+    return { ok: false, status: 'error', ref: parsed.ref };
+  }
+}
+
+/**
+ * Explicitly promote a confirmed project rule to DSH-Mem0 global preferences via `mem0Sync` v1.
+ * Never succeeds unless `confirmedByUser === true`. Strips secrets and local paths.
+ */
+export async function promoteRuleToMem0(ctx, { ruleId, text, sourceProjects, confirmedByUser, at = Date.now() } = {}) {
+  if (confirmedByUser !== true) {
+    return { ok: false, reason: 'unconfirmed' };
+  }
+  const cleanRuleId = typeof ruleId === 'string' ? ruleId.trim() : '';
+  if (!SAFE_SYNC_ID_RE.test(cleanRuleId)) {
+    return { ok: false, reason: 'invalid-rule-id' };
+  }
+  const cleanText = sanitizeExportText(text ?? '', 500);
+  if (!cleanText) {
+    return { ok: false, reason: 'empty-or-unsafe' };
+  }
+  const cleanProjects = Array.isArray(sourceProjects)
+    ? [...new Set(sourceProjects.map((p) => (typeof p === 'string' ? p.trim() : '')).filter((p) => SAFE_SYNC_ID_RE.test(p)))].slice(0, 20)
+    : [];
+  const check = mem0SyncCheck(ctx);
+  if (!check.ok) {
+    return { ok: false, reason: check.why === 'off' ? 'unavailable' : 'unavailable' };
+  }
+  try {
+    const res = await Promise.resolve(check.svc.promoteRule({
+      ruleId: cleanRuleId,
+      text: cleanText,
+      sourceProjects: cleanProjects,
+      confirmedByUser: true,
+      at: toIsoTimestamp(at),
+    }));
+    if (!res || typeof res !== 'object') return { ok: false, reason: 'error' };
+    const safeEvent = res.event === 'ADD' || res.event === 'DEDUP' || res.event === 'QUEUED' ? res.event : 'ADD';
+    if (res.ok === true) {
+      return {
+        ok: true,
+        event: safeEvent,
+        ...(typeof res.id === 'string' && SAFE_SYNC_ID_RE.test(res.id) ? { id: res.id } : {}),
+        ...(typeof res.eventId === 'string' && SAFE_SYNC_ID_RE.test(res.eventId) ? { eventId: res.eventId } : {}),
+      };
+    }
+    const safeReason = typeof res.reason === 'string' && SAFE_PROMOTE_REASON_SET.has(res.reason)
+      ? res.reason
+      : 'error';
+    return {
+      ok: false,
+      reason: safeReason,
+    };
+  } catch {
+    return { ok: false, reason: 'error' };
+  }
 }
 
 /** Whether a Mem0 `mem0Context` v1 service is present and reports itself available. */
@@ -367,9 +594,32 @@ export const SIBLING_PACKAGES = Object.freeze({ strata: 'dsh-strata', mem0: 'dsh
  * is checked once per call.
  * @param {object} ctx
  */
+function compactCheckState(res) {
+  if (res?.ok) return { state: 'linked', detail: `v${res.version}` };
+  return { state: 'off', detail: res?.why || 'old' };
+}
+
+/**
+ * Live M3 Trio contract states for the overlay Links tab & RPC consumers.
+ */
+export function interopContracts(ctx) {
+  const strataCheck = strataBudgetCheck(ctx);
+  const archiveCheck = strataArchiveCheck(ctx);
+  const mem0Check = mem0ContextCheck(ctx);
+  const syncCheck = mem0SyncCheck(ctx);
+  return {
+    strataBudget: compactCheckState(strataCheck),
+    strataArchive: compactCheckState(archiveCheck),
+    mem0Context: compactCheckState(mem0Check),
+    mem0Sync: compactCheckState(syncCheck),
+  };
+}
+
 export function interopCapabilities(ctx) {
   const strataCheck = strataBudgetCheck(ctx);
+  const archiveCheck = strataArchiveCheck(ctx);
   const mem0Check = mem0ContextCheck(ctx);
+  const syncCheck = mem0SyncCheck(ctx);
   const strata = strataCheck.ok;
   return {
     strata,
@@ -377,8 +627,8 @@ export function interopCapabilities(ctx) {
     mem0Context: mem0Check.ok,
     mem0Milestone: false,
     family: {
-      strata: familyFromChecks(ctx, SIBLING_PACKAGES.strata, [strataCheck]),
-      mem0: familyFromChecks(ctx, SIBLING_PACKAGES.mem0, [mem0Check]),
+      strata: familyFromChecks(ctx, SIBLING_PACKAGES.strata, [strataCheck, archiveCheck]),
+      mem0: familyFromChecks(ctx, SIBLING_PACKAGES.mem0, [mem0Check, syncCheck]),
     },
   };
 }

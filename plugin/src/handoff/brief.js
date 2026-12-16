@@ -9,6 +9,7 @@
 
 import { createHash } from 'node:crypto';
 import { sanitizeExportText } from '../slate-context.js';
+import { readRelay } from '../interop.js';
 import { UNASSIGNED_ID } from '../identity.js';
 import { classifyCheckKind } from '../observer.js';
 import { NOTICE_FORM, NOTICE_SOURCE_KIND } from '../remind/text.js';
@@ -603,6 +604,10 @@ export function createExternalEditNoticePlanner(deps) {
       if (peeked?.projectId && peeked.projectId !== UNASSIGNED_ID) projectId = peeked.projectId;
     }
     const snap = managedStore?.getSnapshot?.({ projectId: projectId || undefined, cwd: cwd || undefined });
+    const resolvedPid = snap?.projectId || projectId || '';
+    if (resolvedPid && managedStore?.isNoticeSuppressed?.(resolvedPid, { reason: 'external-edit', kind: 'reminder' })) {
+      return null;
+    }
     const extList = Array.isArray(snap?.externalEdits) ? snap.externalEdits : [];
     if (extList.length === 0) return null;
 
@@ -644,8 +649,249 @@ export function createExternalEditNoticePlanner(deps) {
         kind: NOTICE_SOURCE_KIND,
         form: NOTICE_FORM,
         purpose: 'external-edit',
+        reason: 'external-edit',
         files: extList.slice(0, 4).map((e) => e.relPath),
       },
     };
+  };
+}
+
+const RULE_STOPWORDS = new Set([
+  'that', 'this', 'with', 'from', 'have', 'will', 'your', 'about', 'into', 'when', 'then',
+  'before', 'after', 'please', 'should', 'could', 'would', 'make', 'sure', 'code', 'file',
+]);
+
+function extractRuleMatchTokens(text) {
+  const tokens = new Set();
+  const raw = String(text ?? '').toLowerCase();
+  for (const m of raw.matchAll(/[a-z0-9_-]{4,}/g)) {
+    if (!RULE_STOPWORDS.has(m[0])) tokens.add(m[0]);
+  }
+  for (const m of raw.matchAll(/[\u4e00-\u9fff]{2,}/g)) {
+    const seq = m[0];
+    if (seq.length <= 4) {
+      tokens.add(seq);
+    } else {
+      for (let i = 0; i <= seq.length - 2; i += 1) {
+        tokens.add(seq.slice(i, i + 2));
+      }
+    }
+  }
+  return tokens;
+}
+
+function lastRealUserText(messages = []) {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const m = messages[i];
+    if (!m || m.role !== 'user') continue;
+    if (m.source && typeof m.source === 'object' && m.source.form === 'notice') continue;
+    const c = m.content;
+    if (typeof c === 'string') return c;
+    if (Array.isArray(c)) {
+      return c.filter((p) => p && p.type === 'text' && typeof p.text === 'string').map((p) => p.text).join('\n');
+    }
+  }
+  return '';
+}
+
+function realUserTurnCount(messages = []) {
+  let count = 0;
+  for (const m of messages) {
+    if (m && m.role === 'user' && !(m.source && typeof m.source === 'object' && m.source.form === 'notice')) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * M3 gentle silent project-rule reminder planner.
+ * Runs only in pre-step when no other notice is present, skips muted rules via
+ * `managedStore.isNoticeSuppressed`, caps output at 800 chars, and performs zero LLM calls.
+ */
+export function createRuleNoticePlanner(deps) {
+  const { managedStore, identity, index, now = Date.now, onRuleNotice } = deps || {};
+  /** @type {Set<string>} `${sessionId}::${ruleId}` */
+  const sentBySessionRule = new Set();
+
+  return function planRuleNotice(sid, session, messages, stepOpts = {}) {
+    if (!sid) return null;
+    if (stepOpts?.hasOtherNotice || stepOpts?.hasSlateNotice) return null;
+    const maxChars = Number.isFinite(stepOpts?.maxChars)
+      ? Math.min(HANDOFF_MAX_CHARS, stepOpts.maxChars)
+      : HANDOFF_MAX_CHARS;
+    if (maxChars < 80) return null;
+
+    const list = Array.isArray(messages) ? messages : [];
+    // Wait until turn 2+ so turn 1 stays dedicated to first-turn handoff.
+    if (realUserTurnCount(list) < 2) return null;
+
+    let lastStepBoundary = -1;
+    for (let i = list.length - 1; i >= 0; i -= 1) {
+      const m = list[i];
+      const isNotice = m?.source && typeof m.source === 'object' && m.source.form === 'notice';
+      if (m && !isNotice && (m.role === 'assistant' || m.role === 'user')) {
+        lastStepBoundary = i;
+        break;
+      }
+    }
+    if (list.slice(lastStepBoundary + 1).some((m) => m?.source?.form === 'notice')) return null;
+
+    const rec = index ? index.get(sid) : null;
+    let projectId = rec?.projectId && rec.projectId !== UNASSIGNED_ID ? rec.projectId : '';
+    const cwd = rec?.cwd || session?.cwd || '';
+    if ((!projectId || projectId === UNASSIGNED_ID) && identity?.peekIdentity) {
+      const peeked = identity.peekIdentity({ session, sessionId: sid, cwd });
+      if (peeked?.projectId && peeked.projectId !== UNASSIGNED_ID) projectId = peeked.projectId;
+    }
+    const snap = managedStore?.getSnapshot?.({ projectId: projectId || undefined, cwd: cwd || undefined });
+    const resolvedPid = snap?.projectId || projectId || '';
+    if (!resolvedPid || !managedStore?.isManaged?.(resolvedPid)) return null;
+
+    const activeRules = (Array.isArray(snap?.rules) ? snap.rules : []).filter((r) => r && r.active !== false && r.text);
+    if (activeRules.length === 0) return null;
+
+    const userText = lastRealUserText(list);
+    if (!userText) return null;
+    const userLower = userText.toLowerCase();
+
+    let matchedRule = null;
+    for (const r of activeRules) {
+      if (sentBySessionRule.has(`${sid}::${r.id}`)) continue;
+      if (managedStore.isNoticeSuppressed?.(resolvedPid, {
+        ruleId: r.id,
+        reason: 'project-rule-reminder',
+        summary: r.text,
+        kind: 'reminder',
+      })) {
+        continue;
+      }
+      const ruleTokens = extractRuleMatchTokens(r.text);
+      let hits = 0;
+      for (const tok of ruleTokens) {
+        if (userLower.includes(tok)) hits += 1;
+      }
+      if (hits > 0) {
+        matchedRule = r;
+        break;
+      }
+    }
+    if (!matchedRule) return null;
+
+    sentBySessionRule.add(`${sid}::${matchedRule.id}`);
+    while (sentBySessionRule.size > ATTEMPTED_SESSION_CAP * 2) {
+      sentBySessionRule.delete(sentBySessionRule.keys().next().value);
+    }
+
+    const lang = /[\u4e00-\u9fff]/.test(userText) ? 'zh' : 'en';
+    const cleanRule = sanitizeExportText(matchedRule.text, Math.max(40, maxChars - 60));
+    const rawText = lang === 'zh'
+      ? `项目规则提示：${cleanRule}`
+      : `Project rule note: ${cleanRule}`;
+    const text = sanitizeExportText(rawText, maxChars);
+    const id = `rule_rem_${createHash('sha256').update(`${sid}:${matchedRule.id}`).digest('hex').slice(0, 10)}`;
+    const summary = sanitizeExportText(matchedRule.text, 120);
+    const notice = {
+      role: 'user',
+      id,
+      content: [{ type: 'text', text }],
+      source: {
+        kind: NOTICE_SOURCE_KIND,
+        form: NOTICE_FORM,
+        purpose: 'rule-reminder',
+        reason: 'project-rule-reminder',
+        ruleId: matchedRule.id,
+        summary,
+      },
+    };
+    if (typeof onRuleNotice === 'function') {
+      try {
+        onRuleNotice({
+          id,
+          projectId: resolvedPid,
+          sessionId: sid,
+          ruleId: matchedRule.id,
+          summary,
+          text,
+          at: now(),
+        });
+      } catch {
+        // Never block pre-step notice delivery.
+      }
+    }
+    return notice;
+  };
+}
+
+/**
+ * M3 background relay handoff preparer driven by `strataBudget` v2 `lines()` (`readRelay`).
+ * Stages a compact handoff summary before Strata compaction hits, performing zero LLM calls.
+ */
+export function createRelayHandoffStager({ ctx, managedStore, identity, index, projects, now = Date.now, onPrepared } = {}) {
+  /** @type {Map<string, number>} */
+  const stagedAtBySession = new Map();
+
+  return async function maybeStageRelayHandoff(session) {
+    const sid = session?.id;
+    if (!sid || !managedStore) return { staged: false, reason: 'missing-session' };
+    const relay = readRelay(ctx, session);
+    if (!relay || relay.ratio < relay.line) {
+      return { staged: false, reason: 'below-line', relay };
+    }
+    const t = now();
+    const prevAt = stagedAtBySession.get(sid) || 0;
+    if (t - prevAt < 5 * 60 * 1000) {
+      return { staged: false, reason: 'recently-staged', relay };
+    }
+
+    const rec = index ? index.get(sid) : null;
+    let projectId = rec?.projectId && rec.projectId !== UNASSIGNED_ID ? rec.projectId : '';
+    const cwd = rec?.cwd || session?.cwd || '';
+    if ((!projectId || projectId === UNASSIGNED_ID) && identity?.peekIdentity) {
+      const peeked = identity.peekIdentity({ session, sessionId: sid, cwd });
+      if (peeked?.projectId && peeked.projectId !== UNASSIGNED_ID) projectId = peeked.projectId;
+    }
+    if (!projectId || !managedStore.isManaged?.(projectId)) {
+      return { staged: false, reason: 'unmanaged', relay };
+    }
+    stagedAtBySession.set(sid, t);
+    while (stagedAtBySession.size > ATTEMPTED_SESSION_CAP) {
+      stagedAtBySession.delete(stagedAtBySession.keys().next().value);
+    }
+
+    const brief = buildHandoffBrief({
+      sessionId: sid,
+      session,
+      managedStore,
+      identity,
+      index,
+      projects,
+      nowMs: t,
+      maxChars: HANDOFF_MAX_CHARS,
+    });
+    if (!brief) {
+      return { staged: false, reason: 'empty-brief', relay };
+    }
+    await managedStore.appendHandoff(brief.projectId, {
+      id: `relay_${brief.id}`,
+      sessionId: sid,
+      sessionTitle: brief.sessionTitle,
+      at: t,
+      backfilled: Boolean(brief.backfilled),
+      backfillNote: brief.backfillNote,
+      relayPrepared: true,
+      relayRatio: relay.ratio,
+      relayLine: relay.line,
+      synced: false,
+      items: brief.items,
+    });
+    if (typeof onPrepared === 'function') {
+      try {
+        onPrepared({ projectId: brief.projectId, sessionId: sid, relay, handoffId: `relay_${brief.id}` });
+      } catch {
+        // Ignore callback failure.
+      }
+    }
+    return { staged: true, projectId: brief.projectId, handoffId: `relay_${brief.id}`, relay };
   };
 }

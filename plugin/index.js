@@ -1,9 +1,10 @@
+import { createHash } from 'node:crypto';
 import { registerRpc, createEngineEndpoints, MOUNTED_PROJECT_TTL_MS, MOUNTED_PROJECTS_MAX } from './src/rpc.js';
 import { effectiveRemind, resolveSettings } from './src/settings.js';
 import { createSlateStore, resolveStorageRoot } from './src/store.js';
 import { createColdLog } from './src/coldlog.js';
 import { createIdentityResolver, UNASSIGNED_ID } from './src/identity.js';
-import { interopCapabilities, mem0ProjectOf, mem0RecallCapabilities, readRelay, strataLines } from './src/interop.js';
+import { interopCapabilities, mem0ProjectOf, mem0RecallCapabilities, normalizeFoldLandedFull, readRelay, strataLines } from './src/interop.js';
 import { hostVersion } from './src/host-version.js';
 import { createPresence, createReconciler, createScheduler } from './src/reconcile.js';
 import { redactBlock, redactSecrets, stripHostTempPaths } from './src/redact.js';
@@ -28,7 +29,9 @@ import { createChecklistEndpoints } from './src/checklist-rpc.js';
 import { createUserMessageCache } from './src/docs/user-messages.js';
 import { createManagedDocStore } from './src/docs/managed-store.js';
 import { mountWriteTools } from './src/docs/write-tools.js';
-import { createExternalEditNoticePlanner, createHandoffPlanner, detectParallelFileConflicts, isConflictDismissed } from './src/handoff/brief.js';
+import { createExternalEditNoticePlanner, createHandoffPlanner, createRelayHandoffStager, createRuleNoticePlanner, detectParallelFileConflicts, isConflictDismissed } from './src/handoff/brief.js';
+import { parseTestCounts } from './src/evidence.js';
+import { extractProjectRulesFromText, looksLikeRuleCorrection } from './src/learn/project-rules.js';
 import { createSlateContext, SLATE_CONTEXT_SERVICE } from './src/slate-context.js';
 
 // The settings page's Config. Loaded apart so a schemastery failure leaves the
@@ -50,9 +53,9 @@ export const inject = [];
  * @param {object} ctx
  * @param {{ getSettings: () => ReturnType<typeof resolveSettings>, store?: ReturnType<typeof createSlateStore>, remindStore?: ReturnType<typeof createRemindStore>, dshHome?: string, now?: () => number, coldlog?: object, git?: Function, branchOf?: Function, listSessions?: Function, env?: object, defer?: Function, setTimer?: Function }} options
  */
-export function createSlateEngine(ctx, options) {
+export function createSlateEngine(ctx, options = {}) {
   const now = options.now || Date.now;
-  const getSettings = options.getSettings;
+  const getSettings = typeof options.getSettings === 'function' ? options.getSettings : () => resolveSettings(null);
   const store = options.store || createSlateStore({ dshHome: options.dshHome });
   const index = createSessionIndex();
   const outputs = createOutputRing();
@@ -319,13 +322,233 @@ export function createSlateEngine(ctx, options) {
     onChange: () => hub?.markDirty(),
   });
 
+  const inFlightFolds = new Set();
+  const seenFoldIds = new Set();
+  const seenRuleTextHashes = new Set();
+  const FOLD_DECISION_CUE_RE = /(?:决定(?:使用|采用|改用)|已确定|确认(?:采用|使用|改用)|decided\s+to\s+(?:use|switch|adopt)|confirmed\s+(?:using|switching|to))/i;
+  const relayStager = createRelayHandoffStager({
+    ctx,
+    managedStore,
+    identity,
+    index,
+    projects,
+    now,
+    onPrepared: () => hub?.markDirty(),
+  });
+
+  function resolveSessionManagedProjectId(sessionId, rec = null) {
+    const record = rec || (sessionId ? index.get(sessionId) : null);
+    let pid = record?.projectId && record.projectId !== UNASSIGNED_ID ? record.projectId : '';
+    if ((!pid || pid === UNASSIGNED_ID) && identity?.peekIdentity) {
+      const liveSession = get('sessions')?.get?.(sessionId);
+      const peeked = identity.peekIdentity({ session: liveSession, sessionId, cwd: record?.cwd || liveSession?.cwd || '' });
+      if (peeked?.projectId && peeked.projectId !== UNASSIGNED_ID) pid = peeked.projectId;
+    }
+    return pid && managedStore.isManaged(pid) ? pid : '';
+  }
+
+  async function handleFoldLandedM3(payload) {
+    try {
+      tracker.handleFoldLanded(payload);
+    } catch {
+      // Tracker stays fail-open.
+    }
+    let foldKey = '';
+    try {
+      const norm = normalizeFoldLandedFull(payload, now());
+      if (!norm) return { ok: false, reason: 'invalid-payload' };
+      foldKey = `${norm.sessionId}:${norm.foldId}`;
+      // P2-11: Distinguish in-flight from completed folds so failed/premature deliveries can retry.
+      if (inFlightFolds.has(foldKey) || seenFoldIds.has(foldKey)) {
+        return { ok: true, deduped: true };
+      }
+      inFlightFolds.add(foldKey);
+
+      const pid = resolveSessionManagedProjectId(norm.sessionId);
+      if (!pid) {
+        return { ok: true, skipped: 'unmanaged-or-unknown-session', auto: norm.auto };
+      }
+
+      let hadFailure = false;
+      let failureReason = '';
+      if (norm.archiveRef) {
+        const attachRes = await managedStore.attachArchiveRef(pid, {
+          foldId: norm.foldId,
+          sessionId: norm.sessionId,
+          topic: norm.topic,
+          archiveRef: norm.archiveRef,
+          auto: norm.auto,
+          createdAt: norm.createdAt,
+        });
+        if (!attachRes || attachRes.ok === false) {
+          hadFailure = true;
+          failureReason = attachRes?.reason || 'attach-failed';
+        } else {
+          hub?.markDirty();
+        }
+      }
+      // Hard guard (P2-10): non-manual folds NEVER trigger LLM calls or speculative writes.
+      if (norm.auto !== false) {
+        if (hadFailure) {
+          return { ok: false, reason: failureReason, auto: true, archiveRef: norm.archiveRef || null };
+        }
+        seenFoldIds.add(foldKey);
+        while (seenFoldIds.size > 500) seenFoldIds.delete(seenFoldIds.keys().next().value);
+        return { ok: true, auto: true, archiveRef: norm.archiveRef || null };
+      }
+
+      const isFoldWriteOk = (res) => Boolean(res && (res.ok !== false || res.deduped === true || res.reason === 'duplicate'));
+      const settings = getSettings();
+      const snap = managedStore.getSnapshot(pid);
+      if (settings?.learnEnabled === true && norm.summary && looksLikeRuleCorrection(norm.summary)) {
+        const learnRes = await extractProjectRulesFromText({
+          ctx,
+          settings,
+          projectId: pid,
+          text: norm.summary,
+          existingRules: snap?.rules || [],
+          source: 'fold-learned',
+          managedStore,
+          seenHashes: seenRuleTextHashes,
+          now,
+        });
+        if (!learnRes || (learnRes.ok === false && !learnRes.skipped && learnRes.reason !== 'duplicate')) {
+          hadFailure = true;
+          failureReason ||= learnRes?.reason || 'learn-failed';
+        }
+      }
+
+      // P2-13: Manual fold (auto === false) records confirmed test counts and explicit decisions
+      // through the standard managedStore transaction pipeline obeying autonomy rules.
+      if (norm.summary) {
+        const autonomy = managedStore.getAutonomy(pid, settings?.autonomyLevel || 'default');
+        const foldHash = createHash('sha256').update(`${norm.sessionId}:${norm.foldId}`).digest('hex').slice(0, 10);
+        const safeFoldSlug = norm.foldId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 20);
+        const counts = parseTestCounts(norm.summary);
+        if (counts && counts.passed > 0 && counts.passed >= counts.total) {
+          const itemId = `prog_fold_chk_${foldHash}_${safeFoldSlug}`;
+          const passText = `${counts.passed}/${counts.total} passing checks (${norm.topic || 'manual fold'})`;
+          const prevEpc = managedStore.getExpectedPassCount?.(pid);
+          const nextEpc = prevEpc === null || counts.passed >= prevEpc ? counts.passed : prevEpc;
+          const chkRes = await managedStore.transactDocEdit(pid, ({ doc, now: t }) => {
+            if (doc.progress.some((it) => it && it.id === itemId)) return { ok: false, reason: 'duplicate' };
+            doc.progress.push({
+              id: itemId,
+              text: passText,
+              source: 'fold-evidence',
+              status: 'active',
+              sessionId: norm.sessionId,
+              ...(norm.archiveRef ? { archiveRef: norm.archiveRef, foldId: norm.foldId } : {}),
+              createdAt: t,
+              updatedAt: t,
+            });
+            return {
+              ok: true,
+              mode: autonomy === 'auto' ? 'applied' : 'pending',
+              targetPath: 'progress',
+              doc,
+              editMeta: {
+                op: 'add:progress',
+                source: 'fold-evidence',
+                summary: passText,
+                sessionId: norm.sessionId,
+                expectedPassCount: nextEpc,
+                observedPassed: counts.passed,
+                hasPassingEvidence: true,
+              },
+            };
+          });
+          if (!isFoldWriteOk(chkRes)) {
+            hadFailure = true;
+            failureReason ||= chkRes?.reason || 'progress-write-failed';
+          }
+        }
+        if (FOLD_DECISION_CUE_RE.test(norm.summary)) {
+          const decId = `dec_fold_${foldHash}_${safeFoldSlug}`;
+          const decText = norm.summary.slice(0, 240);
+          const decRes = await managedStore.transactDocEdit(pid, ({ doc, now: t }) => {
+            if (doc.decision.some((it) => it && it.id === decId)) return { ok: false, reason: 'duplicate' };
+            doc.decision.push({
+              id: decId,
+              text: decText,
+              source: 'fold-manual',
+              status: 'active',
+              sessionId: norm.sessionId,
+              createdAt: t,
+              updatedAt: t,
+            });
+            return {
+              ok: true,
+              mode: 'pending',
+              targetPath: 'decision',
+              doc,
+              editMeta: {
+                op: 'add:decision',
+                source: 'fold-manual',
+                summary: decText,
+                sessionId: norm.sessionId,
+              },
+            };
+          });
+          if (!isFoldWriteOk(decRes)) {
+            hadFailure = true;
+            failureReason ||= decRes?.reason || 'decision-write-failed';
+          }
+        }
+        hub?.markDirty();
+      }
+
+      if (hadFailure) {
+        return { ok: false, reason: failureReason || 'fold-write-failed', auto: false, archiveRef: norm.archiveRef || null };
+      }
+      seenFoldIds.add(foldKey);
+      while (seenFoldIds.size > 500) seenFoldIds.delete(seenFoldIds.keys().next().value);
+      return { ok: true, auto: false, archiveRef: norm.archiveRef || null };
+    } catch {
+      return { ok: false, reason: 'error' };
+    } finally {
+      if (foldKey) inFlightFolds.delete(foldKey);
+    }
+  }
+
   const tracker = createTracker(ctx, {
     index,
     outputs,
     now,
-    onEvent: (rec, event) => reminders.onEvent(rec, event),
+    onEvent: (rec, event) => {
+      reminders.onEvent(rec, event);
+      if (event?.type === 'turn/end' && rec?.id) {
+        const pid = resolveSessionManagedProjectId(rec.id, rec);
+        if (pid) {
+          const liveSession = get('sessions')?.get?.(rec.id) || { id: rec.id, cwd: rec.cwd };
+          relayStager(liveSession).catch(() => {});
+        }
+      }
+    },
     onTurnDiff: (rec, paths) => reminders.onTurnDiff(rec, paths),
-    onUserMessage: (sessionId, entry) => userMessageCache.record(sessionId, entry),
+    onUserMessage: (sessionId, entry) => {
+      userMessageCache.record(sessionId, entry);
+      const settings = getSettings();
+      if (settings?.learnEnabled === true && entry?.text && looksLikeRuleCorrection(entry.text)) {
+        const pid = resolveSessionManagedProjectId(sessionId);
+        if (pid) {
+          const snap = managedStore.getSnapshot(pid);
+          extractProjectRulesFromText({
+            ctx,
+            settings,
+            projectId: pid,
+            text: entry.text,
+            existingRules: snap?.rules || [],
+            source: 'decision-learned',
+            managedStore,
+            seenHashes: seenRuleTextHashes,
+            now,
+          }).then((r) => {
+            if (r?.added?.length) hub?.markDirty();
+          }, () => {});
+        }
+      }
+    },
     onUserAction: (at, rec) => {
       // Active-level waking: the user wrote to this session, so its wake count starts over.
       if (rec?.id) reminders.onUserAction(rec.id);
@@ -612,6 +835,8 @@ export function createSlateEngine(ctx, options) {
     userMessageCache,
     managedStore,
     slateContext,
+    handleFoldLandedM3,
+    relayStager,
     mountTools(toolCtx) {
       return mountWriteTools(toolCtx, {
         managedStore,
@@ -672,9 +897,31 @@ export function createSlateEngine(ctx, options) {
         index,
         now,
       });
+      const ruleNoticePlanner = createRuleNoticePlanner({
+        managedStore,
+        identity,
+        index,
+        now,
+        onRuleNotice: (info) => {
+          if (disposed) return;
+          managedStore.appendInjection(info.projectId, {
+            id: info.id,
+            sessionId: info.sessionId,
+            ruleId: info.ruleId,
+            kind: 'reminder',
+            summary: info.summary,
+            body: info.text,
+            reason: 'project-rule-reminder',
+            muted: false,
+            at: info.at,
+          }).then(() => hub?.markDirty(), () => {});
+          hub?.markDirty();
+        },
+      });
       const off = mountReminderHooks(hookCtx, reminders, deliverer, {
         handoffPlanner,
         externalEditPlanner,
+        ruleNoticePlanner,
         isReady: () => preloaded || managedStore.isPreloaded?.(),
         ensureReady: () => preloadPromise,
       });
@@ -777,7 +1024,9 @@ export default class DshSlate {
         // Hot reload is optional; settings stay at their load-time values.
       }
       try {
-        connCtx.on?.('strata/fold-landed', (payload) => engine.tracker.handleFoldLanded(payload));
+        connCtx.on?.('strata/fold-landed', (payload) => {
+          engine.handleFoldLandedM3(payload).catch(() => {});
+        });
       } catch {
         // Strata is optional.
       }

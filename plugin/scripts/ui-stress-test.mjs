@@ -425,6 +425,7 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
         backfilled: true,
         backfillNote: isZh ? '距上次记录已过 26 小时，已自动补齐最近一次提交进展。' : 'More than 24h since last update; auto-filled recent commit progress.',
         synced: false,
+        archiveRef: 'strata://archive/ses_live_1/f1',
         items: [
           { section: 'spec', text: isZh ? '订单列表走 cursor 分页，返回 next_cursor' : 'Orders use cursor paging and return next_cursor', sourceTag: 'Spec' },
           { section: 'decision', text: isZh ? '新接口不再默认使用 offset' : 'Do not default new endpoints to offset', sourceTag: 'Decision' },
@@ -471,6 +472,25 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
     projects: [
       { projectId: pid, name: projectLabel, managed: true, autonomy: 'default' },
     ],
+    mutedRules: [
+      { key: 'reason:demo-suppressed', reason: 'demo-suppressed', kind: 'reminder', summary: isZh ? '旧脚本示例提示' : 'Legacy script reminder', at: now - 300_000 },
+    ],
+    recurringRules: [
+      {
+        ruleId: 'r_1',
+        text: isZh ? '接口变更未确认前不要删除旧参数' : 'Keep deprecated query params until migration is confirmed',
+        count: 2,
+        promoted: null,
+      },
+    ],
+    promotedMem0Rules: {},
+    trioStats: { archiveLinksCount: 2, supersededSyncedCount: 1, promotedRulesCount: 0 },
+    trioContracts: {
+      strataBudget: { state: 'linked', detail: 'v2' },
+      strataArchive: { state: 'linked', detail: 'v1' },
+      mem0Context: { state: 'linked', detail: 'v1' },
+      mem0Sync: { state: 'linked', detail: 'v1' },
+    },
   };
 
   snapshot.m1Attention = { pendingEdits: 2, conflicts: 1, unsyncedBackfills: 1, total: 4 };
@@ -749,6 +769,32 @@ async function main() {
             assert.ok(Array.isArray(payload?.items) && payload.items.length === 1 && payload.items[0].expectedHash === 'sha256:ext_ui_1');
             st.externalEdits = [];
             value = { ok: true, externalEdits: [], ackedRelPaths: ['docs/SPEC.md'], mismatchedRelPaths: [] };
+          } else if (endpoint === 'inspectStrataArchive') {
+            assert.equal(payload?.projectId, st.projectId, `${combo}: inspectStrataArchive requires active projectId`);
+            value = {
+              ok: true,
+              status: 'available',
+              ref: payload?.archiveRef,
+              label: locale === 'zh' ? '分页策略讨论归档' : 'Pagination decision archive',
+              content: locale === 'zh' ? '摘要：确认列表分页切换为 cursor。' : 'Summary: confirmed cursor pagination for list endpoints.',
+              partial: false,
+            };
+          } else if (endpoint === 'promoteRuleToMem0') {
+            assert.equal(payload?.confirmedByUser, true, `${combo}: promoteRuleToMem0 requires confirmedByUser: true`);
+            assert.ok(typeof payload?.expectedTextDigest === 'string' && payload.expectedTextDigest.startsWith('d_'), `${combo}: promoteRuleToMem0 must send expectedTextDigest`);
+            st.promotedMem0Rules = st.promotedMem0Rules || {};
+            st.promotedMem0Rules[payload.ruleId] = { event: 'ADD', at: Date.now() };
+            for (const g of st.recurringRules || []) {
+              if (g.ruleId === payload.ruleId) g.promoted = { event: 'ADD', at: Date.now() };
+            }
+            st.trioStats = st.trioStats || { archiveLinksCount: 0, supersededSyncedCount: 0, promotedRulesCount: 0 };
+            st.trioStats.promotedRulesCount += 1;
+            value = { ok: true, event: 'ADD', ruleId: payload.ruleId };
+          } else if (endpoint === 'setMutePolicy') {
+            if (payload?.muted === false) {
+              st.mutedRules = (st.mutedRules || []).filter((m) => m.key !== payload.key);
+            }
+            value = { ok: true, key: payload?.key, muted: Boolean(payload?.muted), mutedRules: st.mutedRules || [] };
           } else if (endpoint === 'previewRepoDocsInit') {
             // Simulate a repo with NO root PROGRESS.md so server normalizes initial keep-root -> migrate-to-docs (P1 #5a)
             const progStrat = 'migrate-to-docs';
@@ -878,6 +924,13 @@ async function main() {
 
         // 4. End-to-end interactive flows covering all 12 M1 RPCs
         await setTab('overview');
+        await ov.locator('[data-slate-open-archive="strata://archive/ses_live_1/f1"]').click();
+        const archiveModal = page.locator('[data-slate-archive-modal]');
+        await archiveModal.waitFor({ state: 'visible', timeout: 3000 });
+        await archiveModal.locator('[data-slate-archive-content]').waitFor({ state: 'visible', timeout: 3000 });
+        await page.keyboard.press('Escape');
+        await archiveModal.waitFor({ state: 'detached', timeout: 3000 });
+
         await ov.locator('[data-slate-approve-edit="ed_pending_1"]').click();
         await page.waitForTimeout(200);
         await ov.locator('[data-slate-reject-edit="ed_pending_2"]').click();
@@ -914,12 +967,18 @@ async function main() {
         assert.equal(restoredToOverlay, true, `${combo}: closing modal restores focus to overlay trigger`);
 
         await setTab('rules');
+        await ov.locator('[data-slate-promote-mem0="r_1"]').click();
+        await page.waitForTimeout(150);
+        await ov.locator('[data-slate-unmute-policy="reason:demo-suppressed"]').click();
+        await page.waitForTimeout(150);
         await ov.locator('[data-slate-toggle-inj="inj_1"]').click();
+        assert.equal(await ov.locator('[data-slate-mute-inj="inj_1"]').count(), 0, `${combo}: handoff log entry must not expose mute button`);
         await ov.locator('[data-slate-reinject="inj_1"]').click();
         await page.waitForTimeout(150);
         await ov.locator('[data-slate-promote-inj="inj_1"]').click();
         await page.waitForTimeout(150);
-        await ov.locator('[data-slate-mute-inj="inj_1"]').click();
+        await ov.locator('[data-slate-toggle-inj="inj_2"]').click();
+        await ov.locator('[data-slate-mute-inj="inj_2"]').click();
         await page.waitForTimeout(150);
         await ov.locator('[data-slate-add-rule-input]').fill(t('保持向后兼容字段', 'Keep backwards compatible field'));
         await ov.locator('[data-slate-add-rule-btn]').click();
@@ -930,6 +989,8 @@ async function main() {
         await setTab('eco');
         assert.ok((await ov.innerText()).includes('DSH-Strata'));
         assert.ok((await ov.innerText()).includes('DSH-Mem0'));
+        await ov.locator('[data-slate-eco-contracts]').waitFor({ state: 'visible', timeout: 3000 });
+        assert.equal(await ov.locator('[data-slate-stat-promoted]').innerText(), '1', `${combo}: promoted count reflects user Mem0 promotion`);
         await ov.locator('[data-slate-eco-init-wizard]').click();
         const initModal = page.locator('[data-slate-init-modal]');
         await initModal.waitFor({ state: 'visible', timeout: 3000 });
@@ -948,6 +1009,7 @@ async function main() {
           'getOverlayState', 'approvePendingEdit', 'rejectPendingEdit', 'resolveFileConflict', 'syncBackfill',
           'setAutonomy', 'undoDocEdit', 'reinjectReminder', 'promoteInjectionToRule',
           'muteInjection', 'addManualRule', 'toggleRule', 'previewRepoDocsInit', 'commitRepoDocsInit', 'acknowledgeExternalEdits',
+          'inspectStrataArchive', 'promoteRuleToMem0', 'setMutePolicy',
         ]) {
           assert.equal(calledEndpoints.has(ep), true, `${combo}: missing RPC call ${ep}`);
         }

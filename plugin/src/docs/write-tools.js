@@ -437,7 +437,10 @@ export function createWriteTools(deps) {
 
     if (tx.edit?.supersededEvent) {
       const eventAt = tx.edit.at || now();
-      emitDecisionSuperseded(ctx, { ...tx.edit.supersededEvent, at: eventAt }, eventAt);
+      const emitted = emitDecisionSuperseded(ctx, { ...tx.edit.supersededEvent, at: eventAt }, eventAt);
+      if (emitted === true && typeof managedStore.recordTrioStat === 'function') {
+        await managedStore.recordTrioStat(projectId, 'supersededSyncedCount', 1);
+      }
     }
     onMutation(projectId);
     return JSON.stringify({
