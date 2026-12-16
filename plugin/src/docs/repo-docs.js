@@ -888,9 +888,190 @@ function renderRulesManagedBlock(rules = []) {
   return lines.join('\n');
 }
 
-function renderRulesMarkdown(rules = [], existingText = '') {
+function leadingIndentColumns(rawLine) {
+  return String(rawLine || '').replace(/\t/g, '    ').match(/^ */)[0].length;
+}
+
+function stepCodeFenceState(rawLine, openFence) {
+  const expanded = String(rawLine || '').replace(/\t/g, '    ');
+  if (!openFence) {
+    const openMatch = expanded.match(/^(?<prefix>(?: {0,3}(?:[-*+]|\d+[.)])\s+| {0,3}>\s*)*)(?<indent> *)(?<fence>`{3,}|~{3,})(?<info>.*)$/);
+    if (!openMatch) return { toggled: false, openFence };
+    const prefix = openMatch.groups.prefix || '';
+    const hasContainer = Boolean(prefix);
+    const localIndent = openMatch.groups.indent.length;
+    if (localIndent >= 4) return { toggled: false, openFence };
+    const char = openMatch.groups.fence[0];
+    if (char === '`' && openMatch.groups.info.includes('`')) return { toggled: false, openFence };
+    return {
+      toggled: true,
+      openFence: {
+        char,
+        len: openMatch.groups.fence.length,
+        inContainer: hasContainer,
+        closeMaxIndent: hasContainer ? prefix.length + 3 : 3,
+      },
+    };
+  }
+  if (!openFence.inContainer && leadingIndentColumns(expanded) >= 4) {
+    return { toggled: false, openFence };
+  }
+  const closePattern = openFence.inContainer
+    ? /^(?: {0,3}>\s*)*(?<indent> *)(?<fence>`{3,}|~{3,})\s*$/
+    : /^ {0,3}(?<fence>`{3,}|~{3,})\s*$/;
+  const closeMatch = expanded.match(closePattern);
+  if (closeMatch && (!openFence.inContainer || (closeMatch.groups.indent?.length || 0) <= (openFence.closeMaxIndent ?? 3))) {
+    const fence = closeMatch.groups.fence;
+    if (fence[0] === openFence.char && fence.length >= openFence.len) {
+      return { toggled: true, openFence: null };
+    }
+  }
+  return { toggled: false, openFence };
+}
+
+function maskInlineCodeSpans(line) {
+  return String(line || '').replace(/(`+)([^\n]*?)\1/g, (full) => ' '.repeat(full.length));
+}
+
+function stepRawHtmlOrCommentState(rawLine, state) {
+  let inComment = Boolean(state?.inHtmlComment);
+  let rawTag = state?.rawHtmlTag || '';
+  let rest = String(rawLine || '');
+  let maskedRest = maskInlineCodeSpans(rest);
+  let skipLine = inComment || Boolean(rawTag);
+  let openedUnclosedComment = false;
+  let sawPrefixText = false;
+  while (rest) {
+    if (inComment) {
+      const endIdx = rest.indexOf('-->');
+      if (endIdx < 0) return { skipLine: true, inHtmlComment: true, rawHtmlTag: rawTag, openedUnclosedComment };
+      inComment = false;
+      rest = rest.slice(endIdx + 3);
+      maskedRest = maskInlineCodeSpans(rest);
+      if (!rest.trim() && !rawTag) return { skipLine: true, inHtmlComment: false, rawHtmlTag: '' };
+      continue;
+    }
+    if (rawTag) {
+      const closeRe = new RegExp(`<\\/${rawTag}\\s*>`, 'i');
+      const m = rest.match(closeRe);
+      if (!m) return { skipLine: true, inHtmlComment: false, rawHtmlTag: rawTag, openedUnclosedComment };
+      rawTag = '';
+      rest = rest.slice(m.index + m[0].length);
+      maskedRest = maskInlineCodeSpans(rest);
+      if (!rest.trim()) return { skipLine: true, inHtmlComment: false, rawHtmlTag: '' };
+      continue;
+    }
+    const commentIdx = maskedRest.indexOf('<!--');
+    // CommonMark Type 1 raw HTML blocks (<pre>/<script>/<style>) only start at block/line start, never inside list items or prose.
+    const tagMatch = !sawPrefixText ? maskedRest.match(/^ {0,3}<(pre|script|style)(?=[\s>])[^>]*>/i) : null;
+    const tagIdx = tagMatch ? tagMatch.index : -1;
+    if (commentIdx >= 0 && (tagIdx < 0 || commentIdx <= tagIdx)) {
+      const prefix = rest.slice(0, commentIdx);
+      if (prefix.trim()) sawPrefixText = true;
+      const afterStart = rest.slice(commentIdx + 4);
+      const endIdx = afterStart.indexOf('-->');
+      if (endIdx < 0) {
+        openedUnclosedComment = true;
+        return {
+          skipLine: !prefix.trim() && !sawPrefixText,
+          inHtmlComment: true,
+          rawHtmlTag: '',
+          openedUnclosedComment: true,
+          unclosedTail: rest.slice(commentIdx),
+        };
+      }
+      rest = `${prefix}${afterStart.slice(endIdx + 3)}`;
+      maskedRest = maskInlineCodeSpans(rest);
+      continue;
+    }
+    if (tagIdx >= 0) {
+      const tagName = tagMatch[1].toLowerCase();
+      const afterOpen = rest.slice(tagIdx + tagMatch[0].length);
+      const closeRe = new RegExp(`<\\/${tagName}\\s*>`, 'i');
+      const closeM = afterOpen.match(closeRe);
+      if (!closeM) {
+        return {
+          skipLine: !rest.slice(0, tagIdx).trim(),
+          inHtmlComment: false,
+          rawHtmlTag: tagName,
+          openedUnclosedComment: false,
+        };
+      }
+      rest = `${rest.slice(0, tagIdx)}${afterOpen.slice(closeM.index + closeM[0].length)}`;
+      maskedRest = maskInlineCodeSpans(rest);
+      continue;
+    }
+    break;
+  }
+  return { skipLine, inHtmlComment: inComment, rawHtmlTag: rawTag, openedUnclosedComment };
+}
+
+function stripPlainRuleLinesOutsideManagedBlock(existingText, removePlainRuleTexts = []) {
+  const src = String(existingText || '');
+  const targets = new Set(
+    (Array.isArray(removePlainRuleTexts) ? removePlainRuleTexts : [])
+      .map((raw) => sanitizeParsedMarkdownText(raw, 240))
+      .filter(Boolean),
+  );
+  if (!src || targets.size === 0) return src;
+  const matchedRawByTarget = new Map();
+  const range = findManagedBlockRange(src);
+  const lines = src.split(/\r?\n/);
+  const kept = [];
+  let offset = 0;
+  let openFence = null;
+  let htmlState = { inHtmlComment: false, rawHtmlTag: '' };
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const lineStart = offset;
+    const lineEnd = lineStart + line.length;
+    offset = lineEnd + 1;
+    const inManaged = Boolean(range && lineStart >= range.startIdx && lineEnd <= range.blockEnd);
+    if (!inManaged) {
+      let commentStep = { skipLine: false, openedUnclosedComment: false, unclosedTail: '' };
+      if (!openFence) {
+        commentStep = stepRawHtmlOrCommentState(line, htmlState);
+        htmlState = { inHtmlComment: commentStep.inHtmlComment, rawHtmlTag: commentStep.rawHtmlTag };
+        if (commentStep.skipLine) {
+          kept.push(line);
+          continue;
+        }
+      }
+      const fenceStep = stepCodeFenceState(line, openFence);
+      openFence = fenceStep.openFence;
+      if (fenceStep.toggled || openFence || leadingIndentColumns(line) >= 4) {
+        kept.push(line);
+        continue;
+      }
+      const trimmed = line.trim();
+      const plain = trimmed.match(/^[-*]\s+\[([ xX])\]\s+(.+)$/);
+      if (plain && !/<!--\s*slate:rule\s+/i.test(trimmed)) {
+        const bodyForParse = commentStep.openedUnclosedComment && commentStep.unclosedTail
+          ? plain[2].slice(0, Math.max(0, plain[2].length - commentStep.unclosedTail.length))
+          : plain[2];
+        const rawBody = cleanSingleLineText(bodyForParse.replace(/<!--[\s\S]*?-->/g, ''));
+        const parsedText = sanitizeParsedMarkdownText(rawBody, 240);
+        if (parsedText && targets.has(parsedText)) {
+          const isMatch = !matchedRawByTarget.has(parsedText) || matchedRawByTarget.get(parsedText) === rawBody;
+          if (isMatch) {
+            if (!matchedRawByTarget.has(parsedText)) matchedRawByTarget.set(parsedText, rawBody);
+            if (commentStep.openedUnclosedComment && commentStep.unclosedTail) {
+              kept.push(commentStep.unclosedTail);
+            }
+            continue;
+          }
+        }
+      }
+    }
+    kept.push(line);
+  }
+  return kept.join('\n');
+}
+
+function renderRulesMarkdown(rules = [], existingText = '', opts = {}) {
+  const cleanedExisting = stripPlainRuleLinesOutsideManagedBlock(existingText, opts?.removePlainRuleTexts);
   const block = renderRulesManagedBlock(rules);
-  return spliceManagedBlock(existingText, block, [
+  return spliceManagedBlock(cleanedExisting, block, [
     '# Project Rules',
     '',
     '<!-- Managed by DSH-Slate. Use `0.3.x` Rules tab or tool rules to manage. -->',
@@ -904,8 +1085,22 @@ function parseRulesFromMarkdown(mdText) {
   const plainCandidates = [];
   const lines = String(mdText || '').split(/\r?\n/);
   let idx = 0;
+  let openFence = null;
+  let htmlState = { inHtmlComment: false, rawHtmlTag: '' };
   for (const raw of lines) {
-    const line = raw.trim();
+    let commentStep = { skipLine: false, openedUnclosedComment: false, unclosedTail: '' };
+    if (!openFence) {
+      commentStep = stepRawHtmlOrCommentState(raw, htmlState);
+      htmlState = { inHtmlComment: commentStep.inHtmlComment, rawHtmlTag: commentStep.rawHtmlTag };
+      if (commentStep.skipLine) continue;
+    }
+    const fenceStep = stepCodeFenceState(raw, openFence);
+    openFence = fenceStep.openFence;
+    if (fenceStep.toggled || openFence || leadingIndentColumns(raw) >= 4) continue;
+    const rawForParse = commentStep.openedUnclosedComment && commentStep.unclosedTail
+      ? raw.slice(0, Math.max(0, raw.length - commentStep.unclosedTail.length))
+      : raw;
+    const line = rawForParse.trim();
     const m = line.match(/^[-*]\s+\[([ xX])\]\s+(.+?)\s+<!--\s*slate:rule\s+([^>]+?)\s*-->$/);
     if (m) {
       const attrs = parseMetaPairs(m[3]);
@@ -1166,6 +1361,7 @@ export async function syncRepoMarkdownFiles({
   rules,
   sections = ['spec', 'context', 'decision', 'progress', 'rules'],
   openQuestions = [],
+  removePlainRuleTexts = [],
   recordedHashes = null,
   adrRelById = null,
   nowMs = Date.now(),
@@ -1183,7 +1379,7 @@ export async function syncRepoMarkdownFiles({
   if (secSet.has('spec')) specs.push({ relPath: safePaths.spec, section: 'spec', builder: (existing) => renderSpecMarkdown(doc, openQuestions, existing) });
   if (secSet.has('context')) specs.push({ relPath: safePaths.context, section: 'context', builder: (existing) => renderContextMarkdown(doc, existing) });
   if (secSet.has('progress')) specs.push({ relPath: safePaths.progress, section: 'progress', builder: (existing) => renderProgressMarkdown(doc, existing) });
-  if (secSet.has('rules')) specs.push({ relPath: safePaths.rules, section: 'rules', builder: (existing) => renderRulesMarkdown(rules, existing) });
+  if (secSet.has('rules')) specs.push({ relPath: safePaths.rules, section: 'rules', builder: (existing) => renderRulesMarkdown(rules, existing, { removePlainRuleTexts }) });
   if (secSet.has('decision')) {
     const adrDirCheck = await resolveSafeRepoPath(realRoot, safePaths.decision, { allowDirectory: true, allowMarkdownOnly: false });
     if (!adrDirCheck.ok) {

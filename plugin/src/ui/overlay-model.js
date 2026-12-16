@@ -88,6 +88,13 @@ export function ovActionFailureSpec(res) {
       refresh: false,
     };
   }
+  if (reason === 'evidence-mismatch') {
+    return {
+      key: 'overlay.notice.evidenceMismatch',
+      params: { expected: res?.expectedPassCount ?? '?', observed: res?.observedPassed ?? '?' },
+      refresh: false,
+    };
+  }
   if (reason === 'missing-passing-evidence') {
     return {
       key: 'overlay.notice.missingPassingEvidence',

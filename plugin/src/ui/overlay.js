@@ -1044,6 +1044,15 @@ function SlateStatusOverlay({
     );
   };
 
+  const handleDeleteRule = async (rule) => {
+    if (!api?.deleteRule) return;
+    await runAction(
+      `delete-rule:${rule.id}`,
+      (pid) => api.deleteRule({ projectId: pid, ruleId: rule.id }),
+      t('overlay.notice.ruleDeleted')
+    );
+  };
+
   const handleAddRule = async (e) => {
     e.preventDefault();
     const text = ruleInput.trim();
@@ -1761,7 +1770,16 @@ function SlateStatusOverlay({
                   disabled: actionDisabled,
                   'data-slate-toggle-rule': r.id,
                   onClick: () => handleToggleRule(r),
-                }, r.active === false ? t('overlay.action.enable') : t('overlay.action.disable'))
+                }, r.active === false ? t('overlay.action.enable') : t('overlay.action.disable')),
+                api?.deleteRule
+                  ? h('button', {
+                      type: 'button',
+                      className: 'sl-ov-btn',
+                      disabled: actionDisabled,
+                      'data-slate-delete-rule': r.id,
+                      onClick: () => handleDeleteRule(r),
+                    }, t('overlay.action.deleteRule'))
+                  : null
               )
             );
           }),

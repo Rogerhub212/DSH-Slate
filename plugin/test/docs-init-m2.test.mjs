@@ -1049,5 +1049,74 @@ test('M2 Round-3 P1-1 & P1-2: crash rollback matches expectedAfterHash without c
     assert.equal(await readFile(join(repoLegacyTx, 'docs', 'SPEC.md'), 'utf8'), keepLegacySpec, 'legacy snapshot without expectedAfterHash skipped overwrite');
     assert.equal(await readFile(join(repoLegacyTx, 'docs', 'RULES.md'), 'utf8'), keepLegacyRules, 'legacy snapshot without expectedAfterHash skipped delete');
     assert.equal(existsSync(join(legacyStoreDir, 'tx.pending.json')), false, 'legacy tx marker cleaned safely after skip');
+
+    // Astra P1 #3 regression: deleting a merged `repo-file` rule also removes its plain checkbox outside the managed block so it never resurrects on refresh.
+    const dshRuleDel = join(base, 'dsh-rule-del');
+    const repoRuleDel = join(base, 'repo-rule-del');
+    await mkdir(join(repoRuleDel, 'docs'), { recursive: true });
+    await writeFile(join(repoRuleDel, 'docs', 'RULES.md'), '# Handwritten Rules\n\n    - [x] Run regression tests\n\n<pre>\n- [x] Run regression tests\n</pre>\n\n<!--\n- [x] Run regression tests\n-->\n\n10. ~~~md\n    sample\n    ~~~\n\n- ~~~md\n  - [x] Run regression tests\n  ~~~\n\n~~~md\n    ~~~\n- [x] Run regression tests\n~~~\n\n````markdown\n```md\n- [x] Run regression tests\n```\n````\n\n- [x] Run regression tests\n- [x] Run regression tests <!--\n- [x] Hidden comment rule\n-->\n- [x] Protect /srv/alpha\n- [x] Protect /srv/beta\n- [x] Keep notes short\n', 'utf8');
+    const storeRuleDel = createManagedDocStore({ dshHome: dshRuleDel });
+    await storeRuleDel.preloadAll();
+    const pidRuleDel = 'prd00112233445566';
+    const prevRuleDel = await storeRuleDel.inspectRepoInit(pidRuleDel, repoRuleDel, { issueToken: true, progressStrategy: 'keep-root', agentsPolicy: 'untouched', existingDocsPolicy: 'merge', locale: 'en' });
+    assert.equal((await storeRuleDel.commitRepoInit(pidRuleDel, {
+      repoRoot: repoRuleDel,
+      initToken: prevRuleDel.initToken,
+      progressStrategy: prevRuleDel.conflicts.progressStrategy,
+      agentsPolicy: prevRuleDel.conflicts.agentsPolicy,
+      existingDocsPolicy: 'merge',
+      draftDigest: prevRuleDel.draftDigest,
+    })).ok, true);
+    const mergedRules = (await storeRuleDel.readProject(pidRuleDel)).rules;
+    const regRule = mergedRules.find((r) => r.text === 'Run regression tests');
+    assert.ok(regRule?.id);
+    const delMergedRes = await storeRuleDel.deleteRule(pidRuleDel, regRule.id);
+    assert.equal(delMergedRes.ok, true);
+    const protRule = (await storeRuleDel.readProject(pidRuleDel)).rules.find((r) => r.text === 'Protect [path]');
+    assert.ok(protRule?.id);
+    const delProtRes = await storeRuleDel.deleteRule(pidRuleDel, protRule.id);
+    assert.equal(delProtRes.ok, true);
+    const rulesFileAfter = await readFile(join(repoRuleDel, 'docs', 'RULES.md'), 'utf8');
+    assert.equal(rulesFileAfter.includes('    - [x] Run regression tests'), true, '4-space indented code block example preserved');
+    assert.equal(rulesFileAfter.includes('<pre>\n- [x] Run regression tests\n</pre>'), true, '<pre> block example preserved');
+    assert.equal(rulesFileAfter.includes('<!--\n- [x] Run regression tests\n-->'), true, 'multiline HTML comment example preserved');
+    assert.equal(rulesFileAfter.includes('<!--\n- [x] Hidden comment rule\n-->'), true, 'unclosed comment tail on deleted rule line preserved so Hidden stays hidden');
+    assert.equal(rulesFileAfter.includes('- ~~~md\n  - [x] Run regression tests\n  ~~~'), true, 'list-nested fenced code block example preserved');
+    assert.equal(rulesFileAfter.includes('~~~md\n    ~~~\n- [x] Run regression tests\n~~~'), true, '4-space indented closer inside tilde fence did not prematurely close fence');
+    assert.equal(rulesFileAfter.includes('````markdown\n```md\n- [x] Run regression tests\n```\n````'), true, 'nested fenced code block example checkbox preserved');
+    assert.equal(rulesFileAfter.includes('Keep notes short'), true, '10. ~~~md fence closed cleanly so following Keep notes short survived');
+    const outsideTail = rulesFileAfter.split('````markdown\n```md\n- [x] Run regression tests\n```\n````')[1].split('<!-- slate:managed:start -->')[0];
+    assert.equal(
+      outsideTail.includes('Run regression tests'),
+      false,
+      'all duplicate plain lines of deleted repo-file rule removed outside code blocks and comments',
+    );
+    assert.equal(rulesFileAfter.includes('Protect /srv/alpha'), false, 'first colliding sanitized plain rule removed');
+    assert.equal(rulesFileAfter.includes('Protect /srv/beta'), true, 'second distinct raw rule colliding after redaction stays intact');
+    assert.equal(rulesFileAfter.includes('Keep notes short'), true, 'other handwritten rule preserved');
+
+    // Deleting a newly added manual rule with colliding sanitized text MUST NOT delete the outside handwritten line
+    const addedColliding = await storeRuleDel.addRule(pidRuleDel, { text: 'Protect [path]', source: 'manual', active: true });
+    const manualCollidingRule = addedColliding.find((r) => r.source === 'manual' && r.text === 'Protect [path]');
+    assert.ok(manualCollidingRule?.id);
+    const delManualRes = await storeRuleDel.deleteRule(pidRuleDel, manualCollidingRule.id);
+    assert.equal(delManualRes.ok, true);
+    const rulesAfterManualDel = await readFile(join(repoRuleDel, 'docs', 'RULES.md'), 'utf8');
+    assert.equal(rulesAfterManualDel.includes('Protect /srv/beta'), true, 'deleting manual rule never removes outside handwritten repo-file line');
+    await storeRuleDel.refreshDocsPresence(pidRuleDel, [repoRuleDel], { force: true });
+    const snapAfterRefresh = storeRuleDel.getSnapshot({ projectId: pidRuleDel, cwd: repoRuleDel });
+    assert.equal(snapAfterRefresh.rules.some((r) => r.text === 'Run regression tests'), false, 'deleted repo-file rule does not resurrect on refresh');
+    assert.equal(snapAfterRefresh.rules.some((r) => r.text === 'Hidden comment rule'), false, 'commented-out rule never activated after delete');
+    assert.equal(snapAfterRefresh.rules.some((r) => r.text === 'Keep notes short'), true, 'rules after 10. ~~~md nested fence stay intact');
+
+    // Astra Round-10 P1 regression: rules containing `<script>` or `<!--` in inline code or rule prose must not swallow subsequent rules
+    await storeRuleDel.addRule(pidRuleDel, { text: '禁止内联 `<script>` 标签', source: 'manual', active: true });
+    await storeRuleDel.addRule(pidRuleDel, { text: '禁止写入 `<!--` 未闭合注释', source: 'manual', active: true });
+    await storeRuleDel.addRule(pidRuleDel, { text: '提交前运行测试', source: 'manual', active: true });
+    await storeRuleDel.refreshDocsPresence(pidRuleDel, [repoRuleDel], { force: true });
+    const snapAfterInlineTags = storeRuleDel.getSnapshot({ projectId: pidRuleDel, cwd: repoRuleDel });
+    assert.equal(snapAfterInlineTags.rules.some((r) => r.text.includes('禁止内联')), true);
+    assert.equal(snapAfterInlineTags.rules.some((r) => r.text.includes('禁止写入')), true);
+    assert.equal(snapAfterInlineTags.rules.some((r) => r.text === '提交前运行测试'), true);
   });
 });
