@@ -29,7 +29,7 @@ import { resolveWorkspaceRepoRoot } from './docs/repo-docs.js';
 import { emitDecisionSuperseded, sanitizeExportText } from './slate-context.js';
 import { interopContracts, parseArchiveRef, promoteRuleToMem0, readStrataArchive } from './interop.js';
 import { redactSecrets } from './redact.js';
-import { ovExtractFolderInfo, ovSanitizeProjectLabel, ovTextDigest } from './ui/overlay-model.js';
+import { ovDisambiguateProjectEntries, ovExtractFolderInfo, ovSanitizeProjectLabel, ovTextDigest } from './ui/overlay-model.js';
 import { detectParallelFileConflicts, isConflictDismissed } from './handoff/brief.js';
 import { TURN_NOTICE_MAX_CHARS } from './remind/deliver.js';
 
@@ -772,18 +772,26 @@ export function createEngineEndpoints(engine) {
       if (typeof val !== 'string' || !val.trim()) return;
       const trimmed = val.trim();
       addNorm(trimmed);
+      const info = ovExtractFolderInfo(trimmed);
       const label = ovSanitizeProjectLabel(trimmed);
       if (label && label.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(label.toLowerCase())) {
         addNorm(label);
+      }
+      if (info.folder && info.parent) {
+        addNorm(`${info.folder} (${info.parent})`);
       }
     };
     const pushRoot = (rootPath) => {
       if (typeof rootPath !== 'string' || !rootPath.trim()) return;
       const clean = rootPath.trim();
       addNorm(clean);
-      const base = ovExtractFolderInfo(clean).folder || basename(clean.replace(/[\\/]+$/, ''));
+      const info = ovExtractFolderInfo(clean);
+      const base = info.folder || basename(clean.replace(/[\\/]+$/, ''));
       if (base && base.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(base.toLowerCase())) {
         addNorm(base);
+      }
+      if (base && info.parent) {
+        addNorm(`${base} (${info.parent})`);
       }
     };
     const projEntry = engine.projects?.get?.(projectId);
@@ -858,8 +866,14 @@ export function createEngineEndpoints(engine) {
         if (sp?.projectId) recurringSourcePids.push(sp.projectId);
       }
     }
-    await ensureStoredProjects([projectId, ...knownPids, ...recurringSourcePids], storedProjCache);
-    const privateNames = privateNamesForProject(projectId, stateMeta, { snapCache, storedProjCache, cwdsByPid });
+    const allPrivacyPids = [...new Set([projectId, ...knownPids, ...recurringSourcePids])].filter(Boolean);
+    await ensureStoredProjects(allPrivacyPids, storedProjCache);
+    const displayEntries = opts.displayEntries || await resolveProjectDisplayEntries(allPrivacyPids, {
+      snapCache,
+      storedProjCache,
+      getCwdsByPid: () => cwdsByPid,
+    });
+    const privateNames = new Set(privateNamesForProject(projectId, stateMeta, { snapCache, storedProjCache, cwdsByPid }));
     const allRulePrivateNames = new Set(privateNames);
     for (const pid of [...knownPids, ...recurringSourcePids]) {
       if (!pid) continue;
@@ -867,8 +881,19 @@ export function createEngineEndpoints(engine) {
         allRulePrivateNames.add(n);
       }
     }
+    for (const d of displayEntries) {
+      if (!d || d.isFallback) continue;
+      if (d.name && d.name !== d.baseName) {
+        allRulePrivateNames.add(d.name);
+        if (d.projectId === projectId) privateNames.add(d.name);
+        if (d.parent && d.name === `${d.baseName} (${d.parent})` && d.parent.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(d.parent.toLowerCase())) {
+          allRulePrivateNames.add(d.parent);
+          if (d.projectId === projectId) privateNames.add(d.parent);
+        }
+      }
+    }
     return {
-      privateNames,
+      privateNames: [...privateNames],
       allRulePrivateList: [...allRulePrivateNames],
       recurringGroups,
     };
@@ -1027,70 +1052,7 @@ export function createEngineEndpoints(engine) {
   }
 
   function disambiguateProjectEntries(entries) {
-    const baseCounts = new Map();
-    for (const item of entries) {
-      baseCounts.set(item.baseName, (baseCounts.get(item.baseName) || 0) + 1);
-    }
-    const groups = new Map();
-    for (const item of entries) {
-      if (!item.isFallback && (baseCounts.get(item.baseName) || 0) > 1) {
-        if (!groups.has(item.baseName)) groups.set(item.baseName, []);
-        groups.get(item.baseName).push(item);
-      }
-    }
-    const allBaseNames = new Set(entries.map((e) => e.baseName));
-    const claimed = new Set();
-    const provisional = new Array(entries.length);
-    for (let i = 0; i < entries.length; i += 1) {
-      const item = entries[i];
-      if ((baseCounts.get(item.baseName) || 0) === 1) {
-        provisional[i] = item.baseName;
-        claimed.add(item.baseName);
-      }
-    }
-    for (let i = 0; i < entries.length; i += 1) {
-      if (provisional[i] !== undefined) continue;
-      const item = entries[i];
-      const peers = (!item.isFallback ? groups.get(item.baseName) : null) || [];
-      if (!item.isFallback && item.parent && redactSecrets(item.parent) === item.parent) {
-        const parentUnique = peers.filter((p) => p.parent === item.parent).length === 1;
-        const candidate = `${item.baseName} (${item.parent})`;
-        if (parentUnique && !allBaseNames.has(candidate) && !claimed.has(candidate)) {
-          provisional[i] = candidate;
-          claimed.add(candidate);
-          continue;
-        }
-      }
-      const pid = String(item.projectId || '');
-      const lengths = [4, 6, 8, 12, pid.length].filter((n, idx, arr) => n > 0 && arr.indexOf(n) === idx);
-      let chosen = '';
-      for (const len of lengths) {
-        const suffix = pid.slice(-len);
-        const candidate = `${item.baseName} (${suffix})`;
-        const peerSharesSuffix = peers.some((p) => p !== item && String(p.projectId || '').slice(-len) === suffix);
-        if (!peerSharesSuffix && !allBaseNames.has(candidate) && !claimed.has(candidate)) {
-          chosen = candidate;
-          break;
-        }
-      }
-      if (!chosen) {
-        for (const len of lengths) {
-          const candidate = `${item.baseName} (${pid.slice(-len)})`;
-          if (!allBaseNames.has(candidate) && !claimed.has(candidate)) {
-            chosen = candidate;
-            break;
-          }
-        }
-      }
-      if (!chosen) {
-        let n = 2;
-        while (claimed.has(`${item.baseName} (#${n})`)) n += 1;
-        chosen = `${item.baseName} (#${n})`;
-      }
-      provisional[i] = chosen;
-      claimed.add(chosen);
-    }
-    return entries.map((item, i) => ({ projectId: item.projectId, name: provisional[i] }));
+    return ovDisambiguateProjectEntries(entries);
   }
 
   function buildVisibleCwdsByPid() {
@@ -1315,6 +1277,7 @@ export function createEngineEndpoints(engine) {
       storedProjCache,
       cwdsByPid,
       knownPids: [...projectIds],
+      displayEntries,
     });
     const dismissals = state.meta?.conflictDismissals || [];
     const conflicts = detectParallelFileConflicts(projectId, engine.index, now())

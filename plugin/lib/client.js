@@ -810,6 +810,78 @@ function ovSanitizeProjectLabel(raw) {
   }
   return trimmed;
 }
+function ovDisambiguateProjectEntries(entries) {
+  const baseCounts = new Map();
+  for (const item of entries) {
+    baseCounts.set(item.baseName, (baseCounts.get(item.baseName) || 0) + 1);
+  }
+  const groups = new Map();
+  for (const item of entries) {
+    if (!item.isFallback && (baseCounts.get(item.baseName) || 0) > 1) {
+      if (!groups.has(item.baseName)) groups.set(item.baseName, []);
+      groups.get(item.baseName).push(item);
+    }
+  }
+  const allBaseNames = new Set(entries.map((e) => e.baseName));
+  const claimed = new Set();
+  const provisional = new Array(entries.length);
+  for (let i = 0; i < entries.length; i += 1) {
+    const item = entries[i];
+    if ((baseCounts.get(item.baseName) || 0) === 1) {
+      provisional[i] = item.baseName;
+      claimed.add(item.baseName);
+    }
+  }
+  for (let i = 0; i < entries.length; i += 1) {
+    if (provisional[i] !== undefined) continue;
+    const item = entries[i];
+    const peers = (!item.isFallback ? groups.get(item.baseName) : null) || [];
+    if (!item.isFallback && item.parent) {
+      const parentUnique = peers.filter((p) => p.parent === item.parent).length === 1;
+      const candidate = `${item.baseName} (${item.parent})`;
+      if (parentUnique && !allBaseNames.has(candidate) && !claimed.has(candidate)) {
+        provisional[i] = candidate;
+        claimed.add(candidate);
+        continue;
+      }
+    }
+    const pid = String(item.projectId || '');
+    const lengths = [4, 6, 8, 12, pid.length].filter((n, idx, arr) => n > 0 && arr.indexOf(n) === idx);
+    let chosen = '';
+    for (const len of lengths) {
+      const suffix = pid.slice(-len);
+      const candidate = `${item.baseName} (${suffix})`;
+      const peerSharesSuffix = peers.some((p) => p !== item && String(p.projectId || '').slice(-len) === suffix);
+      if (!peerSharesSuffix && !allBaseNames.has(candidate) && !claimed.has(candidate)) {
+        chosen = candidate;
+        break;
+      }
+    }
+    if (!chosen) {
+      for (const len of lengths) {
+        const candidate = `${item.baseName} (${pid.slice(-len)})`;
+        if (!allBaseNames.has(candidate) && !claimed.has(candidate)) {
+          chosen = candidate;
+          break;
+        }
+      }
+    }
+    if (!chosen) {
+      let n = 2;
+      while (claimed.has(`${item.baseName} (#${n})`)) n += 1;
+      chosen = `${item.baseName} (#${n})`;
+    }
+    provisional[i] = chosen;
+    claimed.add(chosen);
+  }
+  return entries.map((item, i) => ({
+    projectId: item.projectId,
+    name: provisional[i],
+    baseName: item.baseName,
+    parent: item.parent || '',
+    isFallback: Boolean(item.isFallback),
+  }));
+}
 function ovProjectDisplayName({ projectId = null, snapshot = null, overlayState = null, fallbackName = '' } = {}) {
   const pid = projectId || overlayState?.projectId || null;
   if (pid && Array.isArray(overlayState?.projects)) {
@@ -818,15 +890,17 @@ function ovProjectDisplayName({ projectId = null, snapshot = null, overlayState 
     if (opName) return opName;
   }
   const latest = snapshot?.latestHandoff;
-  if (pid && latest && latest.projectId === pid) {
-    const latestName = ovSanitizeProjectLabel(latest.projectLabel);
-    if (latestName) return latestName;
-  }
+  const latestName = pid && latest && latest.projectId === pid ? ovSanitizeProjectLabel(latest.projectLabel) : '';
+  let spName = '';
   if (pid && pid !== 'unassigned' && Array.isArray(snapshot?.projects)) {
     const sp = snapshot.projects.find((p) => p && p.projectId === pid);
-    const spName = ovSanitizeProjectLabel(sp?.name);
-    if (spName) return spName;
+    spName = ovSanitizeProjectLabel(sp?.name);
   }
+  if (spName && (!latestName || (spName !== latestName && spName.startsWith(`${latestName} (`)))) {
+    return spName;
+  }
+  if (latestName) return latestName;
+  if (spName) return spName;
   if (pid) {
     return ovAnonymousProjectName(pid, fallbackName);
   }
@@ -1006,7 +1080,7 @@ function ovReinjectTargetSessionId({ projectId = null, currentSessionId = null, 
   if (!cur || cur.projectId !== projectId) return null;
   return cur.id;
 }
-function ovDetectHandoffToast({ snapshot = null, lastSeenId = null, now = Date.now(), fallbackName = 'Project' } = {}) {
+function ovDetectHandoffToast({ snapshot = null, overlayState = null, lastSeenId = null, now = Date.now(), fallbackName = 'Project' } = {}) {
   const h = snapshot?.latestHandoff;
   if (!h || typeof h !== 'object' || !h.id) return null;
   if (h.id === lastSeenId) return null;
@@ -1017,6 +1091,7 @@ function ovDetectHandoffToast({ snapshot = null, lastSeenId = null, now = Date.n
   const projectName = ovProjectDisplayName({
     projectId: h.projectId || null,
     snapshot,
+    overlayState,
     fallbackName,
   });
   return {

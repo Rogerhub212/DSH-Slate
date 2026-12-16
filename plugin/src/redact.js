@@ -35,19 +35,26 @@ const SLATE_SECRET_PATTERNS = [
   [/(--(?:password|passwd|token|api[-_]?key|secret|auth[-_]?token)(?:=|\s+))(?!\[REDACTED\])[^\s"'`]+/gi, '$1[REDACTED]'],
   // `NPM_TOKEN=x`, `OPENAI_API_KEY=x`, `AWS_SECRET=x`, `export GH_TOKEN="x"`
   [/(\b[A-Za-z][A-Za-z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD)\s*=\s*)(?!\[REDACTED\])("[^"]*"|'[^']*'|[^\s"'`]+)/g, '$1[REDACTED]'],
-  [/\bxoxa-[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]'],
+  // Underscore-preceded (`_token`) counterparts for MEM0_SECRET_PATTERNS where `\b` fails.
+  [/(?<=_)(?:sk-|m0sk_|mem0_sk_|psk-)[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]'],
+  [/(?<=_)(?:ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]'],
+  [/(?<=_)(?:AKIA|ASIA)[A-Z0-9]{12,}\b/g, '[REDACTED]'],
+  [/(?<=_)tvly-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED]'],
+  [/(?<=_)AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g, '[REDACTED]'],
+  [/(?<=_)eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, '[REDACTED]'],
+  [/(?<![A-Za-z0-9])xoxa-[A-Za-z0-9_-]{8,}\b/g, '[REDACTED]'],
   // Quoted keys or values (JSON, YAML, .env, code): `"password": "x"`, `'api_key':'x'`, `token = "x"`.
   [
     /((?<![A-Za-z0-9_-])(["']?)(?:api[_-]?key|apikey|secret|client[_-]?secret|secret[_-]?key|private[_-]?key|access[_-]?key|access[_-]?token|refresh[_-]?token|session[_-]?token|auth[_-]?token|id[_-]?token|token|password|passwd|pwd|credentials?)\2\s*[:=]\s*)(["'])(?!\[REDACTED\])((?:(?!\3)[^\\\r\n]|\\.)+)\3/gi,
     '$1$3[REDACTED]$3',
   ],
   // Vendor token prefixes: Stripe, GitLab, npm, Hugging Face, GitHub OAuth / app / user / refresh.
-  [/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}\b/g, '[REDACTED]'],
-  [/\bwhsec_[A-Za-z0-9]{16,}\b/g, '[REDACTED]'],
-  [/\bglpat-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED]'],
-  [/\bnpm_[A-Za-z0-9]{30,}\b/g, '[REDACTED]'],
-  [/\bhf_[A-Za-z0-9]{30,}\b/g, '[REDACTED]'],
-  [/\bgh[osur]_[A-Za-z0-9]{20,}\b/g, '[REDACTED]'],
+  [/(?<![A-Za-z0-9])(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{10,}\b/g, '[REDACTED]'],
+  [/(?<![A-Za-z0-9])whsec_[A-Za-z0-9]{16,}\b/g, '[REDACTED]'],
+  [/(?<![A-Za-z0-9])glpat-[A-Za-z0-9_-]{16,}\b/g, '[REDACTED]'],
+  [/(?<![A-Za-z0-9])npm_[A-Za-z0-9]{30,}\b/g, '[REDACTED]'],
+  [/(?<![A-Za-z0-9])hf_[A-Za-z0-9]{30,}\b/g, '[REDACTED]'],
+  [/(?<![A-Za-z0-9])gh[osur]_[A-Za-z0-9]{20,}\b/g, '[REDACTED]'],
   // `Authorization: Basic x` (Mem0's copy covers Bearer / Token only).
   [/(\b(?:proxy-)?authorization\s*[:=]\s*(?:basic|digest|negotiate|ntlm)\s+)[^\s"']+/gi, '$1[REDACTED]'],
   // `Cookie: a=b; c=d` / `Set-Cookie: ...`: the whole header value.

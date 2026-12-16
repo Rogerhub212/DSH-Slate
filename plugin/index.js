@@ -688,6 +688,7 @@ export function createSlateEngine(ctx, options = {}) {
             rulesCount: Array.isArray(q?.rules) ? q.rules.length : 0,
             suggestionsCount: learnRunner.suggestionsCountFor(pid),
             rulesFileError: Boolean(q?.fileError),
+            repoRoot: managedStore.getSnapshot(pid)?.meta?.repoRoot || projectRootsOf(pid)[0] || '',
           };
         },
         reminders,

@@ -34,6 +34,20 @@ test('§5.6 patterns are all redacted', () => {
   }
 });
 
+test('underscore-prefixed vendor tokens are redacted', () => {
+  for (const sample of [
+    'demo_ghp_0123456789abcdef',
+    'team_github_pat_11ABCDEFG0123456789_abcdefghij',
+    'svc_sk-proj-abcdefghijklmnop1234',
+    'ci_npm_0123456789abcdef0123456789abcdef',
+    'app_gho_0123456789abcdef0123',
+  ]) {
+    const out = redactSecrets(sample);
+    assert.notEqual(out, sample, `must redact ${sample}`);
+    assert.ok(out.includes('[REDACTED]'), `must include [REDACTED] for ${sample}`);
+  }
+});
+
 test('plain text is left alone', () => {
   for (const text of ['npm test', 'the bearer of this letter', '密码是什么', 'git status', 'TOKEN_COUNT is 5']) {
     assert.equal(redactSecrets(text), text);

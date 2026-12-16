@@ -882,6 +882,33 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       assert.equal(credNameB, 'app (team)');
       assert.notEqual(credNameA, credNameB);
 
+      // R8 P1-2 & P1-3: underscore-prefixed token paths + disambiguating parent dir scrubbing before Mem0 promotion
+      const pidR8SecBase = 'p8000000000000001';
+      const pidR8SecPar = 'p8000000000000002';
+      const pidR8Beta = 'p8000000000000003';
+      mem0Engine.projects.set(pidR8SecBase, { name: '/a/demo_ghp_0123456789abcdef', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR8SecPar, { name: '/team_ghp_0123456789abcdef/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR8Beta, { name: '/Beta/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      await mem0Engine.managedStore.addRule(pidR8Beta, { id: 'r_r8_1', text: 'Fix api (Beta) and Beta', source: 'manual', active: true });
+      const r8Ov = await mem0Engine.endpoints.getOverlayState({ projectId: pidR8Beta });
+      const r8SecBaseName = r8Ov.projects.find((p) => p.projectId === pidR8SecBase)?.name || '';
+      const r8SecParName = r8Ov.projects.find((p) => p.projectId === pidR8SecPar)?.name || '';
+      const r8BetaName = r8Ov.projects.find((p) => p.projectId === pidR8Beta)?.name || '';
+      assert.equal(r8SecBaseName.includes('ghp_'), false, 'underscore-prefixed secret basename must fall back cleanly');
+      assert.equal(r8SecParName.includes('ghp_'), false, 'underscore-prefixed secret parent must not be used in disambiguation');
+      assert.equal(r8BetaName, 'api (Beta)');
+      const r8Rule = r8Ov.rules.find((r) => r.id === 'r_r8_1');
+      assert.equal(r8Rule?.text, 'Fix [project] and [project]', 'disambiguated display name and parent dir must be scrubbed');
+      promotedPayload = null;
+      const r8Prom = await mem0Engine.endpoints.promoteRuleToMem0({
+        projectId: pidR8Beta,
+        ruleId: 'r_r8_1',
+        expectedTextDigest: ovTextDigest(r8Rule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(r8Prom.ok, true);
+      assert.equal(promotedPayload?.text, 'Fix [project] and [project]', 'Mem0 must not receive disambiguated parent directory Beta');
+
       mem0Engine.dispose();
     } finally {
       rmSync(mem0Dir, { recursive: true, force: true });

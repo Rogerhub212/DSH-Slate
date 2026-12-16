@@ -438,3 +438,54 @@ test('Issue #62: overlay-model display names & client body portal fallback', asy
     else globalThis.ReactDOM = prevReactDOM;
   }
 });
+
+test('R8 P1-1 & P2-4: snapshot redacts secrets in project names/handoff and disambiguates duplicate project toast labels', () => {
+  const now = 1700000000000;
+  const snapSecret = buildSnapshotBody({
+    records: [],
+    extraProjectIds: ['p_sec_111111'],
+    projects: new Map([['p_sec_111111', { name: '/clients/ghp_0123456789abcdef', kind: 'git' }]]),
+    settings: { ...DEFAULT_SETTINGS },
+    capabilities: {},
+    now,
+    reconciledAt: now,
+    eventAt: now,
+    latestHandoff: {
+      id: 'ho_sec',
+      projectId: 'p_sec_111111',
+      projectLabel: '/clients/ghp_0123456789abcdef',
+      sessionId: 's_sec',
+      at: now,
+      backfilled: false,
+    },
+  });
+  assert.equal(snapSecret.projects.find((p) => p.projectId === 'p_sec_111111')?.name, '');
+  assert.equal(snapSecret.latestHandoff.projectLabel.includes('ghp_'), false);
+  assert.equal(snapSecret.latestHandoff.projectLabel, 'Project 111111');
+
+  const snapDup = buildSnapshotBody({
+    records: [],
+    extraProjectIds: ['p_alpha_aaaa', 'p_beta_bbbb'],
+    projects: new Map([
+      ['p_alpha_aaaa', { name: '/Alpha/api', kind: 'git' }],
+      ['p_beta_bbbb', { name: '/Beta/api', kind: 'git' }],
+    ]),
+    settings: { ...DEFAULT_SETTINGS },
+    capabilities: {},
+    now,
+    reconciledAt: now,
+    eventAt: now,
+    latestHandoff: {
+      id: 'ho_beta',
+      projectId: 'p_beta_bbbb',
+      sessionId: 's_beta',
+      at: now,
+      backfilled: false,
+    },
+  });
+  assert.equal(snapDup.projects.find((p) => p.projectId === 'p_alpha_aaaa')?.name, 'api (Alpha)');
+  assert.equal(snapDup.projects.find((p) => p.projectId === 'p_beta_bbbb')?.name, 'api (Beta)');
+  assert.equal(snapDup.latestHandoff.projectLabel, 'api (Beta)');
+  const toast = ovDetectHandoffToast({ snapshot: snapDup, lastSeenId: null, now });
+  assert.equal(toast?.projectName, 'api (Beta)');
+});
