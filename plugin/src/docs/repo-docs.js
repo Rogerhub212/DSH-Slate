@@ -1117,13 +1117,15 @@ export async function rollbackRepoWrites(repoRoot, appliedSnapshots = [], opts =
         throw new Error(`Unsafe rollback target (${check.reason})`);
       }
       const liveSnap = await openNoFollowRead(check.abs);
-      if (opts.onlyIfCurrentMatchesAfterHash === true && 'expectedAfterHash' in snap) {
-        if (liveSnap.hash !== snap.expectedAfterHash) {
+      if (opts.onlyIfCurrentMatchesAfterHash === true) {
+        if (!('expectedAfterHash' in snap) || snap.expectedAfterHash === undefined || liveSnap.hash !== snap.expectedAfterHash) {
           skipped += 1;
           continue;
         }
       }
-      const expectedBefore = 'expectedAfterHash' in snap ? snap.expectedAfterHash : liveSnap.hash;
+      const expectedBefore = opts.onlyIfCurrentMatchesAfterHash === true
+        ? snap.expectedAfterHash
+        : ('expectedAfterHash' in snap && snap.expectedAfterHash !== undefined ? snap.expectedAfterHash : liveSnap.hash);
       if (!snap.existed) {
         await removeSafeRepoFile(realRoot, check.rel, { expectedBeforeHash: expectedBefore });
       } else {

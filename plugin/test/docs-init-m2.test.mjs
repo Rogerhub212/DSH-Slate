@@ -865,7 +865,15 @@ test('M2 Round-2 P1 #2/#3 & #5a: internal store commit failure rollback + crash 
     await writeFile(txPath, JSON.stringify({
       version: 1,
       committed: false,
-      repoRollback: { repoRoot: repoFail, snapshots: [{ rel: 'docs/SPEC.md', existed: true, beforeText: cleanSpecBeforeCrash }] },
+      repoRollback: {
+        repoRoot: repoFail,
+        snapshots: [{
+          rel: 'docs/SPEC.md',
+          existed: true,
+          beforeText: cleanSpecBeforeCrash,
+          expectedAfterHash: sha256Text('# CORRUPTED HALF WRITE\n'),
+        }],
+      },
     }), 'utf8');
     const storeRecovered = createManagedDocStore({ dshHome: dshFail });
     await storeRecovered.preloadAll();
@@ -1010,5 +1018,36 @@ test('M2 Round-3 P1-1 & P1-2: crash rollback matches expectedAfterHash without c
     });
     assert.equal(ackDel.ok, true);
     assert.equal(ackDel.doc.decision.some((d) => d.id === 'dec_custom_sqlite'), false, 'deleting custom ADR file removes its decision on ack');
+
+    // Round-4 regression: legacy tx.pending.json WITHOUT expectedAfterHash MUST skip recovery instead of overwriting/deleting disk files
+    const dshLegacyTx = join(base, 'dsh-legacy-tx');
+    const repoLegacyTx = join(base, 'repo-legacy-tx');
+    await mkdir(join(repoLegacyTx, 'docs', 'adr'), { recursive: true });
+    await writeFile(join(repoLegacyTx, 'docs', '.slate.json'), JSON.stringify({ version: 1 }), 'utf8');
+    const keepLegacySpec = '# SPEC\n- External edit must stay intact\n';
+    const keepLegacyRules = '# RULES\n- Independent file must not be deleted\n';
+    await writeFile(join(repoLegacyTx, 'docs', 'SPEC.md'), keepLegacySpec, 'utf8');
+    await writeFile(join(repoLegacyTx, 'docs', 'RULES.md'), keepLegacyRules, 'utf8');
+    const pidLegacy = 'p1010202030304040';
+    const legacyStoreDir = join(dshLegacyTx, 'storages', 'dsh-slate', 'v3', 'docs', pidLegacy);
+    await mkdir(legacyStoreDir, { recursive: true });
+    await writeFile(join(legacyStoreDir, 'meta.json'), JSON.stringify({ version: 1, projectId: pidLegacy, mode: 'docs', repoRoot: repoLegacyTx }), 'utf8');
+    await writeFile(join(legacyStoreDir, 'doc.json'), JSON.stringify({ version: 1, spec: [], context: [], decision: [], progress: [] }), 'utf8');
+    await writeFile(join(legacyStoreDir, 'tx.pending.json'), JSON.stringify({
+      version: 1,
+      committed: false,
+      repoRollback: {
+        repoRoot: repoLegacyTx,
+        snapshots: [
+          { rel: 'docs/SPEC.md', existed: true, beforeText: '# SPEC\n- Stale snapshot without expectedAfterHash\n' },
+          { rel: 'docs/RULES.md', existed: false, beforeText: null },
+        ],
+      },
+    }), 'utf8');
+    const storeLegacy = createManagedDocStore({ dshHome: dshLegacyTx });
+    await storeLegacy.preloadAll();
+    assert.equal(await readFile(join(repoLegacyTx, 'docs', 'SPEC.md'), 'utf8'), keepLegacySpec, 'legacy snapshot without expectedAfterHash skipped overwrite');
+    assert.equal(await readFile(join(repoLegacyTx, 'docs', 'RULES.md'), 'utf8'), keepLegacyRules, 'legacy snapshot without expectedAfterHash skipped delete');
+    assert.equal(existsSync(join(legacyStoreDir, 'tx.pending.json')), false, 'legacy tx marker cleaned safely after skip');
   });
 });
