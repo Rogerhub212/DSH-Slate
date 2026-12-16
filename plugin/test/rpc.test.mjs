@@ -1116,6 +1116,15 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       assert.equal(r12Prom.ok, true);
       assert.equal(r12PromotedText, 'Verify [project]');
 
+      // R13 P1-3: user-only URL credentials and URL query-parameter secrets must not leak as project labels
+      const pidR13UserUrl = 'p9300000000130001';
+      const pidR13QueryUrl = 'p9300000000130002';
+      mem0Engine.projects.set(pidR13UserUrl, { name: 'https://private-token@github.com', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR13QueryUrl, { name: 'https://git.example.com/team?token=supersecret', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const r13Ov = await mem0Engine.endpoints.getOverlayState({ projectId: pidR13UserUrl });
+      assert.equal(r13Ov.projects.find((p) => p.projectId === pidR13UserUrl)?.name, `Project ${pidR13UserUrl.slice(-6)}`);
+      assert.equal(r13Ov.projects.find((p) => p.projectId === pidR13QueryUrl)?.name, `Project ${pidR13QueryUrl.slice(-6)}`);
+
       mem0Engine.dispose();
     } finally {
       rmSync(mem0Dir, { recursive: true, force: true });

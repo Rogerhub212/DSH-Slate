@@ -207,17 +207,27 @@ export function ovDisambiguateProjectEntries(entries) {
 
 export function ovProjectDisplayName({ projectId = null, snapshot = null, overlayState = null, fallbackName = '' } = {}) {
   const pid = projectId || overlayState?.projectId || null;
+  const trustedOrSanitized = (raw, alreadySanitized) => {
+    if (typeof raw !== 'string') return '';
+    const trimmed = raw.trim();
+    if (!trimmed) return '';
+    if (alreadySanitized && !/[\\/]/.test(trimmed) && trimmed !== '.' && trimmed !== '..' && trimmed !== '~') {
+      return trimmed;
+    }
+    return ovSanitizeProjectLabel(trimmed);
+  };
   if (pid && Array.isArray(overlayState?.projects)) {
     const op = overlayState.projects.find((p) => p && p.projectId === pid);
-    const opName = ovSanitizeProjectLabel(op?.name);
+    const opName = trustedOrSanitized(op?.name, true);
     if (opName) return opName;
   }
+  const snapSanitized = snapshot?.v === 3;
   const latest = snapshot?.latestHandoff;
-  const latestName = pid && latest && latest.projectId === pid ? ovSanitizeProjectLabel(latest.projectLabel) : '';
+  const latestName = pid && latest && latest.projectId === pid ? trustedOrSanitized(latest.projectLabel, snapSanitized) : '';
   let spName = '';
   if (pid && pid !== 'unassigned' && Array.isArray(snapshot?.projects)) {
     const sp = snapshot.projects.find((p) => p && p.projectId === pid);
-    spName = ovSanitizeProjectLabel(sp?.name);
+    spName = trustedOrSanitized(sp?.name, snapSanitized);
   }
   if (spName && (!latestName || (spName !== latestName && spName.startsWith(`${latestName} (`)))) {
     return spName;

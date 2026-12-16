@@ -32,11 +32,14 @@ const MEM0_SECRET_PATTERNS = [
 
 const SLATE_SECRET_PATTERNS = [
   // `--password=x`, `--token x`, `--token="x"`, `--api-key=x`, `--secret=x`
-  [/(--(?:password|passwd|token|api[-_]?key|secret|auth[-_]?token)(?:=|\s+))(?!(?:["']?)\[REDACTED\])("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"'`]+)/gi, '$1[REDACTED]'],
+  [/(--(?:password|passwd|token|api[-_]?key|secret|auth[-_]?token)(?:=|\s+))(?!(?:["']?)\[REDACTED\](?:["']?)(?:$|\s))("(?:[^"\\]|\\.)*"|'(?:\\'(?=[^']*')|[^'])*'|[^\s"'`]+)/gi, '$1[REDACTED]'],
   // `NPM_TOKEN=x`, `OPENAI_API_KEY=x`, `AWS_SECRET=x`, `_API_TOKEN="x"`, `export GH_TOKEN="x"`
-  [/((?<![A-Za-z0-9])[A-Za-z_][A-Za-z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD)\s*=\s*)(?!(?:["']?)\[REDACTED\])("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\s"'`]+)/g, '$1[REDACTED]'],
-  // URL credentials including empty-username (`redis://:pass@host`) and underscore-prefixed (`demo_https://...`) forms.
+  [/((?<![A-Za-z0-9])[A-Za-z_][A-Za-z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD)\s*=\s*)(?!(?:["']?)\[REDACTED\](?:["']?)(?:$|\s))("(?:[^"\\]|\\.)*"|'(?:\\'(?=[^']*')|[^'])*'|[^\s"'`]+)/g, '$1[REDACTED]'],
+  // URL credentials including empty-username (`redis://:pass@host`), token-only userinfo (`https://token@github.com`), and underscore-prefixed (`demo_https://...`) forms.
   [/(?<![A-Za-z0-9])([a-z][a-z0-9+.-]*:\/\/(?:[^\s:/@]+)?:)[^\s@/]+(@)/gi, '$1[REDACTED]$2'],
+  [/(?<![A-Za-z0-9])([a-z][a-z0-9+.-]*:\/\/)(?!\[REDACTED\]@)[^\s:/@]+(@[^\s"'`]+)/gi, '$1[REDACTED]$2'],
+  // URL query-parameter secrets (`?token=...`, `&api_key=...`, etc.).
+  [/(?<![A-Za-z0-9])([a-z][a-z0-9+.-]*:\/\/[^\s"'`]*?[?&](?:api[_-]?key|apikey|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|id[_-]?token|token|secret|password|passwd|pwd|key|credential)=)(?!\[REDACTED\])[^&\s"'`#]+/gi, '$1[REDACTED]'],
   // Underscore-boundary (`_token` / `token_`) counterparts where `\b` fails around `_`.
   [/(?<![A-Za-z0-9])(?:sk-|m0sk_|mem0_sk_|psk-)[A-Za-z0-9_-]{8,}(?![A-Za-z0-9])/g, '[REDACTED]'],
   [/(?<![A-Za-z0-9])(?:ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{8,}(?![A-Za-z0-9])/g, '[REDACTED]'],
