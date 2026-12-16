@@ -1002,6 +1002,63 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       assert.equal(r10DocsProm.ok, true);
       assert.equal(docsPromotedText, 'Deploy [project]', 'docsPath-derived project name must be scrubbed before Mem0');
 
+      // R11 P1-1/P1-2 & P2-3/P2-4: underscore-prefixed URL credentials, quoted CLI flag credentials, uncorrupted mutedRules.key, and recurring peer disambiguation parity
+      const pidR11DemoUrl = 'p9100000000110001';
+      const pidR11Flag = 'p9100000000110002';
+      const pidR11Alpha = 'p9100000000000003';
+      const pidR11Beta = 'p9100000000000004';
+      mem0Engine.projects.set(pidR11DemoUrl, { name: 'demo_redis://:fakepass@host', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR11Flag, { name: '--token="abc/def123"', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const r11CheckOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidR11DemoUrl });
+      assert.equal(r11CheckOv.projects.find((p) => p.projectId === pidR11DemoUrl)?.name, `Project ${pidR11DemoUrl.slice(-6)}`);
+      assert.equal(r11CheckOv.projects.find((p) => p.projectId === pidR11Flag)?.name, `Project ${pidR11Flag.slice(-6)}`);
+
+      let r11PromotedText = '';
+      const r11State = {
+        meta: { mutedRules: [{ key: 'rule:rule_ext_12345678', ruleId: 'rule_ext_12345678' }] },
+        rules: [{ id: 'rule_ext_12345678', text: 'Verify Alpha' }],
+      };
+      const pidR11Ext = 'p9100000000000005';
+      const r11Rpc = createEngineEndpoints({
+        index: new Map(),
+        projects: new Map([[pidR11Alpha, { name: '/work/Alpha/Repo' }], [pidR11Ext, { name: 'ext' }]]),
+        store: { readProject: async (pid) => (pid === pidR11Beta ? { name: '/work/Beta/Repo' } : null) },
+        ctx: {
+          get: (n) => (n === 'mem0Sync'
+            ? {
+                version: 1,
+                available: () => true,
+                async promoteRule(p) {
+                  r11PromotedText = p.text;
+                  return { ok: true, event: 'ADD', id: 'mem_r11_1' };
+                },
+              }
+            : undefined),
+        },
+        managedStore: {
+          getSnapshot: () => r11State,
+          isManaged: () => true,
+          getAutonomy: () => 'default',
+          readProject: async () => r11State,
+          findRecurringRules: () => [{
+            text: 'Verify Alpha',
+            sourceProjects: [pidR11Alpha, pidR11Beta].map((projectId) => ({ projectId, ruleId: 'rule_ext_12345678' })),
+          }],
+        },
+      });
+      const r11Ov = await r11Rpc.getOverlayState({ projectId: pidR11Alpha });
+      assert.equal(r11Ov.mutedRules[0]?.key, 'rule:rule_ext_12345678', 'mutedRules.key must not be corrupted by ext project name');
+      const r11Rule = r11Ov.rules.find((r) => r.id === 'rule_ext_12345678');
+      assert.equal(r11Rule?.text, 'Verify [project]', 'recurring source peer Beta/Repo must disambiguate Alpha/Repo in getOverlayState too');
+      const r11Prom = await r11Rpc.promoteRuleToMem0({
+        projectId: pidR11Alpha,
+        ruleId: 'rule_ext_12345678',
+        expectedTextDigest: ovTextDigest(r11Rule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(r11Prom.ok, true);
+      assert.equal(r11PromotedText, 'Verify [project]');
+
       mem0Engine.dispose();
     } finally {
       rmSync(mem0Dir, { recursive: true, force: true });

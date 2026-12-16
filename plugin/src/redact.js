@@ -31,12 +31,12 @@ const MEM0_SECRET_PATTERNS = [
 ];
 
 const SLATE_SECRET_PATTERNS = [
-  // `--password=x`, `--token x`, `--api-key=x`, `--secret=x`
-  [/(--(?:password|passwd|token|api[-_]?key|secret|auth[-_]?token)(?:=|\s+))(?!\[REDACTED\])[^\s"'`]+/gi, '$1[REDACTED]'],
+  // `--password=x`, `--token x`, `--token="x"`, `--api-key=x`, `--secret=x`
+  [/(--(?:password|passwd|token|api[-_]?key|secret|auth[-_]?token)(?:=|\s+))(?!(?:["']?)\[REDACTED\])("[^"]*"|'[^']*'|[^\s"'`]+)/gi, '$1[REDACTED]'],
   // `NPM_TOKEN=x`, `OPENAI_API_KEY=x`, `AWS_SECRET=x`, `export GH_TOKEN="x"`
   [/(\b[A-Za-z][A-Za-z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD)\s*=\s*)(?!\[REDACTED\])("[^"]*"|'[^']*'|[^\s"'`]+)/g, '$1[REDACTED]'],
-  // Empty-username URL credentials (e.g. `redis://:pass@host`, `https://:pass@host/api`).
-  [/(\b[a-z][a-z0-9+.-]*:\/\/:)[^\s@/]+(@)/gi, '$1[REDACTED]$2'],
+  // URL credentials including empty-username (`redis://:pass@host`) and underscore-prefixed (`demo_https://...`) forms.
+  [/(?<![A-Za-z0-9])([a-z][a-z0-9+.-]*:\/\/(?:[^\s:/@]+)?:)[^\s@/]+(@)/gi, '$1[REDACTED]$2'],
   // Underscore-boundary (`_token` / `token_`) counterparts where `\b` fails around `_`.
   [/(?<![A-Za-z0-9])(?:sk-|m0sk_|mem0_sk_|psk-)[A-Za-z0-9_-]{8,}(?![A-Za-z0-9])/g, '[REDACTED]'],
   [/(?<![A-Za-z0-9])(?:ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{8,}(?![A-Za-z0-9])/g, '[REDACTED]'],

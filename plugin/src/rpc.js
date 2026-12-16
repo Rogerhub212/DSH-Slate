@@ -677,8 +677,8 @@ export function createEngineEndpoints(engine) {
   function sanitizeMutedRuleForOverlay(m, privateNames = []) {
     if (!m || typeof m !== 'object') return null;
     return {
-      key: cleanOverlayText(m.key ?? '', 120, privateNames),
-      ...(m.ruleId ? { ruleId: safeOverlayId(m.ruleId, 80, privateNames) } : {}),
+      key: safeOverlayId(m.key ?? '', 120),
+      ...(m.ruleId ? { ruleId: safeOverlayId(m.ruleId, 80) } : {}),
       ...(m.reason ? { reason: cleanOverlayText(m.reason, 80, privateNames) } : {}),
       kind: m.kind === 'handoff' ? 'handoff' : 'reminder',
       summary: cleanOverlayText(m.summary ?? '', 160, privateNames),
@@ -874,11 +874,17 @@ export function createEngineEndpoints(engine) {
     }
     const allPrivacyPids = [...new Set([projectId, ...knownPids, ...recurringSourcePids])].filter(Boolean);
     await ensureStoredProjects(allPrivacyPids, storedProjCache);
-    const displayEntries = opts.displayEntries || await resolveProjectDisplayEntries(allPrivacyPids, {
-      snapCache,
-      storedProjCache,
-      getCwdsByPid: () => cwdsByPid,
-    });
+    const optDisplayIds = Array.isArray(opts.displayEntries)
+      ? new Set(opts.displayEntries.map((d) => d?.projectId).filter(Boolean))
+      : null;
+    const canReuseDisplayEntries = optDisplayIds && allPrivacyPids.every((pid) => optDisplayIds.has(pid));
+    const displayEntries = canReuseDisplayEntries
+      ? opts.displayEntries
+      : await resolveProjectDisplayEntries(allPrivacyPids, {
+          snapCache,
+          storedProjCache,
+          getCwdsByPid: () => cwdsByPid,
+        });
     const privateNames = new Set(privateNamesForProject(projectId, stateMeta, { snapCache, storedProjCache, cwdsByPid }));
     const allRulePrivateNames = new Set(privateNames);
     for (const pid of [...knownPids, ...recurringSourcePids]) {

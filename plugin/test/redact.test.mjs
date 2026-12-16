@@ -47,6 +47,10 @@ test('underscore-prefixed vendor tokens are redacted', () => {
     'demo_AIza' + 'A'.repeat(35) + '_backup',
     'redis://:fakepass@host',
     'https://:my_secret@internal.example/api',
+    'demo_redis://:fakepass@host',
+    'demo_https://user:fakepass@host',
+    '--token="abc/def123"',
+    "--password='abc/def123'",
   ]) {
     const out = redactSecrets(sample);
     assert.notEqual(out, sample, `must redact ${sample}`);
