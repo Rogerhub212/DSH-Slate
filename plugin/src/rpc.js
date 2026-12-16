@@ -873,18 +873,31 @@ export function createEngineEndpoints(engine) {
       }
     }
     const allPrivacyPids = [...new Set([projectId, ...knownPids, ...recurringSourcePids])].filter(Boolean);
+    const knownPrivacyPids = [...new Set([projectId, ...knownPids])].filter(Boolean);
     await ensureStoredProjects(allPrivacyPids, storedProjCache);
     const optDisplayIds = Array.isArray(opts.displayEntries)
       ? new Set(opts.displayEntries.map((d) => d?.projectId).filter(Boolean))
       : null;
-    const canReuseDisplayEntries = optDisplayIds && allPrivacyPids.every((pid) => optDisplayIds.has(pid));
-    const displayEntries = canReuseDisplayEntries
-      ? opts.displayEntries
-      : await resolveProjectDisplayEntries(allPrivacyPids, {
+    const canReuseForAll = optDisplayIds && allPrivacyPids.every((pid) => optDisplayIds.has(pid));
+    const displaySets = [];
+    if (canReuseForAll) {
+      displaySets.push(opts.displayEntries);
+    } else {
+      displaySets.push(await resolveProjectDisplayEntries(allPrivacyPids, {
+        snapCache,
+        storedProjCache,
+        getCwdsByPid: () => cwdsByPid,
+      }));
+      if (optDisplayIds && knownPrivacyPids.every((pid) => optDisplayIds.has(pid))) {
+        displaySets.push(opts.displayEntries);
+      } else if (knownPrivacyPids.length < allPrivacyPids.length) {
+        displaySets.push(await resolveProjectDisplayEntries(knownPrivacyPids, {
           snapCache,
           storedProjCache,
           getCwdsByPid: () => cwdsByPid,
-        });
+        }));
+      }
+    }
     const privateNames = new Set(privateNamesForProject(projectId, stateMeta, { snapCache, storedProjCache, cwdsByPid }));
     const allRulePrivateNames = new Set(privateNames);
     for (const pid of [...knownPids, ...recurringSourcePids]) {
@@ -899,18 +912,20 @@ export function createEngineEndpoints(engine) {
       const collapsed = str.replace(/\s+/g, ' ').trim();
       if (collapsed) set.add(collapsed);
     };
-    for (const d of displayEntries) {
-      if (!d || d.isFallback) continue;
-      if (d.baseName && d.baseName.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(d.baseName.toLowerCase())) {
-        addNormTo(allRulePrivateNames, d.baseName);
-        if (d.projectId === projectId) addNormTo(privateNames, d.baseName);
-      }
-      if (d.name && d.name !== d.baseName) {
-        addNormTo(allRulePrivateNames, d.name);
-        if (d.projectId === projectId) addNormTo(privateNames, d.name);
-        if (d.parent && d.name === `${d.baseName} (${d.parent})` && d.parent.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(d.parent.toLowerCase())) {
-          addNormTo(allRulePrivateNames, d.parent);
-          if (d.projectId === projectId) addNormTo(privateNames, d.parent);
+    for (const displayEntries of displaySets) {
+      for (const d of displayEntries) {
+        if (!d || d.isFallback) continue;
+        if (d.baseName && d.baseName.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(d.baseName.toLowerCase())) {
+          addNormTo(allRulePrivateNames, d.baseName);
+          if (d.projectId === projectId) addNormTo(privateNames, d.baseName);
+        }
+        if (d.name && d.name !== d.baseName) {
+          addNormTo(allRulePrivateNames, d.name);
+          if (d.projectId === projectId) addNormTo(privateNames, d.name);
+          if (d.parent && d.name === `${d.baseName} (${d.parent})` && d.parent.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(d.parent.toLowerCase())) {
+            addNormTo(allRulePrivateNames, d.parent);
+            if (d.projectId === projectId) addNormTo(privateNames, d.parent);
+          }
         }
       }
     }

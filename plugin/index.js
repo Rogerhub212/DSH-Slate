@@ -59,11 +59,10 @@ export function createSlateEngine(ctx, options = {}) {
   const rawStore = options.store || createSlateStore({ dshHome: options.dshHome });
   const persistedProjectNames = new Map();
   const rememberPersistedName = (pid, st) => {
-    if (pid && st && typeof st.name === 'string') {
-      const trimmed = st.name.trim();
-      if (trimmed) persistedProjectNames.set(pid, trimmed);
-      else persistedProjectNames.delete(pid);
-    }
+    if (!pid) return;
+    const trimmed = typeof st?.name === 'string' ? st.name.trim() : '';
+    if (trimmed) persistedProjectNames.set(pid, trimmed);
+    else persistedProjectNames.delete(pid);
   };
   const store = rawStore ? {
     ...rawStore,
@@ -684,6 +683,7 @@ export function createSlateEngine(ctx, options = {}) {
         const active = detectParallelFileConflicts(pid, index, tNow).filter((c) => !isConflictDismissed(c, dismissals));
         m1Conflicts += active.length;
       }
+      let snapshotGrouped = null;
       return buildSnapshotBody({
         records: index.values(),
         projects,
@@ -704,6 +704,10 @@ export function createSlateEngine(ctx, options = {}) {
           const mode = manualModeOf(pid);
           const detectedMode = detectedModeOf(pid);
           const effectiveMode = effectiveProjectMode(mode, detectedMode, q?.projectMode?.() || null);
+          const snap = managedStore.getSnapshot(pid);
+          const repoRoot = snap?.meta?.repoRoot
+            || projectRootsOf(pid, snapshotGrouped || (snapshotGrouped = cwdsByProject([...index.values()])))[0]
+            || '';
           return {
             mode,
             detectedMode,
@@ -712,8 +716,8 @@ export function createSlateEngine(ctx, options = {}) {
             suggestionsCount: learnRunner.suggestionsCountFor(pid),
             rulesFileError: Boolean(q?.fileError),
             persistedName: persistedProjectNames.get(pid) || '',
-            name: managedStore.getSnapshot(pid)?.meta?.name || '',
-            repoRoot: managedStore.getSnapshot(pid)?.meta?.repoRoot || projectRootsOf(pid)[0] || '',
+            name: snap?.meta?.name || '',
+            repoRoot,
           };
         },
         reminders,

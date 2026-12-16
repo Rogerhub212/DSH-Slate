@@ -1059,6 +1059,63 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       assert.equal(r11Prom.ok, true);
       assert.equal(r11PromotedText, 'Verify [project]');
 
+      // R12 P1-1/P1-2/P1-3: escaped quote CLI secret, underscore-leading env var, and visible dropdown parent retention with extra recurring peer
+      const pidR12Esc = 'p9200000000120001';
+      const pidR12Env = 'p9200000000120002';
+      const pidR12Alpha = 'p9200000000000003';
+      const pidR12Beta = 'p9200000000000004';
+      const pidR12Extra = 'p9200000000000005';
+      mem0Engine.projects.set(pidR12Esc, { name: '--token="abc\\"secretSuffix"', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR12Env, { name: '_API_TOKEN=abc/def123', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const r12CheckOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidR12Esc });
+      assert.equal(r12CheckOv.projects.find((p) => p.projectId === pidR12Esc)?.name, `Project ${pidR12Esc.slice(-6)}`);
+      assert.equal(r12CheckOv.projects.find((p) => p.projectId === pidR12Env)?.name, `Project ${pidR12Env.slice(-6)}`);
+
+      let r12PromotedText = '';
+      const r12State = { rules: [{ id: 'rule_r12_1', text: 'Verify Alpha' }] };
+      const r12Rpc = createEngineEndpoints({
+        index: new Map(),
+        projects: new Map([
+          [pidR12Alpha, { name: '/work/Alpha/Repo' }],
+          [pidR12Beta, { name: '/work/Beta/Repo' }],
+        ]),
+        store: { readProject: async (pid) => (pid === pidR12Extra ? { name: '/other/Alpha/Repo' } : null) },
+        ctx: {
+          get: (n) => (n === 'mem0Sync'
+            ? {
+                version: 1,
+                available: () => true,
+                async promoteRule(p) {
+                  r12PromotedText = p.text;
+                  return { ok: true, event: 'ADD', id: 'mem_r12_1' };
+                },
+              }
+            : undefined),
+        },
+        managedStore: {
+          getSnapshot: () => r12State,
+          isManaged: () => true,
+          getAutonomy: () => 'default',
+          readProject: async () => r12State,
+          findRecurringRules: () => [{
+            text: 'Verify Alpha',
+            sourceProjects: [pidR12Alpha, pidR12Extra].map((projectId) => ({ projectId, ruleId: 'rule_r12_1' })),
+          }],
+        },
+      });
+      const r12Ov = await r12Rpc.getOverlayState({ projectId: pidR12Alpha });
+      assert.equal(r12Ov.projects.find((p) => p.projectId === pidR12Alpha)?.name, 'Repo (Alpha)');
+      const r12Rule = r12Ov.rules.find((r) => r.id === 'rule_r12_1');
+      assert.equal(r12Rule?.text, 'Verify [project]', 'visible dropdown parent Alpha must stay scrubbed even with extra recurring /other/Alpha/Repo');
+      const r12Prom = await r12Rpc.promoteRuleToMem0({
+        projectId: pidR12Alpha,
+        ruleId: 'rule_r12_1',
+        expectedTextDigest: ovTextDigest(r12Rule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(r12Prom.ok, true);
+      assert.equal(r12PromotedText, 'Verify [project]');
+
       mem0Engine.dispose();
     } finally {
       rmSync(mem0Dir, { recursive: true, force: true });
