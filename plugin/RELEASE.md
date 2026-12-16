@@ -8,6 +8,23 @@ A short version. The complete notes are in the repository root [RELEASE.md](http
 
 Creating a GitHub release in `light-cheng/DSH-Slate` publishes `plugin/` (`@lightcheng/dsh-slate`) to npm automatically via `.github/workflows/release.yml` (npm OIDC trusted publishing, no npm token). Tag the release `vX.Y.Z`, matching `version` in `package.json`.
 
+### v0.3.0 — 2026-12-16
+
+Pivots Slate to per-project documents (`Spec`, `Context`, `Decision`, `Progress`) with quiet first-turn handoffs, replaces the right-sidebar panel with the 4-tab status overlay (`Overview` / `Docs` / `Rules` / `Links`), adds optional repo `docs/` mode (`docs/.slate.json` + 5-step `slate_init` wizard), sets process reminders off by default, integrates DSH-Strata and DSH-Mem0 coordination, and includes DSH `0.3.x` compatibility and desktop live-test fixes since 0.2.9.
+
+#### What changes for you
+
+- **Managed project docs & quiet handoffs (PR #52, #54, #55).** Adds `slate_propose`, `slate_record`, `slateContext` v1, verified user quotes in `Default` mode, <=800-char first-turn handoffs, >24h backfill, and a 4-second status-bar toast.
+- **4-tab status overlay & read-only doc modal (PR #56, #59).** Replaces the old sidebar and hover card with **Overview** / **Docs** (`old → new` supersede diffs, safe undo) / **Rules** (logs, manual + delete) / **Links**.
+- **Optional repo `docs/` mode & 5-step wizard (PR #57).** Writes marked Slate sections inside `docs/{SPEC,CONTEXT,PROGRESS,RULES}.md` and `docs/adr/` while preserving handwritten prose and guarding external edits.
+- **Rule learning, persistent mute & Trio linkage (PR #58, #59, #60).** Optional decision-model correction learning (0 calls when off/auto-fold), cross-session mute/restore, `strataArchive` v1 read-only archive viewer, `mem0Sync` v1 user-confirmed rule promotion, `slate/decision-superseded`, plus re-supersede & claimed pass-count regression guards.
+- **DSH 0.3.x compat, screenshots & docs (PR #49, #50, #51).** Widens `engines.dsh` (`>=0.2.1-rc.5 <0.4.0-0`), adapts DSH `0.3.0-rc.1` `pendingInteractions`, fixes Windows lock transitions, and refreshes 0.3.0 screenshots and bilingual docs.
+- **Checked by** `npm run verify` (667 pass / 0 fail, 10 skipped across 59 suites, 855 i18n keys) and `TRIO_REQUIRED=1` real sibling Trio tests (15 pass / 0 fail).
+
+#### Included PRs
+
+#49 Windows run-lock transition · #50 DSH 0.3.x `engines.dsh` · #51 DSH `0.3.0-rc.1` `pendingInteractions` · #52 0.3.x direction · #54 M1-A managed store & `slateContext` v1 · #55 M1-B write tools & handoff · #56 M1-C 4-tab overlay · #57 M2 repo `docs/` & `slate_init` · #58 M3 rule learning, persistent mute & Trio linkage · #59 Round-1 live-test fixes · #60 Round-2 live-test fixes
+
 ### v0.2.9 — 2026-12-12
 
 Adds the floating settings save bar (with bilingual light/dark screenshots), hardens data safety and runtime robustness, removes dead observer code, and upgrades sibling-plugin forward compatibility (`family.js` + `compat`). Nothing to migrate when upgrading from 0.2.8; plain `http://` custom decision URLs now apply only to loopback hosts.
@@ -247,6 +264,23 @@ A rewrite: Slate watches sessions from the host side. Nothing is added to any re
 ### 如何发布
 
 在 `light-cheng/DSH-Slate` 发布 GitHub Release 会通过 `.github/workflows/release.yml` 自动把 `plugin/`（`@lightcheng/dsh-slate`）发布到 npm（npm OIDC Trusted Publishing，不用 npm token）。Release tag 写成 `vX.Y.Z`，和 `package.json` 的 `version` 一致。
+
+### v0.3.0 — 2026-12-16
+
+将 Slate 升级为围绕项目文档（`Spec`、`Context`、`Decision`、`Progress`）工作的 0.3.0 架构：用状态栏 4 Tab 浮窗替代旧右侧栏，开启新对话时安静带去精简交接，支持可选仓库 `docs/` 模式，过程提醒默认关闭，接入 DSH-Strata 与 DSH-Mem0 联动，并包含 0.2.9 之后的 DSH 0.3.x 兼容修复与两轮桌面实测修补。
+
+#### 你能看到的变化
+
+- **托管文档与安静开场交接（PR #52、#54、#55）。** 新增 `slate_propose`、`slate_record` 与 `slateContext` v1，默认模式改规范核对用户原话，开新对话带去 <=800 字交接与 4 秒轻提示（隔天自动补齐）。
+- **4 Tab 浮窗与只读完整文档弹窗（PR #56、#59）。** 退场旧侧边栏与悬停卡片，提供总览 / 文档（红绿对比、`旧 → 新` 替换摘要、安全撤销）/ 规则 / 联动。
+- **可选仓库 `docs/` 模式与 5 步建档向导（PR #57）。** 在 `docs/{SPEC,CONTEXT,PROGRESS,RULES}.md` 和 `docs/adr/` 仅写入 Slate 区块、保留手写正文，并在外部手改时先提醒不覆盖。
+- **规则学习、持久静音与三件套联动（PR #58、#59、#60）。** 可选决策模型纠偏抽取、跨会话静音与恢复、`strataArchive` v1 只读归档预览、`mem0Sync` v1 确认升级跨项目规则、`slate/decision-superseded` 通知，并拦截重复作废与声称测试回退。
+- **DSH 0.3.x 兼容与截图文档刷新（PR #49、#50、#51）。** 放宽 `engines.dsh`（`>=0.2.1-rc.5 <0.4.0-0`）、适配 `0.3.0-rc.1` `pendingInteractions`、修复 Windows 文件锁并刷新 0.3.0 截图与双语文档。
+- **验证：** `npm run verify` 667 项通过（59 套件、855 条双语词条），真实 `TRIO_REQUIRED=1` 三件套测试 15 项全过。
+
+#### 包含的 PR
+
+#49 Windows 运行锁 · #50 DSH 0.3.x 范围 · #51 `0.3.0-rc.1` `pendingInteractions` · #52 0.3.x 方向 · #54 M1-A 底座与 `slateContext` v1 · #55 M1-B 写入与交接 · #56 M1-C 4 Tab 浮窗 · #57 M2 仓库 `docs/` · #58 M3 学规则与三件套联动 · #59 一轮实测修复 · #60 二轮实测修复
 
 ### v0.2.9 — 2026-12-12
 

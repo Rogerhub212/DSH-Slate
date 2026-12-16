@@ -6,7 +6,7 @@ This document is the release & DSH Marketplace submission checklist for **DSH-Sl
 
 - npm package name: `@lightcheng/dsh-slate` (<https://www.npmjs.com/package/@lightcheng/dsh-slate>)
 - Publishable root: `plugin/` (`private: false`)
-- Latest published version: `0.2.9` (see `plugin/package.json`)
+- Latest version target: `0.3.0` (published npm baseline `0.2.9`, see `plugin/package.json`)
 - License: `MIT` ([LICENSE](LICENSE))
 - Keywords include `dsh-plugin`
 - `dsh.bundle.patch` points to `./cordis.patch.yml` (`name: '@lightcheng/dsh-slate'`)
@@ -33,19 +33,19 @@ This document is the release & DSH Marketplace submission checklist for **DSH-Sl
 
 ## awesome-dsh-plugin Submission
 
-The entry `data/plugins/light-cheng__DSH-Slate--plugin.yml` was added in [awesome-dsh-plugin/awesome-dsh-plugin#17699](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/17699) (0.1.x). The update [awesome-dsh-plugin/awesome-dsh-plugin#21162](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/21162) is still open, so the entry merged upstream still carries the 0.1.x description and the name `light-cheng/DSH-Slate#plugin`. Recommended entry text updated for `0.2.5` (still matches `0.2.9`):
+The entry `data/plugins/light-cheng__DSH-Slate--plugin.yml` was added in [awesome-dsh-plugin/awesome-dsh-plugin#17699](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/17699) (0.1.x). The update [awesome-dsh-plugin/awesome-dsh-plugin#21162](https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/21162) is still open, so the entry merged upstream still carries the 0.1.x description and the name `light-cheng/DSH-Slate#plugin`. Recommended entry text updated for `0.3.0`:
 
 ```yaml
 url: https://github.com/light-cheng/DSH-Slate/tree/main/plugin
 name: light-cheng/DSH-Slate
 category: workflow
 description:
-  en: "Session work status for DeepSeek Harness, grouped by project: what needs you, what is running, what just finished, and the progress checklist. Adapts automatically to general-task and code projects, with zero tokens when nothing is wrong. Sends short reminders for problems like missed tests, failed checks, or repeated retries, with Fix in this session, Got it, and one-click This is wrong quick rules backed by declarative project rules. Includes optional out-of-session rule learning (off by default, 0 tokens when off) and works with DSH-Strata and DSH-Mem0 (including mem0Recall v1)."
-  zh: "为 DeepSeek Harness 提供按项目归并的会话工作状态：哪些需要你、哪些在运行、哪些刚完成，以及项目的进度清单。自动区分通用任务与代码开发项目，没有问题时 0 Token；出现没跑测试、测试未通过或反复重试时发一条短提醒，支持「在原会话修复」「知道了」以及基于声明式规则的「这条不对」一键快捷规则。内置可选的会话外规则学习（默认关闭，关闭时 0 Token），可与 DSH-Strata、DSH-Mem0（含 mem0Recall v1）联动。"
+  en: "Per-project Spec, Context, Decision, and Progress documents with quiet first-turn handoffs and a 4-tab status overlay next to the composer for DeepSeek Harness. Keeps managed docs out of workspace files by default, or syncs repo docs/ via a guided 5-step setup wizard with external-edit conflict protection. Process reminders default to off in 0.3.x; pairs optionally with DSH-Strata (compact timing and read-only archive links) and DSH-Mem0 (shared project context, superseded decision sync, and cross-project rule promotion)."
+  zh: "为 DeepSeek Harness 提供按项目维护的 Spec、Context、Decision、Progress 文档、安静开场交接与输入框旁 4 Tab 状态浮窗。默认内部托管不污染工作区文件，也可通过 5 步建档向导按需同步进仓库 docs/ 并保护外部手改不覆盖。0.3.x 过程提醒默认关闭，可按需与 DSH-Strata（折叠协调与只读归档链接）、DSH-Mem0（共享项目背景、决策作废同步与跨项目规则升级）联动。"
 icon: https://raw.githubusercontent.com/light-cheng/DSH-Slate/main/plugin/icon.png
 ```
 
 Notes verified against `dshmarket` and `awesome-dsh-plugin`:
 - Using `/tree/main/plugin` in `url` sets `subpath = "plugin"` (filename slug `light-cheng__DSH-Slate--plugin.yml`) so `dshmarket` resolves `plugin/package.json`, `plugin/screenshots.json`, and `repository.directory = "plugin"`.
-- `screenshots.json` is kept in sync at both repository root (`plugin/assets/screenshots/...`) and `plugin/screenshots.json` (`assets/screenshots/...`) with 6 PNGs (`<= MAX_SCREENSHOTS = 6`), all from the English UI: the board in light and dark, the project-mode switcher + rules drawer + **This is wrong** quick rules, the status-bar icon states, the reminder level bar, and the opt-in **Rule learning** settings card (off by default, 0 tokens). The set was refreshed for 0.2.5 from neutral test fixtures. The README shows 12 screenshots per language (the English README only `-en-` shots, the Chinese README only `-zh-` shots, same scenes in the same order); `npm run verify` checks this.
+- `screenshots.json` is kept in sync at both repository root (`plugin/assets/screenshots/...`) and `plugin/screenshots.json` (`assets/screenshots/...`) with 6 PNGs (`<= MAX_SCREENSHOTS = 6`), all from the English UI: 4-tab overlay Overview (light and dark), Docs tab (edit mode, diff/quote, and `docs/` setup entry), status-bar icon states, reminder level bar, and **Rule learning** settings card (off by default, 0 model calls). Refreshed for 0.3.0 from neutral test fixtures. The README shows 12 screenshots per language (the English README only `-en-` shots, the Chinese README only `-zh-` shots, same scenes in the same order); `npm run verify` checks this.
 - Because npm publishing ships `@lightcheng/dsh-slate`, users can install directly via `dsh plugin --profile desktop add @lightcheng/dsh-slate` or from DSH Plugin Marketplace.

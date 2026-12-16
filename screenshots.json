@@ -10,7 +10,7 @@
     },
     {
       "path": "plugin/assets/screenshots/02-overlay-docs-en-light.png",
-      "alt": "Docs tab in English light mode: edit mode switcher, expandable red/green diff lines, user quote source, and one-click Approve/Reject/Undo"
+      "alt": "Docs tab in English light mode: edit mode switcher, Preview docs/ setup wizard entry, expandable red/green diff lines, user quote source, and Approve/Reject"
     },
     {
       "path": "plugin/assets/screenshots/06-dock-states-en-light.png",
