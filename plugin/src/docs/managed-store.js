@@ -31,6 +31,9 @@ import {
   readRepoDocsSync,
   readSlateConfig,
   readSlateConfigSync,
+  rollbackRepoWrites,
+  safeAdrFileName,
+  sha256Text,
   syncRepoMarkdownFiles,
 } from './repo-docs.js';
 
@@ -263,6 +266,18 @@ function normalizeFileHashesMap(raw) {
   return out;
 }
 
+function normalizeAdrRelById(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [id, rel] of Object.entries(raw)) {
+    if (typeof id !== 'string' || !id.trim() || typeof rel !== 'string' || !rel.trim()) continue;
+    const normRel = rel.trim().replace(/\\/g, '/');
+    if (normRel.startsWith('/') || normRel.includes('..')) continue;
+    out[id.trim()] = normRel;
+  }
+  return out;
+}
+
 function normalizeMeta(raw, projectId, nowMs) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const autonomy = src.autonomy === 'auto' || src.autonomy === 'confirm' || src.autonomy === 'default'
@@ -283,6 +298,7 @@ function normalizeMeta(raw, projectId, nowMs) {
         rules: typeof src.docsPaths.rules === 'string' ? src.docsPaths.rules : 'docs/RULES.md',
       }
     : null;
+  const adrRelById = normalizeAdrRelById(src.adrRelById);
   return {
     version: DOCS_SCHEMA_VERSION,
     projectId,
@@ -292,6 +308,7 @@ function normalizeMeta(raw, projectId, nowMs) {
     repoRoot: typeof src.repoRoot === 'string' && src.repoRoot.trim() ? src.repoRoot.trim() : null,
     ...(docsPaths ? { docsPaths } : {}),
     fileHashes: normalizeFileHashesMap(src.fileHashes),
+    ...(Object.keys(adrRelById).length > 0 ? { adrRelById } : {}),
     externalEdits: Array.isArray(src.externalEdits) ? src.externalEdits.slice(0, 50) : [],
     openQuestions: Array.isArray(src.openQuestions) ? src.openQuestions.filter((q) => typeof q === 'string' && q.trim()).slice(0, 50) : [],
     autonomy,
@@ -508,10 +525,10 @@ export function createManagedDocStore(options = {}) {
     return null;
   }
 
-  async function applyRepoSyncLocked({ projectId, meta, doc, rules, explicitRepoRoot = null, sections = ['spec', 'context', 'decision', 'progress', 'rules'], nowMs }) {
+  async function applyRepoSyncLocked({ projectId, meta, doc, rules, explicitRepoRoot = null, sections = ['spec', 'context', 'decision', 'progress', 'rules'], nowMs, onBeforeCommitRepoWrites = null }) {
     const candidateRoot = resolveRepoRootForSync(projectId, meta, explicitRepoRoot);
     if (!candidateRoot) {
-      return { ok: true, meta, repoFilePatches: [], synced: false };
+      return { ok: true, meta, repoFilePatches: [], rollbackSnapshots: [], synced: false };
     }
     const cfg = await readSlateConfig(candidateRoot);
     if (!cfg.valid) {
@@ -522,10 +539,11 @@ export function createManagedDocStore(options = {}) {
           conflictRelPaths: [cfg.field ? String(cfg.field) : 'docs/.slate.json'],
           meta,
           repoFilePatches: [],
+          rollbackSnapshots: [],
           synced: false,
         };
       }
-      return { ok: true, meta, repoFilePatches: [], synced: false };
+      return { ok: true, meta, repoFilePatches: [], rollbackSnapshots: [], synced: false };
     }
     const existingHashes = meta.fileHashes && Object.keys(meta.fileHashes).length > 0
       ? meta.fileHashes
@@ -542,6 +560,7 @@ export function createManagedDocStore(options = {}) {
       openQuestions: meta.openQuestions || [],
       recordedHashes: existingHashes,
       nowMs,
+      onBeforeCommitRepoWrites,
     });
     if (syncRes.ok === false) {
       return {
@@ -550,6 +569,7 @@ export function createManagedDocStore(options = {}) {
         conflictRelPaths: syncRes.conflictRelPaths || [],
         meta,
         repoFilePatches: [],
+        rollbackSnapshots: [],
         synced: false,
       };
     }
@@ -558,6 +578,12 @@ export function createManagedDocStore(options = {}) {
     for (const [rel, rec] of Object.entries(syncRes.fileHashes || {})) {
       if (touchedSet.has(rel) || !nextFileHashes[rel]) {
         nextFileHashes[rel] = rec;
+      }
+    }
+    const nextAdrRelById = { ...(meta.adrRelById || {}) };
+    for (const d of (Array.isArray(doc?.decision) ? doc.decision : [])) {
+      if (d?.id) {
+        nextAdrRelById[d.id] = `${cfg.paths.decision}/${safeAdrFileName(d.id)}`;
       }
     }
     const rawExternal = await detectExternalRepoEdits(cfg.repoRoot, nextFileHashes, cfg.paths);
@@ -574,9 +600,18 @@ export function createManagedDocStore(options = {}) {
       repoRoot: cfg.repoRoot,
       docsPaths: cfg.paths,
       fileHashes: nextFileHashes,
+      ...(Object.keys(nextAdrRelById).length > 0 ? { adrRelById: nextAdrRelById } : {}),
       externalEdits,
     };
-    return { ok: true, meta: nextMeta, repoRoot: cfg.repoRoot, repoFilePatches: syncRes.patches, externalEdits, synced: true };
+    return {
+      ok: true,
+      meta: nextMeta,
+      repoRoot: cfg.repoRoot,
+      repoFilePatches: syncRes.patches,
+      rollbackSnapshots: syncRes.rollbackSnapshots || [],
+      externalEdits,
+      synced: true,
+    };
   }
 
   function withProjectQueue(projectId, fn) {
@@ -644,7 +679,17 @@ export function createManagedDocStore(options = {}) {
     });
   }
 
-  async function writeCommittedBundle(p, filesMap) {
+  async function snapshotRawBundleState(p, keys = ['doc', 'edits', 'handoffs', 'rules', 'injections', 'meta']) {
+    const out = {};
+    for (const key of keys) {
+      if (p[key]) {
+        out[key] = await readJsonOrNull(p[key]);
+      }
+    }
+    return out;
+  }
+
+  async function writeCommittedBundle(p, filesMap, beforeWriteHook = null) {
     const entries = Object.entries(filesMap)
       .filter(([key, val]) => val !== undefined && p[key])
       .map(([key, val]) => [key, key === 'doc' ? serializeDocForDisk(val) : val]);
@@ -653,6 +698,9 @@ export function createManagedDocStore(options = {}) {
       await writeAtomicJson(p.tx, { version: DOCS_SCHEMA_VERSION, committed: true, files: Object.fromEntries(entries) });
     }
     for (const [key, val] of entries) {
+      if (typeof beforeWriteHook === 'function') {
+        await beforeWriteHook({ key, p, filesMap });
+      }
       await writeAtomicJson(p[key], val);
     }
     if (entries.length > 1) {
@@ -660,10 +708,46 @@ export function createManagedDocStore(options = {}) {
     }
   }
 
+  function makePreCommitRepoJournal(p) {
+    return async (repoRoot, preSnapshots) => {
+      if (!repoRoot || !Array.isArray(preSnapshots) || preSnapshots.length === 0) return;
+      await writeAtomicJson(p.tx, {
+        version: DOCS_SCHEMA_VERSION,
+        committed: false,
+        repoRollback: { repoRoot, snapshots: preSnapshots },
+      });
+    };
+  }
+
+  async function commitBundleWithRepoRollback(p, bundle, preRawState, repoCtx = null) {
+    try {
+      await writeCommittedBundle(p, bundle, options._beforeInternalCommit);
+    } catch (err) {
+      for (const key of ['doc', 'edits', 'handoffs', 'rules', 'injections', 'meta']) {
+        if (bundle[key] === undefined || !p[key] || !(key in preRawState)) continue;
+        if (preRawState[key] === null) {
+          await removeStoragePath(root, p[key]).catch(() => {});
+        } else {
+          await writeAtomicJson(p[key], preRawState[key]).catch(() => {});
+        }
+      }
+      if (repoCtx?.repoRoot && Array.isArray(repoCtx.rollbackSnapshots) && repoCtx.rollbackSnapshots.length > 0) {
+        await rollbackRepoWrites(repoCtx.repoRoot, repoCtx.rollbackSnapshots);
+      }
+      await removeStoragePath(root, p.tx).catch(() => {});
+      throw err;
+    }
+    await removeStoragePath(root, p.tx).catch(() => {});
+  }
+
   async function recoverPendingTx(p) {
     const pendingTx = await readJsonOrNull(p.tx);
     if (!pendingTx) return;
     if (pendingTx.committed !== true || !pendingTx.files || typeof pendingTx.files !== 'object') {
+      // Crash between repo write and internal store commit: roll back half-committed repo files.
+      if (pendingTx.repoRollback?.repoRoot && Array.isArray(pendingTx.repoRollback.snapshots)) {
+        await rollbackRepoWrites(pendingTx.repoRollback.repoRoot, pendingTx.repoRollback.snapshots);
+      }
       await removeStoragePath(root, p.tx);
       return;
     }
@@ -674,6 +758,52 @@ export function createManagedDocStore(options = {}) {
       }
     }
     await removeStoragePath(root, p.tx);
+  }
+
+  function mergePreferManagedItems(managed = [], disk = []) {
+    const out = Array.isArray(managed) ? [...managed] : [];
+    const ids = new Set(out.map((i) => i?.id).filter(Boolean));
+    const texts = new Set(out.map((i) => String(i?.text || '').trim()).filter(Boolean));
+    for (const item of Array.isArray(disk) ? disk : []) {
+      if (!item || !item.id || ids.has(item.id)) continue;
+      const cleanText = String(item.text || '').trim();
+      if (!cleanText || texts.has(cleanText)) continue;
+      ids.add(item.id);
+      texts.add(cleanText);
+      out.push(item);
+    }
+    return out;
+  }
+
+  function mergeRepoDocsIntoManagedState(doc, rules, repoDocs) {
+    if (!repoDocs) return { doc, rules, adrRelById: {} };
+    const base = normalizeManagedDoc(doc);
+    const mergedDoc = normalizeManagedDoc({
+      version: DOCS_SCHEMA_VERSION,
+      spec: mergePreferManagedItems(base.spec, repoDocs.doc?.spec),
+      context: mergePreferManagedItems(base.context, repoDocs.doc?.context),
+      decision: mergePreferManagedItems(base.decision, repoDocs.doc?.decision),
+      progress: mergePreferManagedItems(base.progress, repoDocs.doc?.progress),
+      ...(base.contextMeta || repoDocs.doc?.contextMeta
+        ? { contextMeta: { ...(repoDocs.doc?.contextMeta || {}), ...(base.contextMeta || {}) } }
+        : {}),
+    });
+    const mergedRules = dedupeRulesById(mergePreferManagedItems(rules, repoDocs.rules));
+    const adrRelById = {};
+    for (const [adrRel, items] of Object.entries(repoDocs.decisionByRel || {})) {
+      for (const it of items) {
+        if (it?.id) adrRelById[it.id] = adrRel;
+      }
+    }
+    return { doc: mergedDoc, rules: mergedRules, adrRelById };
+  }
+
+  function computeStoreSnapshotDigest(state) {
+    return sha256Text(JSON.stringify({
+      doc: serializeDocForDisk(state.doc),
+      rules: dedupeRulesById(state.rules || []),
+      expectedPassCount: readExpectedPassCount(state.doc, state.meta),
+    }));
   }
 
   async function readStateLocked(projectId, p) {
@@ -729,11 +859,33 @@ export function createManagedDocStore(options = {}) {
           const pid = typeof rawMeta?.projectId === 'string' && rawMeta.projectId.trim()
             ? rawMeta.projectId.trim()
             : fallbackId;
-          const meta = normalizeMeta(rawMeta, pid, now());
+          let meta = normalizeMeta(rawMeta, pid, now());
           const doc = normalizeManagedDoc(rawDoc);
           const rules = dedupeRulesById(normalizeListDoc(await readJsonOrNull(p.rules), normalizeRule, DOCS_RULES_LIMIT));
           const edits = normalizeListDoc(await readJsonOrNull(p.edits), null, DOCS_EDITS_LIMIT);
           const handoffs = normalizeListDoc(await readJsonOrNull(p.handoffs), null, DOCS_HANDOFFS_LIMIT);
+          // P2 #7: If stored docs-mode project lacks persisted baseline hashes yet, compute and persist them on preload.
+          if ((meta.mode === 'docs' || meta.repoRoot || meta.docsPath) && (!meta.fileHashes || Object.keys(meta.fileHashes).length === 0)) {
+            const candidateRoot = meta.repoRoot || (meta.docsPath ? dirname(meta.docsPath) : null);
+            const cfg = candidateRoot ? await readSlateConfig(candidateRoot) : { valid: false };
+            if (cfg.valid) {
+              const t = now();
+              const collected = collectRepoFileStatesSync(cfg.repoRoot, cfg.paths, t);
+              if (collected?.fileHashes && Object.keys(collected.fileHashes).length > 0) {
+                checkoutBaselines.set(cfg.repoRoot, collected.fileHashes);
+                meta = {
+                  ...meta,
+                  mode: 'docs',
+                  docsPath: cfg.docsPath,
+                  repoRoot: cfg.repoRoot,
+                  docsPaths: cfg.paths,
+                  fileHashes: collected.fileHashes,
+                  updatedAt: t,
+                };
+                await writeAtomicJson(p.meta, meta);
+              }
+            }
+          }
           indexEntry(pid, dirName, meta, doc, rules, { edits, handoffs });
           failedLoadProjects.delete(fallbackId);
           loaded += 1;
@@ -774,6 +926,70 @@ export function createManagedDocStore(options = {}) {
     return { hasDocsSlate: false, docsPath: null };
   }
 
+  async function seedCheckoutBaselineLocked(projectId, cfg, t) {
+    if (!projectId || !cfg?.valid) return null;
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      if (state.meta.fileHashes && Object.keys(state.meta.fileHashes).length > 0) {
+        checkoutBaselines.set(cfg.repoRoot, state.meta.fileHashes);
+        return state.meta;
+      }
+      const collected = collectRepoFileStatesSync(cfg.repoRoot, cfg.paths, t);
+      const hashes = collected?.fileHashes || {};
+      if (Object.keys(hashes).length === 0) return state.meta;
+      const repoParsed = readRepoDocsSync(cfg.repoRoot, cfg.paths);
+      let nextDoc = state.doc;
+      let nextRules = state.rules;
+      let adrRelById = { ...(state.meta.adrRelById || {}) };
+      let docHydrated = false;
+      let rulesHydrated = false;
+      if (repoParsed) {
+        if (state.meta.mode !== 'docs' || !hasNonEmptyDocContent(state.doc)) {
+          const merged = mergeRepoDocsIntoManagedState(state.doc, state.rules, repoParsed);
+          if (JSON.stringify(merged.doc) !== JSON.stringify(state.doc)) {
+            nextDoc = merged.doc;
+            docHydrated = true;
+          }
+          if (state.rules.length === 0 && merged.rules.length > 0) {
+            nextRules = merged.rules;
+            rulesHydrated = true;
+          }
+          adrRelById = { ...adrRelById, ...merged.adrRelById };
+        } else {
+          for (const [adrRel, items] of Object.entries(repoParsed.decisionByRel || {})) {
+            for (const it of items) {
+              if (it?.id) adrRelById[it.id] = adrRel;
+            }
+          }
+        }
+      }
+      const rawExt = await detectExternalRepoEdits(cfg.repoRoot, hashes, cfg.paths);
+      const externalEdits = rawExt.map((ext) => ({ ...ext, detectedAt: t }));
+      const meta = {
+        ...state.meta,
+        mode: 'docs',
+        docsPath: cfg.docsPath,
+        repoRoot: cfg.repoRoot,
+        docsPaths: cfg.paths,
+        fileHashes: hashes,
+        ...(Object.keys(adrRelById).length > 0 ? { adrRelById } : {}),
+        externalEdits,
+        updatedAt: t,
+      };
+      const bundle = { meta };
+      if (docHydrated || !state.rawMetaExists) bundle.doc = nextDoc;
+      if (rulesHydrated) bundle.rules = { version: DOCS_SCHEMA_VERSION, items: nextRules };
+      await writeCommittedBundle(p, bundle);
+      checkoutBaselines.set(cfg.repoRoot, hashes);
+      indexEntry(pid, p.dirName, meta, nextDoc, nextRules, {
+        edits: state.edits,
+        handoffs: state.handoffs,
+        externalEdits,
+      });
+      return meta;
+    });
+  }
+
   async function refreshDocsPresence(projectId, roots, opts = {}) {
     const canonicalId = resolveId(projectId) || projectId;
     const t = now();
@@ -790,16 +1006,13 @@ export function createManagedDocStore(options = {}) {
         }
         if (canonicalId) {
           docsPresence.set(canonicalId, { ...info, checkedAt: t });
-          const entry = cache.get(canonicalId);
-          if (entry) {
-            let hashes = entry.meta?.fileHashes || {};
-            let seededBaseline = false;
-            if (Object.keys(hashes).length === 0) {
-              hashes = checkoutBaselines.get(cfg.repoRoot) || {};
-              seededBaseline = Object.keys(hashes).length > 0;
-            }
-            const rawExt = Object.keys(hashes).length > 0
-              ? await detectExternalRepoEdits(cfg.repoRoot, hashes, cfg.paths)
+          let entry = cache.get(canonicalId);
+          if (!entry || !entry.meta?.fileHashes || Object.keys(entry.meta.fileHashes).length === 0) {
+            await seedCheckoutBaselineLocked(canonicalId, cfg, t);
+            entry = cache.get(canonicalId);
+          } else {
+            const rawExt = Object.keys(entry.meta.fileHashes).length > 0
+              ? await detectExternalRepoEdits(cfg.repoRoot, entry.meta.fileHashes, cfg.paths)
               : [];
             const prevByRel = new Map((entry.meta?.externalEdits || []).map((e) => [e.relPath, e]));
             const externalEdits = rawExt.map((ext) => ({
@@ -811,7 +1024,6 @@ export function createManagedDocStore(options = {}) {
               docsPath: cfg.docsPath,
               repoRoot: cfg.repoRoot,
               docsPaths: cfg.paths,
-              ...(seededBaseline ? { fileHashes: hashes } : {}),
               externalEdits,
             };
             const prevAttn = attentionCache.get(canonicalId) || { pendingEdits: 0, unsyncedBackfills: 0, externalEdits: 0 };
@@ -1000,32 +1212,56 @@ export function createManagedDocStore(options = {}) {
     }, { createDir: false });
   }
 
+  function hydrateUnhydratedRepoDocs(pid, state, explicitRoot = null) {
+    if (state.meta.mode === 'docs' && state.meta.fileHashes && Object.keys(state.meta.fileHashes).length > 0) {
+      return { baseDoc: state.doc, baseRules: state.rules, baseMeta: state.meta, hydrated: false };
+    }
+    const candidateRoot = resolveRepoRootForSync(pid, state.meta, explicitRoot);
+    if (!candidateRoot) return { baseDoc: state.doc, baseRules: state.rules, baseMeta: state.meta, hydrated: false };
+    const cfg = readSlateConfigSync(candidateRoot);
+    if (!cfg.valid) return { baseDoc: state.doc, baseRules: state.rules, baseMeta: state.meta, hydrated: false };
+    const repoParsed = readRepoDocsSync(cfg.repoRoot, cfg.paths);
+    if (!repoParsed) return { baseDoc: state.doc, baseRules: state.rules, baseMeta: state.meta, hydrated: false };
+    const merged = mergeRepoDocsIntoManagedState(state.doc, state.rules, repoParsed);
+    const nextAdrRelById = { ...(state.meta.adrRelById || {}), ...merged.adrRelById };
+    return {
+      baseDoc: merged.doc,
+      baseRules: merged.rules,
+      baseMeta: {
+        ...state.meta,
+        ...(Object.keys(nextAdrRelById).length > 0 ? { adrRelById: nextAdrRelById } : {}),
+      },
+      hydrated: true,
+    };
+  }
+
   async function mutateDoc(projectId, updater, opts = {}) {
     return withProjectLock(projectId, async (pid, p) => {
       const state = await readStateLocked(pid, p);
       const t = now();
       const targetPath = typeof opts.targetPath === 'string' && opts.targetPath.trim() ? opts.targetPath.trim() : 'doc';
-      const beforeSeg = readDocSegment(state.doc, targetPath);
-      const draft = normalizeManagedDoc(state.doc);
-      const returned = await updater(draft, { meta: state.meta, edits: state.edits, now: t });
+      const hyd = hydrateUnhydratedRepoDocs(pid, state, opts.repoRoot || null);
+      const beforeSeg = readDocSegment(hyd.baseDoc, targetPath);
+      const draft = normalizeManagedDoc(hyd.baseDoc);
+      const returned = await updater(draft, { meta: hyd.baseMeta, edits: state.edits, now: t });
       const nextDoc = normalizeManagedDoc(returned || draft);
 
-      const aliases = normalizeAliases([...(state.meta.aliases || []), ...(opts.aliases || [])], pid);
-      const currentExpected = readExpectedPassCount(state.doc, state.meta);
+      const aliases = normalizeAliases([...(hyd.baseMeta.aliases || []), ...(opts.aliases || [])], pid);
+      const currentExpected = readExpectedPassCount(hyd.baseDoc, hyd.baseMeta);
       const nextExpected = Number.isInteger(opts.expectedPassCount) && opts.expectedPassCount >= 0
         ? opts.expectedPassCount
         : currentExpected;
       const docToSave = docWithExpectedPass(nextDoc, nextExpected);
       const afterSeg = readDocSegment(docToSave, targetPath);
-      const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(docToSave.progress);
+      const progressChanged = JSON.stringify(hyd.baseDoc.progress) !== JSON.stringify(docToSave.progress);
       const baseMeta = {
-        ...state.meta,
-        name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : state.meta.name,
-        mode: opts.mode === 'docs' ? 'docs' : state.meta.mode,
-        docsPath: typeof opts.docsPath === 'string' && opts.docsPath.trim() ? opts.docsPath.trim() : state.meta.docsPath,
+        ...hyd.baseMeta,
+        name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : hyd.baseMeta.name,
+        mode: opts.mode === 'docs' ? 'docs' : hyd.baseMeta.mode,
+        docsPath: typeof opts.docsPath === 'string' && opts.docsPath.trim() ? opts.docsPath.trim() : hyd.baseMeta.docsPath,
         ...(typeof opts.repoRoot === 'string' && opts.repoRoot.trim() ? { repoRoot: opts.repoRoot.trim() } : {}),
         expectedPassCount: nextExpected,
-        progressUpdatedAt: progressChanged ? t : state.meta.progressUpdatedAt,
+        progressUpdatedAt: progressChanged ? t : hyd.baseMeta.progressUpdatedAt,
         aliases,
         updatedAt: t,
       };
@@ -1042,16 +1278,19 @@ export function createManagedDocStore(options = {}) {
         ...sectionFromTargetPath(targetPath),
         ...(nextExpected !== currentExpected ? ['context'] : []),
       ])];
+      const preRaw = await snapshotRawBundleState(p);
       const repoSync = await applyRepoSyncLocked({
         projectId: pid,
         meta: baseMeta,
         doc: docToSave,
-        rules: state.rules,
+        rules: hyd.baseRules,
         explicitRepoRoot: opts.repoRoot || null,
         sections: sectionsToSync,
         nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
       });
       if (repoSync.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
         return {
           ok: false,
           blocked: true,
@@ -1064,7 +1303,7 @@ export function createManagedDocStore(options = {}) {
 
       let nextEdits = state.edits;
       let createdEdit = null;
-      const bundle = { meta, doc: docToSave };
+      const bundle = { meta, doc: docToSave, ...(hyd.hydrated && hyd.baseRules.length > 0 ? { rules: { version: DOCS_SCHEMA_VERSION, items: hyd.baseRules } } : {}) };
       if (opts.recordEdit !== false) {
         const entry = createEditEntry({
           targetFile: 'doc.json',
@@ -1097,8 +1336,8 @@ export function createManagedDocStore(options = {}) {
         }
       }
 
-      await writeCommittedBundle(p, bundle);
-      indexEntry(pid, p.dirName, meta, docToSave, state.rules, { edits: nextEdits, handoffs: state.handoffs });
+      await commitBundleWithRepoRollback(p, bundle, preRaw, repoSync);
+      indexEntry(pid, p.dirName, meta, docToSave, hyd.baseRules, { edits: nextEdits, handoffs: state.handoffs });
       return { meta, doc: docToSave, edits: nextEdits, edit: createdEdit };
     });
   }
@@ -1107,13 +1346,14 @@ export function createManagedDocStore(options = {}) {
     return withProjectLock(projectId, async (pid, p) => {
       const state = await readStateLocked(pid, p);
       const t = now();
-      const expectedPassCount = readExpectedPassCount(state.doc, state.meta);
-      const draft = normalizeManagedDoc(state.doc);
+      const hyd = hydrateUnhydratedRepoDocs(pid, state, null);
+      const expectedPassCount = readExpectedPassCount(hyd.baseDoc, hyd.baseMeta);
+      const draft = normalizeManagedDoc(hyd.baseDoc);
       const plan = await handler({
         projectId: pid,
-        state,
+        state: { ...state, doc: hyd.baseDoc, rules: hyd.baseRules, meta: hyd.baseMeta },
         doc: draft,
-        meta: state.meta,
+        meta: hyd.baseMeta,
         expectedPassCount,
         now: t,
       });
@@ -1123,10 +1363,10 @@ export function createManagedDocStore(options = {}) {
 
       const targetPath = typeof plan.targetPath === 'string' && plan.targetPath.trim() ? plan.targetPath.trim() : 'doc';
       const opts = plan.editMeta || {};
-      const beforeSeg = readDocSegment(state.doc, targetPath);
+      const beforeSeg = readDocSegment(hyd.baseDoc, targetPath);
       const nextDoc = normalizeManagedDoc(plan.doc || draft);
 
-      const aliases = normalizeAliases([...(state.meta.aliases || []), ...(opts.aliases || [])], pid);
+      const aliases = normalizeAliases([...(hyd.baseMeta.aliases || []), ...(opts.aliases || [])], pid);
       const nextExpected = Number.isInteger(opts.expectedPassCount) && opts.expectedPassCount >= 0
         ? opts.expectedPassCount
         : expectedPassCount;
@@ -1174,8 +1414,13 @@ export function createManagedDocStore(options = {}) {
         return { ok: true, status: 'pending', meta, doc: state.doc, edit: entry, edits: nextEdits };
       }
 
-      const progressChanged = JSON.stringify(state.doc.progress) !== JSON.stringify(docToSave.progress);
       const explicitRoot = opts.repoRoot || plan.repoRoot || null;
+      const hydExplicit = hydrateUnhydratedRepoDocs(pid, state, explicitRoot);
+      const effectiveBaseDoc = hydExplicit.hydrated && !hyd.hydrated ? hydExplicit.baseDoc : hyd.baseDoc;
+      const effectiveBaseRules = hydExplicit.hydrated && !hyd.hydrated ? hydExplicit.baseRules : hyd.baseRules;
+      const effectiveBaseMeta = hydExplicit.hydrated && !hyd.hydrated ? hydExplicit.baseMeta : hyd.baseMeta;
+      const effectiveHydrated = hyd.hydrated || hydExplicit.hydrated;
+      const progressChanged = JSON.stringify(effectiveBaseDoc.progress) !== JSON.stringify(docToSave.progress);
       if (state.meta.repoRoot && explicitRoot) {
         let curReal = state.meta.repoRoot;
         let nextReal = explicitRoot;
@@ -1186,13 +1431,13 @@ export function createManagedDocStore(options = {}) {
         }
       }
       const baseMeta = {
-        ...state.meta,
-        name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : state.meta.name,
+        ...effectiveBaseMeta,
+        name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : effectiveBaseMeta.name,
         ...(typeof explicitRoot === 'string' && explicitRoot.trim()
           ? { repoRoot: explicitRoot.trim() }
           : {}),
         expectedPassCount: nextExpected,
-        progressUpdatedAt: progressChanged ? t : state.meta.progressUpdatedAt,
+        progressUpdatedAt: progressChanged ? t : effectiveBaseMeta.progressUpdatedAt,
         aliases,
         updatedAt: t,
       };
@@ -1200,16 +1445,19 @@ export function createManagedDocStore(options = {}) {
         ...sectionFromTargetPath(targetPath),
         ...(nextExpected !== expectedPassCount ? ['context'] : []),
       ])];
+      const preRaw = await snapshotRawBundleState(p);
       const repoSync = await applyRepoSyncLocked({
         projectId: pid,
         meta: baseMeta,
         doc: docToSave,
-        rules: state.rules,
+        rules: effectiveBaseRules,
         explicitRepoRoot: explicitRoot,
         sections: sectionsToSync,
         nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
       });
       if (repoSync.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
         return {
           ok: false,
           blocked: true,
@@ -1221,12 +1469,12 @@ export function createManagedDocStore(options = {}) {
       const meta = repoSync.meta;
       let nextEdits = state.edits;
       let createdEdit = null;
-      const bundle = { meta, doc: docToSave };
+      const bundle = { meta, doc: docToSave, ...(effectiveHydrated && effectiveBaseRules.length > 0 ? { rules: { version: DOCS_SCHEMA_VERSION, items: effectiveBaseRules } } : {}) };
       const entry = createEditEntry({
         targetFile: 'doc.json',
         targetPath,
         op: opts.op || 'update',
-        before: beforeSeg,
+        before: readDocSegment(effectiveBaseDoc, targetPath),
         after: afterSeg,
         beforeExpectedPassCount: expectedPassCount,
         afterExpectedPassCount: nextExpected,
@@ -1254,8 +1502,8 @@ export function createManagedDocStore(options = {}) {
         nextEdits = [...state.edits, entry].slice(-DOCS_EDITS_LIMIT);
         bundle.edits = { version: DOCS_SCHEMA_VERSION, items: nextEdits };
       }
-      await writeCommittedBundle(p, bundle);
-      indexEntry(pid, p.dirName, meta, docToSave, state.rules, { edits: nextEdits, handoffs: state.handoffs });
+      await commitBundleWithRepoRollback(p, bundle, preRaw, repoSync);
+      indexEntry(pid, p.dirName, meta, docToSave, effectiveBaseRules, { edits: nextEdits, handoffs: state.handoffs });
       return { ok: true, status: 'applied', meta, doc: docToSave, edits: nextEdits, edit: createdEdit, itemId: plan.itemId || null };
     });
   }
@@ -1380,6 +1628,7 @@ export function createManagedDocStore(options = {}) {
         ...sectionFromTargetPath(targetEdit.targetPath),
         ...(nextExpected !== currentExpected ? ['context'] : []),
       ])];
+      const preRaw = await snapshotRawBundleState(p);
       const repoSync = await applyRepoSyncLocked({
         projectId: pid,
         meta: baseMeta,
@@ -1387,8 +1636,10 @@ export function createManagedDocStore(options = {}) {
         rules: state.rules,
         sections: sectionsToSync,
         nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
       });
       if (repoSync.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
         return {
           ok: false,
           reason: repoSync.reason || 'conflict',
@@ -1411,11 +1662,11 @@ export function createManagedDocStore(options = {}) {
           },
         );
       });
-      await writeCommittedBundle(p, {
+      await commitBundleWithRepoRollback(p, {
         doc: nextDoc,
         edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
         meta,
-      });
+      }, preRaw, repoSync);
       indexEntry(pid, p.dirName, meta, nextDoc, state.rules, { edits: nextEdits, handoffs: state.handoffs });
       return { ok: true, doc: nextDoc, edit: nextEdits[idx], meta };
     });
@@ -1471,7 +1722,9 @@ export function createManagedDocStore(options = {}) {
       }
 
       const t = now();
+      const preRaw = await snapshotRawBundleState(p);
       let nextFileHashes = { ...(state.meta.fileHashes || {}) };
+      let undoRepoCtx = null;
       if (Array.isArray(targetEdit.repoFilePatches) && targetEdit.repoFilePatches.length > 0) {
         const repoRoot = resolveRepoRootForSync(pid, state.meta);
         if (!repoRoot) {
@@ -1481,14 +1734,20 @@ export function createManagedDocStore(options = {}) {
         }
         const repoUndo = await applyRepoFilePatchesUndo(repoRoot, targetEdit.repoFilePatches, {
           expectedRepoRoot: targetEdit.repoRoot || state.meta.repoRoot || null,
+          onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
         });
         if (!repoUndo.ok) {
+          await removeStoragePath(root, p.tx).catch(() => {});
           if (repoUndo.reason === 'conflict') {
             const nextEdits = state.edits.map((e, i) => (i === idx ? { ...e, status: 'conflict', conflictKind: 'undo' } : e));
             await writeAtomicJson(p.edits, { version: DOCS_SCHEMA_VERSION, items: nextEdits });
           }
           return repoUndo;
         }
+        undoRepoCtx = {
+          repoRoot: targetEdit.repoRoot || state.meta.repoRoot || repoRoot,
+          rollbackSnapshots: repoUndo.rollbackSnapshots || [],
+        };
         for (const [rel, rec] of Object.entries(repoUndo.updatedHashes || {})) {
           if (rec === null) delete nextFileHashes[rel];
           else nextFileHashes[rel] = rec;
@@ -1520,11 +1779,11 @@ export function createManagedDocStore(options = {}) {
         progressUpdatedAt: progressChanged ? t : state.meta.progressUpdatedAt,
         updatedAt: t,
       };
-      await writeCommittedBundle(p, {
+      await commitBundleWithRepoRollback(p, {
         doc: nextDoc,
         edits: { version: DOCS_SCHEMA_VERSION, items: nextEdits },
         meta,
-      });
+      }, preRaw, undoRepoCtx);
       indexEntry(pid, p.dirName, meta, nextDoc, state.rules, { edits: nextEdits, handoffs: state.handoffs });
       return { ok: true, doc: nextDoc, undoneEdit: nextEdits[idx] };
     });
@@ -1574,6 +1833,7 @@ export function createManagedDocStore(options = {}) {
         nextRules = [...state.rules, item].slice(-DOCS_RULES_LIMIT);
       }
       const deduped = dedupeRulesById(nextRules);
+      const preRaw = await snapshotRawBundleState(p);
       const repoSync = await applyRepoSyncLocked({
         projectId: pid,
         meta: { ...state.meta, updatedAt: t },
@@ -1581,15 +1841,17 @@ export function createManagedDocStore(options = {}) {
         rules: deduped,
         sections: ['rules'],
         nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
       });
       if (repoSync.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
         throw createStoreError('slate/conflict', `External edit conflict on ${repoSync.conflictRelPaths?.join(', ') || 'RULES.md'}`);
       }
       const meta = repoSync.meta;
-      await writeCommittedBundle(p, {
+      await commitBundleWithRepoRollback(p, {
         rules: { version: DOCS_SCHEMA_VERSION, items: deduped },
         meta,
-      });
+      }, preRaw, repoSync);
       indexEntry(pid, p.dirName, meta, state.doc, deduped);
       return deduped;
     });
@@ -1636,6 +1898,7 @@ export function createManagedDocStore(options = {}) {
       const nextRules = dedupeRulesById(
         state.rules.map((r) => (r && r.id === ruleId ? { ...r, active: Boolean(active), updatedAt: t } : r)),
       );
+      const preRaw = await snapshotRawBundleState(p);
       const repoSync = await applyRepoSyncLocked({
         projectId: pid,
         meta: { ...state.meta, updatedAt: t },
@@ -1643,15 +1906,17 @@ export function createManagedDocStore(options = {}) {
         rules: nextRules,
         sections: ['rules'],
         nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
       });
       if (repoSync.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
         return { ok: false, reason: repoSync.reason || 'conflict', conflictRelPaths: repoSync.conflictRelPaths || [] };
       }
       const meta = repoSync.meta;
-      await writeCommittedBundle(p, {
+      await commitBundleWithRepoRollback(p, {
         rules: { version: DOCS_SCHEMA_VERSION, items: nextRules },
         meta,
-      });
+      }, preRaw, repoSync);
       indexEntry(pid, p.dirName, meta, state.doc, nextRules);
       const updated = nextRules.find((r) => r && r.id === ruleId) || nextRules[idx];
       return { ok: true, rule: updated, rules: nextRules };
@@ -1699,6 +1964,7 @@ export function createManagedDocStore(options = {}) {
       nextRules = dedupeRulesById(nextRules);
       const rule = nextRules.find((r) => r.id === baseRule.id) || baseRule;
       const nextInjections = state.injections.map((item, i) => (i === idx ? { ...item, promotedRuleId: rule.id } : item));
+      const preRaw = await snapshotRawBundleState(p);
       const repoSync = await applyRepoSyncLocked({
         projectId: pid,
         meta: { ...state.meta, updatedAt: t },
@@ -1706,16 +1972,18 @@ export function createManagedDocStore(options = {}) {
         rules: nextRules,
         sections: ['rules'],
         nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
       });
       if (repoSync.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
         return { ok: false, reason: repoSync.reason || 'conflict', conflictRelPaths: repoSync.conflictRelPaths || [] };
       }
       const meta = repoSync.meta;
-      await writeCommittedBundle(p, {
+      await commitBundleWithRepoRollback(p, {
         rules: { version: DOCS_SCHEMA_VERSION, items: nextRules },
         injections: { version: DOCS_SCHEMA_VERSION, items: nextInjections },
         meta,
-      });
+      }, preRaw, repoSync);
       indexEntry(pid, p.dirName, meta, state.doc, nextRules);
       return { ok: true, rule, injection: nextInjections[idx] };
     });
@@ -1735,7 +2003,8 @@ export function createManagedDocStore(options = {}) {
       let nextEdits = state.edits;
       let progressUpdated = false;
       const bundle = {};
-      let repoSync = { meta: { ...state.meta, updatedAt: t }, repoFilePatches: [] };
+      let repoSync = { meta: { ...state.meta, updatedAt: t }, repoFilePatches: [], rollbackSnapshots: [] };
+      const preRaw = await snapshotRawBundleState(p);
       if (backfillItems.length > 0 && !h.synced) {
         const beforeSeg = readDocSegment(state.doc, 'progress');
         const nextProgress = [...state.doc.progress];
@@ -1763,8 +2032,10 @@ export function createManagedDocStore(options = {}) {
           rules: state.rules,
           sections: ['progress'],
           nowMs: t,
+          onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
         });
         if (repoSync.ok === false) {
+          await removeStoragePath(root, p.tx).catch(() => {});
           return {
             ok: false,
             reason: repoSync.reason || 'conflict',
@@ -1802,7 +2073,7 @@ export function createManagedDocStore(options = {}) {
       };
       bundle.handoffs = { version: DOCS_SCHEMA_VERSION, items: nextHandoffs };
       bundle.meta = meta;
-      await writeCommittedBundle(p, bundle);
+      await commitBundleWithRepoRollback(p, bundle, preRaw, repoSync);
       indexEntry(pid, p.dirName, meta, nextDoc, state.rules, { edits: nextEdits, handoffs: nextHandoffs });
       return { ok: true, handoff: nextHandoffs[idx], doc: nextDoc };
     });
@@ -2046,6 +2317,7 @@ export function createManagedDocStore(options = {}) {
           locale,
           targetHashes: preview.targetHashes,
           draftDigest: preview.draftDigest,
+          expectedStoreDigest: computeStoreSnapshotDigest(state),
           preview,
           issuedAt: t,
           expiresAt: t + INIT_TOKEN_TTL_MS,
@@ -2123,15 +2395,27 @@ export function createManagedDocStore(options = {}) {
       initTokens.delete(initToken);
 
       const state = await readStateLocked(pid, p);
+      // P1 #5b: Reject stale init preview if managed doc.json / rules.json changed after preview token was issued.
+      if (currentTok.expectedStoreDigest && computeStoreSnapshotDigest(state) !== currentTok.expectedStoreDigest) {
+        return {
+          ok: false,
+          blocked: true,
+          reason: 'conflict',
+          conflictRelPaths: ['doc.json'],
+        };
+      }
       const preview = currentTok.preview;
+      const preRaw = await snapshotRawBundleState(p);
 
       const applied = await applyRepoDocsInit({
         repoRoot: realRoot,
         preview,
         expectedTargetHashes: currentTok.targetHashes,
         nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
       });
       if (applied.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
         return {
           ok: false,
           blocked: true,
@@ -2145,12 +2429,15 @@ export function createManagedDocStore(options = {}) {
         ...(fullCollected?.fileHashes || {}),
         ...applied.fileHashes,
       };
-      checkoutBaselines.set(realRoot, mergedHashes);
 
       const nextDoc = preview.mergedDoc;
       const nextRules = preview.rules;
       const nextExpected = nextDoc.contextMeta?.expectedPassCount ?? readExpectedPassCount(state.doc, state.meta);
       const aliases = normalizeAliases([...(state.meta.aliases || []), ...(opts.aliases || [])], pid);
+      const nextAdrRelById = { ...(state.meta.adrRelById || {}), ...(preview.adrRelById || {}) };
+      for (const d of (Array.isArray(nextDoc.decision) ? nextDoc.decision : [])) {
+        if (d?.id) nextAdrRelById[d.id] = `${applied.paths.decision}/${safeAdrFileName(d.id)}`;
+      }
       const meta = {
         ...state.meta,
         name: typeof opts.name === 'string' && opts.name.trim() ? opts.name.trim() : state.meta.name,
@@ -2159,6 +2446,7 @@ export function createManagedDocStore(options = {}) {
         repoRoot: realRoot,
         docsPaths: applied.paths,
         fileHashes: mergedHashes,
+        ...(Object.keys(nextAdrRelById).length > 0 ? { adrRelById: nextAdrRelById } : {}),
         externalEdits: [],
         openQuestions: preview.estimate.openQuestions || [],
         expectedPassCount: nextExpected,
@@ -2166,11 +2454,12 @@ export function createManagedDocStore(options = {}) {
         updatedAt: t,
       };
 
-      await writeCommittedBundle(p, {
+      await commitBundleWithRepoRollback(p, {
         doc: nextDoc,
         rules: { version: DOCS_SCHEMA_VERSION, items: nextRules },
         meta,
-      });
+      }, preRaw, { repoRoot: realRoot, rollbackSnapshots: applied.rollbackSnapshots || [] });
+      checkoutBaselines.set(realRoot, mergedHashes);
       indexEntry(pid, p.dirName, meta, nextDoc, nextRules, {
         edits: state.edits,
         handoffs: state.handoffs,
@@ -2201,22 +2490,16 @@ export function createManagedDocStore(options = {}) {
    */
   async function getExternalEdits(projectId, repoRoot = null) {
     const pid = resolveId(projectId) || projectId;
-    const entry = pid ? cache.get(pid) : null;
+    let entry = pid ? cache.get(pid) : null;
     const targetRoot = resolveRepoRootForSync(pid, entry?.meta, repoRoot);
     if (!targetRoot) return [];
     const cfg = await readSlateConfig(targetRoot);
     if (!cfg.valid) return [];
-    let hashes = entry?.meta?.fileHashes || {};
-    if (Object.keys(hashes).length === 0) {
-      if (!checkoutBaselines.has(cfg.repoRoot)) {
-        const collected = collectRepoFileStatesSync(cfg.repoRoot, cfg.paths, now());
-        if (collected?.fileHashes) checkoutBaselines.set(cfg.repoRoot, collected.fileHashes);
-      }
-      hashes = checkoutBaselines.get(cfg.repoRoot) || {};
-      if (entry && Object.keys(hashes).length > 0) {
-        entry.meta = { ...entry.meta, fileHashes: hashes, repoRoot: cfg.repoRoot, docsPaths: cfg.paths, docsPath: cfg.docsPath };
-      }
+    if (pid && (!entry || !entry.meta?.fileHashes || Object.keys(entry.meta.fileHashes).length === 0)) {
+      await seedCheckoutBaselineLocked(pid, cfg, now());
+      entry = cache.get(pid);
     }
+    const hashes = entry?.meta?.fileHashes || checkoutBaselines.get(cfg.repoRoot) || {};
     if (Object.keys(hashes).length === 0) return [];
     const raw = await detectExternalRepoEdits(cfg.repoRoot, hashes, cfg.paths);
     const t = now();
@@ -2323,6 +2606,7 @@ export function createManagedDocStore(options = {}) {
       let nextDoc = normalizeManagedDoc(state.doc);
       let nextRules = state.rules;
       let nextExpected = readExpectedPassCount(state.doc, state.meta);
+      const nextAdrRelById = { ...(state.meta.adrRelById || {}) };
       if (liveParsed) {
         const present = liveParsed.presentSections || {};
         if (ackedRels.has(cfg.paths.spec)) {
@@ -2350,9 +2634,34 @@ export function createManagedDocStore(options = {}) {
         if (ackedRels.has(cfg.paths.progress)) {
           nextDoc.progress = present.progress ? liveParsed.doc.progress : [];
         }
-        const anyAdrAcked = [...ackedRels].some((r) => r.startsWith(`${cfg.paths.decision}/`));
-        if (anyAdrAcked) {
-          nextDoc.decision = present.decision ? liveParsed.doc.decision : [];
+        // P1 #4: Only import/update/remove ADR entries for the specific acked ADR file(s), never unconfirmed sibling ADRs.
+        const ackedAdrRels = [...ackedRels].filter((r) => r.startsWith(`${cfg.paths.decision}/`));
+        if (ackedAdrRels.length > 0) {
+          const ackedAdrSet = new Set(ackedAdrRels);
+          const decisionByRel = liveParsed.decisionByRel || {};
+          const kept = [];
+          for (const d of (Array.isArray(nextDoc.decision) ? nextDoc.decision : [])) {
+            if (!d) continue;
+            const ownerRel = nextAdrRelById[d.id] || `${cfg.paths.decision}/${safeAdrFileName(d.id)}`;
+            if (ackedAdrSet.has(ownerRel)) {
+              delete nextAdrRelById[d.id];
+              continue;
+            }
+            kept.push(d);
+          }
+          const seenDecIds = new Set(kept.map((d) => d.id));
+          for (const adrRel of ackedAdrRels) {
+            const fileItems = Array.isArray(decisionByRel[adrRel]) ? decisionByRel[adrRel] : [];
+            for (const it of fileItems) {
+              if (!it || !it.id) continue;
+              nextAdrRelById[it.id] = adrRel;
+              if (!seenDecIds.has(it.id)) {
+                seenDecIds.add(it.id);
+                kept.push(it);
+              }
+            }
+          }
+          nextDoc.decision = kept;
         }
         if (ackedRels.has(cfg.paths.rules)) {
           nextRules = present.rules ? dedupeRulesById(liveParsed.rules) : [];
@@ -2369,6 +2678,7 @@ export function createManagedDocStore(options = {}) {
         repoRoot: cfg.repoRoot,
         docsPaths: cfg.paths,
         fileHashes: nextFileHashes,
+        ...(Object.keys(nextAdrRelById).length > 0 ? { adrRelById: nextAdrRelById } : { adrRelById: {} }),
         externalEdits: remaining,
         expectedPassCount: nextExpected,
         updatedAt: t,

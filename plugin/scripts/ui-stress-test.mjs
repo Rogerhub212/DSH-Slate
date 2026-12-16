@@ -750,15 +750,16 @@ async function main() {
             st.externalEdits = [];
             value = { ok: true, externalEdits: [], ackedRelPaths: ['docs/SPEC.md'], mismatchedRelPaths: [] };
           } else if (endpoint === 'previewRepoDocsInit') {
-            const progStrat = payload?.progressStrategy === 'migrate-to-docs' ? 'migrate-to-docs' : 'keep-root';
+            // Simulate a repo with NO root PROGRESS.md so server normalizes initial keep-root -> migrate-to-docs (P1 #5a)
+            const progStrat = 'migrate-to-docs';
             const agentsPol = payload?.agentsPolicy === 'append-pointer' ? 'append-pointer' : 'untouched';
             value = {
               ok: true,
               projectId: st.projectId,
               initToken: 'slinit_ui_stress_token_1',
               draftDigest: 'sha256:ui_digest_1',
-              scan: { detectedVerifyCmd: 'npm test', detectedFiles: ['package.json', 'PROGRESS.md', 'AGENTS.md'] },
-              conflicts: { agentsPolicy: agentsPol, agentsFiles: ['AGENTS.md'], progressStrategy: progStrat, hasRootProgressMd: true, existingNonEmptyFiles: [] },
+              scan: { detectedVerifyCmd: 'npm test', detectedFiles: ['package.json', 'AGENTS.md'] },
+              conflicts: { agentsPolicy: agentsPol, agentsFiles: ['AGENTS.md'], progressStrategy: progStrat, hasRootProgressMd: false, existingNonEmptyFiles: [] },
               estimate: { estimatedChars: 420, estimatedTokens: 105, fileCount: 5, migratedItems: 4, openQuestions: [locale === 'zh' ? '补齐项目目标说明' : 'Confirm project goal'] },
               paths: { spec: 'docs/SPEC.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/RULES.md' },
               sections: [
@@ -767,6 +768,7 @@ async function main() {
               ],
             };
           } else if (endpoint === 'commitRepoDocsInit') {
+            assert.equal(payload?.progressStrategy, 'migrate-to-docs', `${combo}: commitRepoDocsInit must submit normalized preview progressStrategy`);
             st.docsDetected = true;
             st.docsPaths = { spec: 'docs/SPEC.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/RULES.md' };
             st.externalEdits = [{ relPath: 'docs/SPEC.md', section: 'spec', kind: 'modified', currentHash: 'sha256:ext_ui_1' }];

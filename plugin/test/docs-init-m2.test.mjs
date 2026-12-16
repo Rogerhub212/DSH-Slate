@@ -7,11 +7,13 @@ import { join } from 'node:path';
 import DshSlate from '../index.js';
 import { createManagedDocStore } from '../src/docs/managed-store.js';
 import {
+  applyRepoFilePatchesUndo,
   DEFAULT_REPO_DOC_PATHS,
   detectExternalRepoEdits,
   readRepoDocsSync,
   readSlateConfig,
   resolveSafeRepoPath,
+  sha256Text,
   syncRepoMarkdownFiles,
 } from '../src/docs/repo-docs.js';
 import { createUserMessageCache } from '../src/docs/user-messages.js';
@@ -629,5 +631,264 @@ test('M2 Round-1 P2 #14: pre-existing docs/.slate.json checkout gets full initia
     const exts = await store.getExternalEdits(pid, repo);
     assert.ok(exts.some((e) => e.relPath === 'docs/SPEC.md' && e.kind === 'modified'));
     assert.ok(exts.some((e) => e.relPath === 'docs/CONTEXT.md' && e.kind === 'added'));
+  });
+});
+
+test('M2 Round-2 P1 #1/#4/#5b & P2 #6/#7: merge & sync preserve handwritten bodies, single ADR ack isolation, stale store initToken conflict, ZH open questions with metadata, and persistent restart baseline', async () => {
+  await withTempDirs(async ({ base, dshHome, repo }) => {
+    const repo2 = join(base, 'repo2');
+    await mkdir(join(repo, 'docs', 'adr'), { recursive: true });
+    await writeFile(
+      join(repo, 'docs', 'SPEC.md'),
+      '# Custom Architecture Spec\n\nKeep zero hidden network calls.\n\n- Keep zero hidden network calls\n',
+      'utf8',
+    );
+    await writeFile(
+      join(repo, 'docs', 'CONTEXT.md'),
+      '# Team Context\n\nPrimary prose section that must stay untouched.\n\n- Local dev uses Node 22\n',
+      'utf8',
+    );
+    await writeFile(
+      join(repo, 'docs', 'RULES.md'),
+      '# Team Rules\n\nAlways verify before commit.\n\n- [x] Always verify before commit\n',
+      'utf8',
+    );
+    await writeFile(
+      join(repo, 'docs', 'PROGRESS.md'),
+      '# Milestone Notes\n\n- [ ] Manual human checklist item\n',
+      'utf8',
+    );
+
+    const store = createManagedDocStore({ dshHome });
+    await store.preloadAll();
+    const pid = 'p5555666677778888';
+
+    // P1 #5b: token issued before another write changes doc.json/rules.json must fail cleanly with conflict
+    const stalePrev = await store.inspectRepoInit(pid, repo, { issueToken: true, locale: 'en' });
+    assert.equal(stalePrev.ok, true);
+    await store.addRule(pid, { id: 'r_race', text: 'Concurrent rule added during init preview', active: true, source: 'manual' });
+    const staleCommit = await store.commitRepoInit(pid, {
+      initToken: stalePrev.initToken,
+      repoRoot: repo,
+      progressStrategy: stalePrev.conflicts.progressStrategy,
+      agentsPolicy: stalePrev.conflicts.agentsPolicy,
+      existingDocsPolicy: stalePrev.conflicts.existingDocsPolicy,
+      draftDigest: stalePrev.draftDigest,
+    });
+    assert.equal(staleCommit.ok, false);
+    assert.equal(staleCommit.reason, 'conflict');
+    assert.deepEqual(staleCommit.conflictRelPaths, ['doc.json']);
+    assert.equal((await store.readProject(pid)).rules.some((r) => r.id === 'r_race'), true, 'concurrent rule was not overwritten');
+
+    // Fresh preview + merge init preserves ALL handwritten headers/prose across SPEC/CONTEXT/RULES/PROGRESS
+    const prev = await store.inspectRepoInit(pid, repo, { issueToken: true, existingDocsPolicy: 'merge', locale: 'en' });
+    assert.equal(prev.ok, true);
+    const committed = await store.commitRepoInit(pid, {
+      initToken: prev.initToken,
+      repoRoot: repo,
+      progressStrategy: prev.conflicts.progressStrategy,
+      agentsPolicy: prev.conflicts.agentsPolicy,
+      existingDocsPolicy: 'merge',
+      draftDigest: prev.draftDigest,
+    });
+    assert.equal(committed.ok, true);
+
+    const specMerged = await readFile(join(repo, 'docs', 'SPEC.md'), 'utf8');
+    const ctxMerged = await readFile(join(repo, 'docs', 'CONTEXT.md'), 'utf8');
+    const rulesMerged = await readFile(join(repo, 'docs', 'RULES.md'), 'utf8');
+    const progMerged = await readFile(join(repo, 'docs', 'PROGRESS.md'), 'utf8');
+    assert.match(specMerged, /Keep zero hidden network calls\./);
+    assert.match(specMerged, /<!-- slate:managed:start -->/);
+    assert.match(ctxMerged, /Primary prose section that must stay untouched\./);
+    assert.match(rulesMerged, /Always verify before commit\./);
+    assert.match(progMerged, /- \[ \] Manual human checklist item/);
+
+    // Subsequent ordinary writes keep handwritten prose intact & never duplicate merged bullets
+    await store.mutateDoc(pid, (doc) => {
+      doc.spec.push({ id: 'sp_added', text: 'New managed spec requirement', source: 'user', status: 'active', createdAt: 10, updatedAt: 10 });
+    }, { targetPath: 'spec', op: 'add:spec' });
+    const specAfterWrite = await readFile(join(repo, 'docs', 'SPEC.md'), 'utf8');
+    assert.match(specAfterWrite, /Keep zero hidden network calls\./);
+    assert.match(specAfterWrite, /New managed spec requirement/);
+    assert.equal(readRepoDocsSync(repo).doc.spec.filter((s) => s.text === 'Keep zero hidden network calls').length, 1);
+
+    // P1 #4: Single ADR confirmation imports ONLY that ADR file, never sibling unconfirmed ADRs
+    await writeFile(join(repo, 'docs', 'adr', 'ADR-d_one.md'), '# ADR d_one\n- Use cursor paging <!-- slate:item id=d_one source=user status=active created=1 updated=1 -->\n', 'utf8');
+    await writeFile(join(repo, 'docs', 'adr', 'ADR-d_two.md'), '# ADR d_two\n- Use SQLite WAL <!-- slate:item id=d_two source=user status=active created=2 updated=2 -->\n', 'utf8');
+    const extsBeforeAdr = await store.getExternalEdits(pid, repo);
+    const oneExt = extsBeforeAdr.find((e) => e.relPath === 'docs/adr/ADR-d_one.md');
+    assert.ok(oneExt);
+    const ackOne = await store.acknowledgeExternalEdits(pid, {
+      items: [{ relPath: oneExt.relPath, expectedHash: oneExt.currentHash }],
+    });
+    assert.equal(ackOne.ok, true);
+    assert.equal(ackOne.doc.decision.some((d) => d.id === 'd_one'), true);
+    assert.equal(ackOne.doc.decision.some((d) => d.id === 'd_two'), false, 'sibling unacked ADR must not be imported');
+    assert.ok(ackOne.externalEdits.some((e) => e.relPath === 'docs/adr/ADR-d_two.md'));
+
+    // P2 #6: Items with slate:item metadata inside ## 待定问题 / ## Open Questions are never parsed as confirmed spec
+    await writeFile(
+      join(repo, 'docs', 'SPEC.md'),
+      '# Spec\n\n<!-- slate:managed:start -->\n## Confirmed Requirements & Goals\n\n- Real confirmed spec <!-- slate:item id=sp_real source=user status=active created=1 updated=1 -->\n\n## 待定问题\n\n- Pending question with metadata <!-- slate:item id=sp_q_fake source=user status=active created=2 updated=2 -->\n<!-- slate:managed:end -->\n',
+      'utf8',
+    );
+    await store.acknowledgeExternalEdits(pid);
+    const parsedAfterQ = readRepoDocsSync(repo);
+    assert.equal(parsedAfterQ.doc.spec.some((s) => s.id === 'sp_q_fake'), false);
+    assert.equal(parsedAfterQ.doc.spec.some((s) => s.id === 'sp_real'), true);
+
+    // P2 #7 + P1 #1 fresh checkout: pre-existing docs/.slate.json persists baseline across restarts & first write preserves handwritten body
+    await mkdir(join(repo2, 'docs', 'adr'), { recursive: true });
+    await writeFile(join(repo2, 'docs', '.slate.json'), JSON.stringify({ version: 1 }), 'utf8');
+    await writeFile(join(repo2, 'docs', 'SPEC.md'), '# Existing Checkout\n\nHandwritten design rationale.\n\n- Baseline bullet\n', 'utf8');
+    const pid2 = 'p6666777788889999';
+    const dsh2 = join(base, 'dsh2');
+    const storeA = createManagedDocStore({ dshHome: dsh2 });
+    await storeA.preloadAll();
+    await storeA.refreshDocsPresence(pid2, [repo2], { force: true });
+
+    // Modify SPEC, add CONTEXT, and delete nothing yet -> restart storeB without calling refreshDocsPresence
+    await writeFile(join(repo2, 'docs', 'SPEC.md'), '# Existing Checkout\n\nHandwritten design rationale.\n\n- Baseline bullet\n- Added offline\n', 'utf8');
+    await writeFile(join(repo2, 'docs', 'CONTEXT.md'), '# Context\n- Added context file\n', 'utf8');
+    const storeB = createManagedDocStore({ dshHome: dsh2 });
+    await storeB.preloadAll();
+    const restartedExts = await storeB.getExternalEdits(pid2, repo2);
+    assert.ok(restartedExts.some((e) => e.relPath === 'docs/SPEC.md' && e.kind === 'modified'));
+    assert.ok(restartedExts.some((e) => e.relPath === 'docs/CONTEXT.md' && e.kind === 'added'));
+    await storeB.acknowledgeExternalEdits(pid2);
+    await storeB.mutateDoc(pid2, (doc) => {
+      doc.spec.push({ id: 'sp_post_checkout', text: 'Appended cleanly', source: 'user', status: 'active', createdAt: 5, updatedAt: 5 });
+    }, { targetPath: 'spec', op: 'add:spec' });
+    const repo2Spec = await readFile(join(repo2, 'docs', 'SPEC.md'), 'utf8');
+    assert.match(repo2Spec, /Handwritten design rationale\./);
+    assert.match(repo2Spec, /Appended cleanly/);
+  });
+});
+
+test('M2 Round-2 P1 #2/#3 & #5a: internal store commit failure rollback + crash recovery, mid-undo race rollback, and no-root-PROGRESS init integration', async () => {
+  await withTempDirs(async ({ base, dshHome, repo }) => {
+    await writeFile(join(repo, 'package.json'), JSON.stringify({ name: 'no-root-prog', scripts: { test: 'node --test' } }), 'utf8');
+    // Note: intentionally NO root PROGRESS.md (regression for P1 #5a)
+    const ctx = {
+      on: () => () => {},
+      effect: () => () => {},
+      provide: () => {},
+      inject: (_deps, fn) => fn?.(ctx),
+      tools: { register: () => () => {} },
+      get: (name) => (name === 'connection' ? { fetch: { register: () => {} } } : null),
+    };
+    const plugin = new DshSlate(ctx, { dshHome, refreshSeconds: 30 });
+    const eng = plugin.engine;
+    try {
+      await eng.managedStore.preloadAll();
+      const idRes = await eng.identity.resolveCwd(repo);
+      const pid = idRes.projectId;
+      const ses = eng.index.ensure('ses_noroot_1');
+      ses.cwd = repo;
+      ses.projectId = pid;
+
+      // P1 #5a: Simulate UI opening wizard with keep-root default, getting normalized migrate-to-docs, and committing
+      const preview = await eng.endpoints.previewRepoDocsInit({ projectId: pid, progressStrategy: 'keep-root', existingDocsPolicy: 'merge' });
+      assert.equal(preview.ok, true);
+      assert.equal(preview.conflicts.hasRootProgressMd, false);
+      assert.equal(preview.conflicts.progressStrategy, 'migrate-to-docs');
+      const commit = await eng.endpoints.commitRepoDocsInit({
+        projectId: pid,
+        initToken: preview.initToken,
+        progressStrategy: preview.conflicts.progressStrategy,
+        agentsPolicy: preview.conflicts.agentsPolicy,
+        existingDocsPolicy: preview.conflicts.existingDocsPolicy,
+        draftDigest: preview.draftDigest,
+      });
+      assert.equal(commit.ok, true);
+      assert.ok((await readSlateConfig(repo)).valid);
+    } finally {
+      eng?.dispose?.();
+    }
+
+    // P1 #2: Internal store commit failure rolls back ALL repo writes (mutateDoc, undoLastEdit, commitRepoInit)
+    let failOnMeta = false;
+    const dshFail = join(base, 'dsh-fail');
+    const storeFail = createManagedDocStore({
+      dshHome: dshFail,
+      _beforeInternalCommit: ({ key }) => {
+        if (failOnMeta && key === 'meta') {
+          throw new Error('simulated internal store write failure');
+        }
+      },
+    });
+    await storeFail.preloadAll();
+    const repoFail = join(base, 'repo-fail');
+    await mkdir(repoFail, { recursive: true });
+    await writeFile(join(repoFail, 'SPEC.keep'), 'keep', 'utf8').catch(() => {});
+    const pidF = 'p7777888899990000';
+    const prevFailInit = await storeFail.inspectRepoInit(pidF, repoFail, { issueToken: true });
+    failOnMeta = true;
+    await assert.rejects(() => storeFail.commitRepoInit(pidF, {
+      initToken: prevFailInit.initToken,
+      repoRoot: repoFail,
+      progressStrategy: prevFailInit.conflicts.progressStrategy,
+      agentsPolicy: prevFailInit.conflicts.agentsPolicy,
+      existingDocsPolicy: prevFailInit.conflicts.existingDocsPolicy,
+      draftDigest: prevFailInit.draftDigest,
+    }), /simulated internal store write failure/);
+    assert.equal((await readSlateConfig(repoFail)).valid, false, 'init repo files rolled back when internal commit failed');
+
+    failOnMeta = false;
+    const prevOk = await storeFail.inspectRepoInit(pidF, repoFail, { issueToken: true });
+    assert.equal((await storeFail.commitRepoInit(pidF, {
+      initToken: prevOk.initToken,
+      repoRoot: repoFail,
+      progressStrategy: prevOk.conflicts.progressStrategy,
+      agentsPolicy: prevOk.conflicts.agentsPolicy,
+      existingDocsPolicy: prevOk.conflicts.existingDocsPolicy,
+      draftDigest: prevOk.draftDigest,
+    })).ok, true);
+    const baselineSpec = await readFile(join(repoFail, 'docs', 'SPEC.md'), 'utf8');
+
+    failOnMeta = true;
+    await assert.rejects(() => storeFail.mutateDoc(pidF, (doc) => {
+      doc.spec.push({ id: 'sp_abort', text: 'Should rollback repo and store', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 });
+    }, { targetPath: 'spec', op: 'add:spec' }), /simulated internal store write failure/);
+    assert.equal(await readFile(join(repoFail, 'docs', 'SPEC.md'), 'utf8'), baselineSpec, 'repo SPEC.md rolled back cleanly');
+    assert.equal((await storeFail.readProject(pidF)).doc.spec.length, 0, 'doc.json rolled back cleanly');
+
+    // Crash recovery: tx.pending.json with committed:false + repoRollback restores dirty repo file on preloadAll()
+    failOnMeta = false;
+    await storeFail.mutateDoc(pidF, (doc) => {
+      doc.spec.push({ id: 'sp_crash_keep', text: 'Clean item before crash', source: 'user', status: 'active', createdAt: 2, updatedAt: 2 });
+    }, { targetPath: 'spec', op: 'add:spec' });
+    const cleanSpecBeforeCrash = await readFile(join(repoFail, 'docs', 'SPEC.md'), 'utf8');
+    await writeFile(join(repoFail, 'docs', 'SPEC.md'), '# CORRUPTED HALF WRITE\n', 'utf8');
+    const txPath = join(dshFail, 'storages', 'dsh-slate', 'v3', 'docs', pidF, 'tx.pending.json');
+    await writeFile(txPath, JSON.stringify({
+      version: 1,
+      committed: false,
+      repoRollback: { repoRoot: repoFail, snapshots: [{ rel: 'docs/SPEC.md', existed: true, beforeText: cleanSpecBeforeCrash }] },
+    }), 'utf8');
+    const storeRecovered = createManagedDocStore({ dshHome: dshFail });
+    await storeRecovered.preloadAll();
+    assert.equal(await readFile(join(repoFail, 'docs', 'SPEC.md'), 'utf8'), cleanSpecBeforeCrash, 'crash recovery restored repo SPEC.md');
+
+    // P1 #3: Mid-undo race modification on file 2 rolls back file 1 cleanly and reports conflict
+    const f1TextBefore = await readFile(join(repoFail, 'docs', 'SPEC.md'), 'utf8');
+    const f2TextBefore = await readFile(join(repoFail, 'docs', 'CONTEXT.md'), 'utf8');
+    const f1TextAfter = `${f1TextBefore}\n<!-- extra1 -->\n`;
+    const f2TextAfter = `${f2TextBefore}\n<!-- extra2 -->\n`;
+    await writeFile(join(repoFail, 'docs', 'SPEC.md'), f1TextAfter, 'utf8');
+    await writeFile(join(repoFail, 'docs', 'CONTEXT.md'), f2TextAfter, 'utf8');
+    const undoRaceRes = await applyRepoFilePatchesUndo(repoFail, [
+      { relPath: 'docs/SPEC.md', section: 'spec', existedBefore: true, beforeText: f1TextBefore, beforeHash: sha256Text(f1TextBefore), afterHash: sha256Text(f1TextAfter) },
+      { relPath: 'docs/CONTEXT.md', section: 'context', existedBefore: true, beforeText: f2TextBefore, beforeHash: sha256Text(f2TextBefore), afterHash: sha256Text(f2TextAfter) },
+    ], {
+      _beforeUndoFile: async (rel) => {
+        if (rel === 'docs/CONTEXT.md') {
+          await writeFile(join(repoFail, 'docs', 'CONTEXT.md'), '# Concurrent external edit during undo\n', 'utf8');
+        }
+      },
+    });
+    assert.equal(undoRaceRes.ok, false);
+    assert.equal(undoRaceRes.reason, 'conflict');
+    assert.equal(await readFile(join(repoFail, 'docs', 'SPEC.md'), 'utf8'), f1TextAfter, 'file 1 rolled back when file 2 hit TOCTOU conflict');
   });
 });

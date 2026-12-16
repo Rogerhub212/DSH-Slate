@@ -10,8 +10,8 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
-import { lstat, mkdir, open, readdir, readFile, realpath, rm } from 'node:fs/promises';
+import { constants, existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { lstat, mkdir, open, readdir, readFile, realpath, unlink } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { renameWithRetry } from '../store.js';
 import { sanitizeExportText } from '../slate-context.js';
@@ -100,26 +100,58 @@ async function assertSafeWriteParent(realRoot, rel) {
   }
 }
 
+async function openNoFollowRead(abs) {
+  let st;
+  try {
+    st = await lstat(abs);
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { existed: false, text: null, hash: null, st: null };
+    }
+    throw err;
+  }
+  if (st.isSymbolicLink()) {
+    throw new Error('Unsafe target (symlink-forbidden)');
+  }
+  if (!st.isFile()) {
+    throw new Error('Unsafe non-file target');
+  }
+  const flags = constants.O_RDONLY | (constants.O_NOFOLLOW || 0);
+  const handle = await open(abs, flags);
+  try {
+    const fstat = await handle.stat();
+    if (!fstat.isFile()) {
+      throw new Error('Unsafe non-file target');
+    }
+    const text = await handle.readFile('utf8');
+    return { existed: true, text, hash: sha256Text(text), st: fstat };
+  } finally {
+    await handle.close();
+  }
+}
+
+async function verifyParentDirSafe(realRoot, rel, dir) {
+  const dirRel = dirname(String(rel || '').replace(/\\/g, '/'));
+  const expectedDir = dirRel && dirRel !== '.' ? resolve(realRoot, dirRel) : realRoot;
+  const realDir = await realpath(dir);
+  if (realDir !== expectedDir) {
+    throw new Error('Parent directory changed or escaped repository root');
+  }
+}
+
 async function writeAtomicText(repoRoot, rel, content, opts = {}) {
   const realRoot = await realpath(repoRoot);
   await assertSafeWriteParent(realRoot, rel);
   const abs = join(realRoot, rel);
   const dir = dirname(abs);
+  await verifyParentDirSafe(realRoot, rel, dir);
   const chainOk = await verifyNoSymlinkChain(realRoot, rel, false);
   if (!chainOk.ok) throw new Error(`Unsafe target (${chainOk.reason})`);
-  if (opts.expectedBeforeHash !== undefined) {
-    let curText = null;
-    try {
-      curText = await readFile(abs, 'utf8');
-    } catch (err) {
-      if (err?.code !== 'ENOENT') throw err;
-    }
-    const curHash = curText !== null ? sha256Text(curText) : null;
-    if (curHash !== opts.expectedBeforeHash) {
-      const err = new Error('Pre-write hash mismatch');
-      err.code = 'SLATE_PREWRITE_CONFLICT';
-      throw err;
-    }
+  const beforeSnap = await openNoFollowRead(abs);
+  if (opts.expectedBeforeHash !== undefined && beforeSnap.hash !== opts.expectedBeforeHash) {
+    const err = new Error('Pre-write hash mismatch');
+    err.code = 'SLATE_PREWRITE_CONFLICT';
+    throw err;
   }
   const tmpPath = join(dir, `.${basename(abs)}.${process.pid}.${randomUUID()}.tmp`);
   try {
@@ -130,21 +162,63 @@ async function writeAtomicText(repoRoot, rel, content, opts = {}) {
     } finally {
       await handle.close();
     }
+    // Commit-time re-check right before rename: same parent dir, zero symlinks, unchanged target stat/hash.
+    await verifyParentDirSafe(realRoot, rel, dir);
     const recheck = await verifyNoSymlinkChain(realRoot, rel, false);
     if (!recheck.ok) throw new Error(`Unsafe target before rename (${recheck.reason})`);
+    const immediateSnap = await openNoFollowRead(abs);
+    if (opts.expectedBeforeHash !== undefined) {
+      if (immediateSnap.hash !== opts.expectedBeforeHash) {
+        const err = new Error('Pre-rename hash mismatch');
+        err.code = 'SLATE_PREWRITE_CONFLICT';
+        throw err;
+      }
+    } else if (beforeSnap.existed) {
+      if (!immediateSnap.existed || immediateSnap.hash !== beforeSnap.hash || immediateSnap.st.mtimeMs !== beforeSnap.st.mtimeMs) {
+        const err = new Error('Target changed during atomic write');
+        err.code = 'SLATE_PREWRITE_CONFLICT';
+        throw err;
+      }
+    } else if (immediateSnap.existed) {
+      const err = new Error('Target appeared during atomic write');
+      err.code = 'SLATE_PREWRITE_CONFLICT';
+      throw err;
+    }
+    const tmpSt = await lstat(tmpPath);
+    if (tmpSt.isSymbolicLink() || !tmpSt.isFile()) {
+      throw new Error('Unsafe staged temporary file');
+    }
     await renameWithRetry(tmpPath, abs);
   } catch (err) {
-    await rm(tmpPath, { force: true }).catch(() => {});
+    await unlink(tmpPath).catch(() => {});
     throw err;
   }
 }
 
-async function removeSafeRepoFile(repoRoot, rel) {
+async function removeSafeRepoFile(repoRoot, rel, opts = {}) {
   const realRoot = await realpath(repoRoot);
+  const abs = join(realRoot, rel);
+  await verifyParentDirSafe(realRoot, rel, dirname(abs));
   const chainOk = await verifyNoSymlinkChain(realRoot, rel, false);
   if (!chainOk.ok) throw new Error(`Unsafe remove target (${chainOk.reason})`);
-  const abs = join(realRoot, rel);
-  await rm(abs, { force: true });
+  const immediateSnap = await openNoFollowRead(abs);
+  if (!immediateSnap.existed) {
+    if (opts.expectedBeforeHash !== undefined && opts.expectedBeforeHash !== null) {
+      const err = new Error('Pre-unlink hash mismatch (missing target)');
+      err.code = 'SLATE_PREWRITE_CONFLICT';
+      throw err;
+    }
+    return { removed: false };
+  }
+  if (opts.expectedBeforeHash !== undefined && immediateSnap.hash !== opts.expectedBeforeHash) {
+    const err = new Error('Pre-unlink hash mismatch');
+    err.code = 'SLATE_PREWRITE_CONFLICT';
+    throw err;
+  }
+  const recheck = await verifyNoSymlinkChain(realRoot, rel, false);
+  if (!recheck.ok) throw new Error(`Unsafe remove target (${recheck.reason})`);
+  await unlink(abs);
+  return { removed: true };
 }
 
 export const SLATE_CONFIG_REL = 'docs/.slate.json';
@@ -157,8 +231,51 @@ export const DEFAULT_REPO_DOC_PATHS = Object.freeze({
 });
 
 const MANAGED_START_MARKER = '<!-- slate:managed:start -->';
+const MANAGED_BEGIN_MARKER = '<!-- slate:managed:begin -->';
 const MANAGED_END_MARKER = '<!-- slate:managed:end -->';
 const POINTER_MARKER = '<!-- slate:docs-pointer -->';
+
+function findManagedBlockRange(text) {
+  const src = String(text || '');
+  const idxStart = src.indexOf(MANAGED_START_MARKER);
+  const idxBegin = src.indexOf(MANAGED_BEGIN_MARKER);
+  let startIdx = -1;
+  let startLen = 0;
+  if (idxStart >= 0 && (idxBegin < 0 || idxStart <= idxBegin)) {
+    startIdx = idxStart;
+    startLen = MANAGED_START_MARKER.length;
+  } else if (idxBegin >= 0) {
+    startIdx = idxBegin;
+    startLen = MANAGED_BEGIN_MARKER.length;
+  }
+  if (startIdx < 0) return null;
+  const endIdx = src.indexOf(MANAGED_END_MARKER, startIdx + startLen);
+  if (endIdx <= startIdx) return null;
+  return {
+    startIdx,
+    endIdx,
+    contentStart: startIdx + startLen,
+    contentEnd: endIdx,
+    blockEnd: endIdx + MANAGED_END_MARKER.length,
+  };
+}
+
+function spliceManagedBlock(existingText, block, emptyHeaderLines = []) {
+  const src = String(existingText || '');
+  const range = findManagedBlockRange(src);
+  if (range) {
+    const before = src.slice(0, range.startIdx).replace(/\s+$/, '');
+    const after = src.slice(range.blockEnd).replace(/^\s+/, '');
+    return `${before ? `${before}\n\n` : ''}${block}${after ? `\n\n${after}` : '\n'}`;
+  }
+  if (src.trim()) {
+    return `${src.replace(/\s+$/, '')}\n\n${block}\n`;
+  }
+  const header = Array.isArray(emptyHeaderLines) && emptyHeaderLines.length > 0
+    ? `${emptyHeaderLines.join('\n')}\n\n`
+    : '';
+  return `${header}${block}\n`;
+}
 
 const DEFAULT_OPEN_QUESTIONS = Object.freeze({
   zh: [
@@ -488,12 +605,15 @@ function sanitizeParsedMarkdownText(raw, maxLen = 400) {
 function parseItemsFromMarkdown(mdText, sectionKey) {
   const items = [];
   const seenIds = new Set();
+  const seenTexts = new Set();
+  const plainCandidates = [];
   let effectiveText = String(mdText || '');
+  let hasManagedSlice = false;
   if (sectionKey === 'progress') {
-    const startIdx = effectiveText.indexOf(MANAGED_START_MARKER);
-    const endIdx = effectiveText.indexOf(MANAGED_END_MARKER);
-    if (startIdx >= 0 && endIdx > startIdx) {
-      effectiveText = effectiveText.slice(startIdx + MANAGED_START_MARKER.length, endIdx);
+    const range = findManagedBlockRange(effectiveText);
+    if (range) {
+      effectiveText = effectiveText.slice(range.contentStart, range.contentEnd);
+      hasManagedSlice = true;
     }
   }
   const lines = effectiveText.split(/\r?\n/);
@@ -508,6 +628,10 @@ function parseItemsFromMarkdown(mdText, sectionKey) {
       continue;
     }
     if (inCodeFence) continue;
+    if (line === MANAGED_START_MARKER || line === MANAGED_BEGIN_MARKER || line === MANAGED_END_MARKER) {
+      inOpenQuestions = false;
+      continue;
+    }
     if (/^##\s+(?:Open Questions|待定问题)(?:\s|$)/i.test(line)) {
       inOpenQuestions = true;
       continue;
@@ -516,6 +640,8 @@ function parseItemsFromMarkdown(mdText, sectionKey) {
       inOpenQuestions = false;
       continue;
     }
+    // Never parse anything under Open Questions / 待定问题 as active spec, even with slate:item metadata.
+    if (inOpenQuestions) continue;
 
     const itemMatch = line.match(/^[-*]\s+(?:~~)?(.+?)(?:~~)?\s+<!--\s*slate:item\s+([^>]+?)\s*-->$/);
     if (itemMatch) {
@@ -526,6 +652,7 @@ function parseItemsFromMarkdown(mdText, sectionKey) {
       const status = attrs.status === 'superseded' ? 'superseded' : 'active';
       const itemText = sanitizeParsedMarkdownText(itemMatch[1].replace(/^~~|~~$/g, ''), 400);
       if (!itemText) continue;
+      seenTexts.add(itemText);
       const item = {
         id,
         text: itemText,
@@ -554,9 +681,8 @@ function parseItemsFromMarkdown(mdText, sectionKey) {
       continue;
     }
 
-    if (inOpenQuestions) continue;
     // Only extract plain bullets for user-maintained SPEC/CONTEXT/DECISION/RULES; unmanaged root PROGRESS checklists stay outside Slate items unless inside managed markers.
-    if (sectionKey === 'progress' && effectiveText === String(mdText || '')) continue;
+    if (sectionKey === 'progress' && !hasManagedSlice) continue;
     const plainBullet = line.match(/^[-*]\s+(?:\[[ xX]\]\s+)?(.+)$/);
     if (plainBullet) {
       const stripped = plainBullet[1].replace(/<!--[\s\S]*?-->/g, '').trim();
@@ -566,30 +692,32 @@ function parseItemsFromMarkdown(mdText, sectionKey) {
       if (sectionKey === 'decision' && /^(?:Status|Superseded by|状态|已被替代)\s*[:：]/i.test(stripped)) continue;
       const cleanPlain = sanitizeParsedMarkdownText(stripped, 400);
       if (!cleanPlain) continue;
-      const synthId = `${sectionKey}_ext_${createHash('sha256').update(`${sectionKey}:${fallbackIdx}:${cleanPlain}`).digest('hex').slice(0, 8)}`;
-      fallbackIdx += 1;
-      if (!seenIds.has(synthId)) {
-        seenIds.add(synthId);
-        items.push({
-          id: synthId,
-          text: cleanPlain,
-          source: 'repo-file',
-          status: 'active',
-          createdAt: 0,
-          updatedAt: 0,
-        });
-      }
+      plainCandidates.push(cleanPlain);
+    }
+  }
+
+  for (const cleanPlain of plainCandidates) {
+    if (seenTexts.has(cleanPlain)) continue;
+    seenTexts.add(cleanPlain);
+    const synthId = `${sectionKey}_ext_${createHash('sha256').update(`${sectionKey}:${cleanPlain}`).digest('hex').slice(0, 8)}`;
+    if (!seenIds.has(synthId)) {
+      seenIds.add(synthId);
+      items.push({
+        id: synthId,
+        text: cleanPlain,
+        source: 'repo-file',
+        status: 'active',
+        createdAt: 0,
+        updatedAt: 0,
+      });
     }
   }
   return items;
 }
 
-function renderSpecMarkdown(doc, openQuestions = []) {
+function renderSpecManagedBlock(doc, openQuestions = []) {
   const lines = [
-    '# Project Specification (SPEC)',
-    '',
-    '<!-- Managed by DSH-Slate (`docs/.slate.json` mode). Spec entries require verified user quotes. -->',
-    '',
+    MANAGED_START_MARKER,
     '## Confirmed Requirements & Goals',
     '',
   ];
@@ -605,15 +733,23 @@ function renderSpecMarkdown(doc, openQuestions = []) {
       lines.push(`- ${cleanSingleLineText(q)}`);
     }
   }
-  lines.push('');
+  lines.push(MANAGED_END_MARKER);
   return lines.join('\n');
 }
 
-function renderContextMarkdown(doc) {
+function renderSpecMarkdown(doc, openQuestions = [], existingText = '') {
+  const block = renderSpecManagedBlock(doc, openQuestions);
+  return spliceManagedBlock(existingText, block, [
+    '# Project Specification (SPEC)',
+    '',
+    '<!-- Managed by DSH-Slate (`docs/.slate.json` mode). Spec entries require verified user quotes. -->',
+  ]);
+}
+
+function renderContextManagedBlock(doc) {
   const cm = doc?.contextMeta && typeof doc.contextMeta === 'object' ? doc.contextMeta : {};
   const lines = [
-    '# Project Context (CONTEXT)',
-    '',
+    MANAGED_START_MARKER,
     '## Terms & Conventions',
     '',
   ];
@@ -635,8 +771,13 @@ function renderContextMarkdown(doc) {
   if (cm.notes) {
     lines.push('', '## Notes', '', cleanSingleLineText(cm.notes));
   }
-  lines.push('');
+  lines.push(MANAGED_END_MARKER);
   return lines.join('\n');
+}
+
+function renderContextMarkdown(doc, existingText = '') {
+  const block = renderContextManagedBlock(doc);
+  return spliceManagedBlock(existingText, block, ['# Project Context (CONTEXT)']);
 }
 
 function parseContextMetaFromMarkdown(mdText) {
@@ -682,46 +823,38 @@ function renderProgressManagedBlock(doc) {
 
 function renderProgressMarkdown(doc, existingText = '') {
   const block = renderProgressManagedBlock(doc);
-  const src = String(existingText || '');
-  const startIdx = src.indexOf(MANAGED_START_MARKER);
-  const endIdx = src.indexOf(MANAGED_END_MARKER);
-  if (startIdx >= 0 && endIdx > startIdx) {
-    const before = src.slice(0, startIdx).replace(/\s+$/, '');
-    const after = src.slice(endIdx + MANAGED_END_MARKER.length).replace(/^\s+/, '');
-    return `${before ? `${before}\n\n` : ''}${block}${after ? `\n\n${after}` : '\n'}`;
-  }
-  if (src.trim()) {
-    return `${src.replace(/\s+$/, '')}\n\n${block}\n`;
-  }
-  return `# Project Progress (PROGRESS)\n\n${block}\n`;
+  return spliceManagedBlock(existingText, block, ['# Project Progress (PROGRESS)']);
 }
 
-function safeAdrFileName(decisionId) {
+export function safeAdrFileName(decisionId) {
   const clean = String(decisionId || '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64) || 'decision';
   return `ADR-${clean}.md`;
 }
 
-function renderAdrMarkdown(item) {
+function renderAdrManagedBlock(item) {
   const status = item.status === 'superseded' ? 'Superseded' : 'Active';
   const lines = [
-    `# ADR (${item.id})`,
-    '',
+    MANAGED_START_MARKER,
     `- Status: ${status}`,
     ...(item.status === 'superseded' && item.supersededBy ? [`- Superseded by: ${item.supersededBy}`] : []),
     '',
     '## Decision',
     '',
     formatItemLine(item),
-    '',
+    MANAGED_END_MARKER,
   ];
   return lines.join('\n');
 }
 
-function renderRulesMarkdown(rules = []) {
+function renderAdrMarkdown(item, existingText = '') {
+  const block = renderAdrManagedBlock(item);
+  return spliceManagedBlock(existingText, block, [`# ADR (${item.id})`]);
+}
+
+function renderRulesManagedBlock(rules = []) {
   const lines = [
-    '# Project Rules',
-    '',
-    '<!-- Managed by DSH-Slate. Use `0.3.x` Rules tab or tool rules to manage. -->',
+    MANAGED_START_MARKER,
+    '## Slate Managed Rules',
     '',
   ];
   const list = Array.isArray(rules) ? rules : [];
@@ -741,13 +874,24 @@ function renderRulesMarkdown(rules = []) {
       lines.push(`- [${box}] ${cleanSingleLineText(r.text)} <!-- slate:rule ${meta.join(' ')} -->`);
     }
   }
-  lines.push('');
+  lines.push(MANAGED_END_MARKER);
   return lines.join('\n');
+}
+
+function renderRulesMarkdown(rules = [], existingText = '') {
+  const block = renderRulesManagedBlock(rules);
+  return spliceManagedBlock(existingText, block, [
+    '# Project Rules',
+    '',
+    '<!-- Managed by DSH-Slate. Use `0.3.x` Rules tab or tool rules to manage. -->',
+  ]);
 }
 
 function parseRulesFromMarkdown(mdText) {
   const rules = [];
   const seen = new Set();
+  const seenTexts = new Set();
+  const plainCandidates = [];
   const lines = String(mdText || '').split(/\r?\n/);
   let idx = 0;
   for (const raw of lines) {
@@ -760,6 +904,7 @@ function parseRulesFromMarkdown(mdText) {
       seen.add(id);
       const text = sanitizeParsedMarkdownText(m[2], 240);
       if (!text) continue;
+      seenTexts.add(text);
       rules.push({
         id,
         text,
@@ -774,19 +919,23 @@ function parseRulesFromMarkdown(mdText) {
     if (plain) {
       const text = sanitizeParsedMarkdownText(plain[2].replace(/<!--[\s\S]*?-->/g, ''), 240);
       if (!text || /^_.*_$/.test(text)) continue;
-      const id = `rule_ext_${createHash('sha256').update(`${idx}:${text}`).digest('hex').slice(0, 8)}`;
-      idx += 1;
-      if (!seen.has(id)) {
-        seen.add(id);
-        rules.push({
-          id,
-          text,
-          active: plain[1].toLowerCase() === 'x',
-          source: 'repo-file',
-          createdAt: 0,
-          updatedAt: 0,
-        });
-      }
+      plainCandidates.push({ text, active: plain[1].toLowerCase() === 'x' });
+    }
+  }
+  for (const cand of plainCandidates) {
+    if (seenTexts.has(cand.text)) continue;
+    seenTexts.add(cand.text);
+    const id = `rule_ext_${createHash('sha256').update(cand.text).digest('hex').slice(0, 8)}`;
+    if (!seen.has(id)) {
+      seen.add(id);
+      rules.push({
+        id,
+        text: cand.text,
+        active: cand.active,
+        source: 'repo-file',
+        createdAt: 0,
+        updatedAt: 0,
+      });
     }
   }
   return rules;
@@ -847,6 +996,7 @@ export function readRepoDocsSync(repoRoot, overridePaths = null) {
   const doc = { version: 1, spec: [], context: [], decision: [], progress: [] };
   let rules = [];
   const fileHashes = {};
+  const decisionByRel = {};
   const presentSections = { spec: false, context: false, decision: false, progress: false, rules: false };
   const readErrors = [];
 
@@ -900,6 +1050,7 @@ export function readRepoDocsSync(repoRoot, overridePaths = null) {
         if (f.error || !f.exists) continue;
         presentSections.decision = true;
         const parsed = parseItemsFromMarkdown(f.text, 'decision');
+        decisionByRel[f.rel] = parsed;
         for (const item of parsed) doc.decision.push(item);
       }
     } catch {
@@ -919,6 +1070,7 @@ export function readRepoDocsSync(repoRoot, overridePaths = null) {
     doc,
     rules,
     fileHashes,
+    decisionByRel,
     presentSections,
     readErrors,
   };
@@ -942,14 +1094,21 @@ async function readBeforeSnapshot(repoRoot, relPath, opts = {}) {
   return { ok: true, rel: check.rel, abs: check.abs, realRoot: check.realRoot, existed, beforeText, beforeHash };
 }
 
-async function rollbackRepoWrites(realRoot, appliedSnapshots = []) {
+export async function rollbackRepoWrites(repoRoot, appliedSnapshots = []) {
+  let realRoot;
+  try {
+    realRoot = await realpath(repoRoot);
+  } catch {
+    return;
+  }
   for (let i = appliedSnapshots.length - 1; i >= 0; i -= 1) {
     const snap = appliedSnapshots[i];
+    if (!snap || typeof snap.rel !== 'string') continue;
     try {
       if (!snap.existed) {
         await removeSafeRepoFile(realRoot, snap.rel);
       } else {
-        await writeAtomicText(realRoot, snap.rel, snap.beforeText);
+        await writeAtomicText(realRoot, snap.rel, snap.beforeText ?? '');
       }
     } catch {
       // best-effort rollback across previously written files
@@ -970,6 +1129,7 @@ export async function syncRepoMarkdownFiles({
   openQuestions = [],
   recordedHashes = null,
   nowMs = Date.now(),
+  onBeforeCommitRepoWrites = null,
   _beforeWrite = null,
 }) {
   const cfg = await readSlateConfig(repoRoot);
@@ -979,10 +1139,10 @@ export async function syncRepoMarkdownFiles({
 
   /** @type {Array<{ relPath: string, section: string, builder: (existing: string) => string }>} */
   const specs = [];
-  if (secSet.has('spec')) specs.push({ relPath: safePaths.spec, section: 'spec', builder: () => renderSpecMarkdown(doc, openQuestions) });
-  if (secSet.has('context')) specs.push({ relPath: safePaths.context, section: 'context', builder: () => renderContextMarkdown(doc) });
+  if (secSet.has('spec')) specs.push({ relPath: safePaths.spec, section: 'spec', builder: (existing) => renderSpecMarkdown(doc, openQuestions, existing) });
+  if (secSet.has('context')) specs.push({ relPath: safePaths.context, section: 'context', builder: (existing) => renderContextMarkdown(doc, existing) });
   if (secSet.has('progress')) specs.push({ relPath: safePaths.progress, section: 'progress', builder: (existing) => renderProgressMarkdown(doc, existing) });
-  if (secSet.has('rules')) specs.push({ relPath: safePaths.rules, section: 'rules', builder: () => renderRulesMarkdown(rules) });
+  if (secSet.has('rules')) specs.push({ relPath: safePaths.rules, section: 'rules', builder: (existing) => renderRulesMarkdown(rules, existing) });
   if (secSet.has('decision')) {
     const adrDirCheck = await resolveSafeRepoPath(realRoot, safePaths.decision, { allowDirectory: true, allowMarkdownOnly: false });
     if (!adrDirCheck.ok) {
@@ -991,7 +1151,7 @@ export async function syncRepoMarkdownFiles({
     const decisions = Array.isArray(doc?.decision) ? doc.decision : [];
     for (const item of decisions) {
       if (!item || !item.id) continue;
-      specs.push({ relPath: `${adrDirCheck.rel}/${safeAdrFileName(item.id)}`, section: 'decision', builder: () => renderAdrMarkdown(item) });
+      specs.push({ relPath: `${adrDirCheck.rel}/${safeAdrFileName(item.id)}`, section: 'decision', builder: (existing) => renderAdrMarkdown(item, existing) });
     }
   }
 
@@ -1044,6 +1204,14 @@ export async function syncRepoMarkdownFiles({
     };
   }
 
+  const changedPlanned = planned.filter((item) => !item.existed || item.beforeText !== item.nextText);
+  if (changedPlanned.length > 0 && typeof onBeforeCommitRepoWrites === 'function') {
+    await onBeforeCommitRepoWrites(
+      realRoot,
+      changedPlanned.map((item) => ({ rel: item.rel, existed: item.existed, beforeText: item.beforeText })),
+    );
+  }
+
   const fileHashes = {};
   const patches = [];
   const writtenSnaps = [];
@@ -1071,16 +1239,16 @@ export async function syncRepoMarkdownFiles({
     throw err;
   }
 
-  return { ok: true, patches, fileHashes };
+  return { ok: true, patches, fileHashes, rollbackSnapshots: writtenSnaps };
 }
 
 /**
  * Revert repository Markdown patches ONLY if `repoRoot` matches and current on-disk hashes still match `afterHash`.
- * Preflights all patches before modifying disk, and rolls back if an intermediate step fails.
+ * Preflights all patches before modifying disk, re-verifies each file right before touch, and rolls back if an intermediate step fails.
  */
 export async function applyRepoFilePatchesUndo(repoRoot, repoFilePatches = [], opts = {}) {
   if (!Array.isArray(repoFilePatches) || repoFilePatches.length === 0) {
-    return { ok: true, updatedHashes: {} };
+    return { ok: true, updatedHashes: {}, rollbackSnapshots: [] };
   }
   let realRoot;
   try {
@@ -1104,15 +1272,10 @@ export async function applyRepoFilePatchesUndo(repoRoot, repoFilePatches = [], o
   for (const p of repoFilePatches) {
     const check = await resolveSafeRepoPath(realRoot, p.relPath, { allowMarkdownOnly: true });
     if (!check.ok) {
-      return { ok: false, reason: 'invalid-path', targetPath: p.relPath };
+      return { ok: false, reason: check.reason === 'symlink-forbidden' ? 'symlink-forbidden' : 'invalid-path', targetPath: p.relPath };
     }
-    let currentText = null;
-    try {
-      currentText = await readFile(check.abs, 'utf8');
-    } catch (err) {
-      if (err?.code !== 'ENOENT') throw err;
-    }
-    const currentHash = currentText !== null ? sha256Text(currentText) : null;
+    const snap = await openNoFollowRead(check.abs);
+    const currentHash = snap.hash;
     if (currentHash !== p.afterHash) {
       return {
         ok: false,
@@ -1123,28 +1286,62 @@ export async function applyRepoFilePatchesUndo(repoRoot, repoFilePatches = [], o
         currentHash,
       };
     }
-    verified.push({ ...p, abs: check.abs, rel: check.rel, existed: currentText !== null, beforeTextUndo: currentText, currentHash });
+    verified.push({ ...p, abs: check.abs, rel: check.rel, existed: snap.existed, beforeTextUndo: snap.text, currentHash });
+  }
+
+  if (typeof opts.onBeforeCommitRepoWrites === 'function') {
+    await opts.onBeforeCommitRepoWrites(
+      realRoot,
+      verified.map((v) => ({ rel: v.rel, existed: v.existed, beforeText: v.beforeTextUndo })),
+    );
   }
 
   const updatedHashes = {};
   const undoSnapshots = [];
+  let activePatch = null;
   try {
     for (const p of verified) {
+      activePatch = p;
+      // Re-verify symlink safety and current hash immediately before each individual file write/unlink.
+      const recheck = await verifyNoSymlinkChain(realRoot, p.rel, false);
+      if (!recheck.ok) {
+        const err = new Error(`Unsafe target (${recheck.reason})`);
+        err.code = recheck.reason === 'symlink-forbidden' ? 'SLATE_SYMLINK_FORBIDDEN' : 'SLATE_UNSAFE_PATH';
+        throw err;
+      }
+      const liveSnap = await openNoFollowRead(p.abs);
+      if (liveSnap.hash !== p.afterHash) {
+        const err = new Error('Concurrent modification detected before undo');
+        err.code = 'SLATE_PREWRITE_CONFLICT';
+        throw err;
+      }
+      if (typeof opts._beforeUndoFile === 'function') {
+        await opts._beforeUndoFile(p.rel);
+      }
       if (p.beforeText === null || p.existedBefore === false) {
-        await removeSafeRepoFile(realRoot, p.rel);
+        await removeSafeRepoFile(realRoot, p.rel, { expectedBeforeHash: p.afterHash });
         undoSnapshots.push({ rel: p.rel, existed: p.existed, beforeText: p.beforeTextUndo });
         updatedHashes[p.rel] = { exists: false, hash: null, section: p.section || 'doc', at: Date.now() };
       } else {
-        await writeAtomicText(realRoot, p.rel, p.beforeText, { expectedBeforeHash: p.currentHash });
+        await writeAtomicText(realRoot, p.rel, p.beforeText, { expectedBeforeHash: p.afterHash });
         undoSnapshots.push({ rel: p.rel, existed: p.existed, beforeText: p.beforeTextUndo });
         updatedHashes[p.rel] = { exists: true, hash: sha256Text(p.beforeText), section: p.section || 'doc', at: Date.now() };
       }
     }
   } catch (err) {
     await rollbackRepoWrites(realRoot, undoSnapshots);
+    if (err?.code === 'SLATE_PREWRITE_CONFLICT') {
+      return {
+        ok: false,
+        reason: 'conflict',
+        targetPath: activePatch?.relPath || repoFilePatches[0]?.relPath || 'docs',
+        baseHash: activePatch?.beforeHash || null,
+        expectedHash: activePatch?.afterHash || null,
+      };
+    }
     throw err;
   }
-  return { ok: true, updatedHashes };
+  return { ok: true, updatedHashes, rollbackSnapshots: undoSnapshots };
 }
 
 /**
@@ -1443,12 +1640,15 @@ export async function buildRepoInitPreview({
 
   // Scan existing mapped target files in the repository so existing content is discovered & preserved.
   const existingNonEmptyFiles = [];
+  const existingRawByRel = {};
+  const adrRelById = {};
   const existingParsed = { doc: { spec: [], context: [], decision: [], progress: [], contextMeta: null }, rules: [] };
   for (const [secKey, rel] of [['spec', paths.spec], ['context', paths.context], ['progress', paths.progress], ['rules', paths.rules]]) {
     const check = await resolveSafeRepoPath(safeRoot, rel, { allowMarkdownOnly: true });
     if (!check.ok || !existsSync(check.abs)) continue;
     try {
       const content = await readFile(check.abs, 'utf8');
+      existingRawByRel[check.rel] = content;
       if (content.trim()) {
         if (!scan.detectedFiles.includes(check.rel)) scan.detectedFiles.push(check.rel);
         existingNonEmptyFiles.push(check.rel);
@@ -1473,9 +1673,11 @@ export async function buildRepoInitPreview({
         const fCheck = await resolveSafeRepoPath(safeRoot, adrRel, { allowMarkdownOnly: true });
         if (!fCheck.ok) continue;
         const content = await readFile(fCheck.abs, 'utf8');
+        existingRawByRel[fCheck.rel] = content;
         if (content.trim()) existingNonEmptyFiles.push(fCheck.rel);
         for (const it of parseItemsFromMarkdown(content, 'decision')) {
           existingParsed.doc.decision.push(it);
+          if (it?.id) adrRelById[it.id] = fCheck.rel;
         }
       }
     } catch {}
@@ -1523,17 +1725,27 @@ export async function buildRepoInitPreview({
     }
   }
 
-  // Step 4: Lock deterministic per-file draft contents + preflight target hashes.
-  const specMd = renderSpecMarkdown(baseDoc, openQuestions);
-  const contextMd = renderContextMarkdown(baseDoc);
-  const progressMd = renderProgressMarkdown(baseDoc, existingProgText);
-  const rulesMd = renderRulesMarkdown(rules);
+  // Step 4: Lock deterministic per-file draft contents + preflight target hashes (preserving handwritten bodies on merge).
+  const keepExistingBodies = chosenExistingPolicy === 'merge';
+  const existingSpecText = keepExistingBodies ? (existingRawByRel[paths.spec] || '') : '';
+  const existingContextText = keepExistingBodies ? (existingRawByRel[paths.context] || '') : '';
+  const existingRulesText = keepExistingBodies ? (existingRawByRel[paths.rules] || '') : '';
+  const effectiveProgText = keepExistingBodies || paths.progress === 'PROGRESS.md' ? existingProgText : '';
+
+  const specMd = renderSpecMarkdown(baseDoc, openQuestions, existingSpecText);
+  const contextMd = renderContextMarkdown(baseDoc, existingContextText);
+  const progressMd = renderProgressMarkdown(baseDoc, effectiveProgText);
+  const rulesMd = renderRulesMarkdown(rules, existingRulesText);
   const adrFiles = (Array.isArray(baseDoc.decision) ? baseDoc.decision : [])
     .filter((d) => d && d.id)
-    .map((d) => ({
-      relPath: `${paths.decision}/${safeAdrFileName(d.id)}`,
-      content: renderAdrMarkdown(d),
-    }));
+    .map((d) => {
+      const relPath = `${paths.decision}/${safeAdrFileName(d.id)}`;
+      const existingAdrText = keepExistingBodies ? (existingRawByRel[relPath] || '') : '';
+      return {
+        relPath,
+        content: renderAdrMarkdown(d, existingAdrText),
+      };
+    });
 
   const configObj = {
     version: 1,
@@ -1636,6 +1848,7 @@ export async function buildRepoInitPreview({
     draftDigest,
     mergedDoc: baseDoc,
     rules,
+    adrRelById,
   };
 }
 
@@ -1648,6 +1861,7 @@ export async function applyRepoDocsInit({
   preview,
   expectedTargetHashes = null,
   nowMs = Date.now(),
+  onBeforeCommitRepoWrites = null,
 }) {
   const safeRoot = await realpath(repoRoot);
   const cfgCheck = await resolveSafeRepoPath(safeRoot, SLATE_CONFIG_REL, { allowConfig: true, allowMarkdownOnly: false });
@@ -1704,6 +1918,14 @@ export async function applyRepoDocsInit({
     preSnapshots.push({ ...snap, ...item });
   }
 
+  const allPlanned = [...preSnapshots, cfgSnap];
+  if (allPlanned.length > 0 && typeof onBeforeCommitRepoWrites === 'function') {
+    await onBeforeCommitRepoWrites(
+      safeRoot,
+      allPlanned.map((item) => ({ rel: item.rel, existed: item.existed, beforeText: item.beforeText })),
+    );
+  }
+
   const fileHashes = {};
   const writtenFiles = [];
   const writtenSnapshots = [];
@@ -1733,6 +1955,7 @@ export async function applyRepoDocsInit({
     paths: preview.paths,
     fileHashes,
     writtenFiles,
+    rollbackSnapshots: writtenSnapshots,
   };
 }
 

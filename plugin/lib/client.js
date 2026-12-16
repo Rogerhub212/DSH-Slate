@@ -1809,13 +1809,16 @@ function SlateStatusOverlay({
     setInitWriting(true);
     setInitError('');
     try {
+      const effectiveProgressStrategy = initPreview.conflicts?.progressStrategy || initProgressStrategy;
+      const effectiveAgentsPolicy = initPreview.conflicts?.agentsPolicy || initAgentsPolicy;
+      const effectiveExistingDocsPolicy = initPreview.conflicts?.existingDocsPolicy || initExistingDocsPolicy;
       const res = await api.commitRepoDocsInit({
         projectId: targetPid,
         initToken: initPreview.initToken,
         draftDigest: initPreview.draftDigest,
-        progressStrategy: initProgressStrategy,
-        agentsPolicy: initAgentsPolicy,
-        existingDocsPolicy: initExistingDocsPolicy,
+        progressStrategy: effectiveProgressStrategy,
+        agentsPolicy: effectiveAgentsPolicy,
+        existingDocsPolicy: effectiveExistingDocsPolicy,
         locale,
       });
       if (projectEpochRef.current !== epoch) return;
