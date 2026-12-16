@@ -853,6 +853,35 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
         assert.equal(promotedPayload?.text, 'Fix [project]', `Mem0 receives scrubbed text for ${rawPathName}`);
       }
 
+      // R7 P1-1: root-only project with 2-char CJK repoRoot ('/clients/星河') must also scrub '星河' in overlay & Mem0
+      const pidRoot2Char = 'p7000000000000009';
+      mem0Engine.projects.set(pidRoot2Char, { kind: 'git', mode: 'auto', repoRoot: '/clients/星河', goal: null, revision: 0 });
+      await mem0Engine.managedStore.addRule(pidRoot2Char, { id: 'r_root_2char', text: 'Fix 星河', source: 'manual', active: true });
+      const root2CharOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidRoot2Char });
+      assert.equal(root2CharOv.projects.find((p) => p.projectId === pidRoot2Char)?.name, '星河');
+      const root2CharRule = root2CharOv.rules.find((r) => r.id === 'r_root_2char');
+      assert.equal(root2CharRule?.text, 'Fix [project]', 'root-only 2-char folder name must be scrubbed from rules');
+      const root2CharProm = await mem0Engine.endpoints.promoteRuleToMem0({
+        projectId: pidRoot2Char,
+        ruleId: 'r_root_2char',
+        expectedTextDigest: ovTextDigest(root2CharRule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(root2CharProm.ok, true);
+      assert.equal(promotedPayload?.text, 'Fix [project]');
+
+      // R7 P1-2: parent folder containing credentials (e.g. ghp_abcdefghijklm) must not be used in disambiguation
+      const pidCredA = 'p7000000000000010';
+      const pidCredB = 'p7000000000000011';
+      mem0Engine.projects.set(pidCredA, { name: 'app', kind: 'git', mode: 'auto', repoRoot: '/workspace/ghp_abcdefghijklm/app', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidCredB, { name: 'app', kind: 'git', mode: 'auto', repoRoot: '/workspace/team/app', goal: null, revision: 0 });
+      const credOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidCredA });
+      const credNameA = credOv.projects.find((p) => p.projectId === pidCredA)?.name || '';
+      const credNameB = credOv.projects.find((p) => p.projectId === pidCredB)?.name || '';
+      assert.equal(credNameA.includes('ghp_'), false, 'disambiguation must never expose parent directory secret');
+      assert.equal(credNameB, 'app (team)');
+      assert.notEqual(credNameA, credNameB);
+
       mem0Engine.dispose();
     } finally {
       rmSync(mem0Dir, { recursive: true, force: true });

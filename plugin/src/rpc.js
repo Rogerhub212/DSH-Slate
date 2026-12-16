@@ -28,6 +28,7 @@ import { sanitizeExternalEdits } from './docs/managed-store.js';
 import { resolveWorkspaceRepoRoot } from './docs/repo-docs.js';
 import { emitDecisionSuperseded, sanitizeExportText } from './slate-context.js';
 import { interopContracts, parseArchiveRef, promoteRuleToMem0, readStrataArchive } from './interop.js';
+import { redactSecrets } from './redact.js';
 import { ovExtractFolderInfo, ovSanitizeProjectLabel, ovTextDigest } from './ui/overlay-model.js';
 import { detectParallelFileConflicts, isConflictDismissed } from './handoff/brief.js';
 import { TURN_NOTICE_MAX_CHARS } from './remind/deliver.js';
@@ -781,7 +782,7 @@ export function createEngineEndpoints(engine) {
       const clean = rootPath.trim();
       addNorm(clean);
       const base = ovExtractFolderInfo(clean).folder || basename(clean.replace(/[\\/]+$/, ''));
-      if (base && base.length >= 3 && !GENERIC_PRIVATE_BASE_NAMES.has(base.toLowerCase())) {
+      if (base && base.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(base.toLowerCase())) {
         addNorm(base);
       }
     };
@@ -1051,7 +1052,7 @@ export function createEngineEndpoints(engine) {
       if (provisional[i] !== undefined) continue;
       const item = entries[i];
       const peers = (!item.isFallback ? groups.get(item.baseName) : null) || [];
-      if (!item.isFallback && item.parent) {
+      if (!item.isFallback && item.parent && redactSecrets(item.parent) === item.parent) {
         const parentUnique = peers.filter((p) => p.parent === item.parent).length === 1;
         const candidate = `${item.baseName} (${item.parent})`;
         if (parentUnique && !allBaseNames.has(candidate) && !claimed.has(candidate)) {
@@ -1162,14 +1163,18 @@ export function createEngineEndpoints(engine) {
         snap?.meta?.root,
       ].find((v) => typeof v === 'string' && v.trim())?.trim() || '';
       const quickInfo = ovExtractFolderInfo(quickRoot);
+      const rawBase = explicitName || quickInfo.folder || '';
+      const safeBase = rawBase && redactSecrets(rawBase) === rawBase ? rawBase : '';
+      const rawParent = explicitParent || quickInfo.parent || '';
+      const safeParent = rawParent && redactSecrets(rawParent) === rawParent ? rawParent : '';
       raw.push({
         projectId: pid,
         projEntry,
         storedProj,
         snap,
         hasSnap: snap !== null,
-        baseName: explicitName || quickInfo.folder || '',
-        parent: explicitParent || quickInfo.parent || '',
+        baseName: safeBase,
+        parent: safeParent,
         isFallback: false,
       });
     }
@@ -1198,8 +1203,8 @@ export function createEngineEndpoints(engine) {
       ].find((v) => typeof v === 'string' && v.trim())?.trim() || '';
       const resolvedRoot = resolveProjectRepoRoot(item.projectId, null, snap, { cwdsByPid, aliasCache, snapCache }) || fallbackRoot;
       const { folder, parent } = ovExtractFolderInfo(resolvedRoot);
-      if (!item.baseName && folder) item.baseName = folder;
-      if (!item.parent && parent) item.parent = parent;
+      if (!item.baseName && folder && redactSecrets(folder) === folder) item.baseName = folder;
+      if (!item.parent && parent && redactSecrets(parent) === parent) item.parent = parent;
     };
 
     for (const item of raw) {
