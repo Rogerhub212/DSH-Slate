@@ -12,7 +12,7 @@
  * (`getState`, `updateGoal`, `createTask`, …), returns `slate/unknown-endpoint`.
  */
 
-import { dirname } from 'node:path';
+import { basename, dirname } from 'node:path';
 import { createSingleFlight } from './single-flight.js';
 import { DEFAULT_SETTINGS, snapshotSettings } from './settings.js';
 import { archivedSessionIds, getLiveSession, listHostSessions } from './discovery.js';
@@ -685,6 +685,19 @@ export function createEngineEndpoints(engine) {
     };
   }
 
+  function sanitizePromotedRecord(rec) {
+    if (!rec || typeof rec !== 'object') return null;
+    return {
+      event: typeof rec.event === 'string' ? rec.event : 'ADD',
+      promoteStatus: rec.promoteStatus === 'queued' || rec.event === 'QUEUED' ? 'queued' : 'synced',
+      ...(typeof rec.textDigest === 'string' && rec.textDigest ? { textDigest: rec.textDigest } : {}),
+      ...(typeof rec.mem0Id === 'string' && rec.mem0Id ? { mem0Id: rec.mem0Id } : {}),
+      ...(typeof rec.eventId === 'string' && rec.eventId ? { eventId: rec.eventId } : {}),
+      ...(Array.isArray(rec.sourceProjects) ? { sourceCount: rec.sourceProjects.length } : {}),
+      ...(Number.isFinite(rec.at) ? { at: rec.at } : {}),
+    };
+  }
+
   function sanitizeRecurringRuleForOverlay(group, targetProjectId = '', privateNames = []) {
     if (!group || typeof group !== 'object') return null;
     const list = Array.isArray(group.sourceProjects) ? group.sourceProjects : [];
@@ -692,11 +705,12 @@ export function createEngineEndpoints(engine) {
       ? list.find((p) => p && p.projectId === targetProjectId)
       : null;
     if (targetProjectId && !current) return null;
+    const promoted = sanitizePromotedRecord(group.promoted);
     return {
       ruleId: safeOverlayId(current?.ruleId ?? group.ruleId ?? '', 80, privateNames),
       text: cleanOverlayText(group.text ?? '', 240, privateNames),
       count: list.length,
-      ...(group.promoted ? { promoted: { ...group.promoted } } : { promoted: null }),
+      promoted,
     };
   }
 
@@ -722,12 +736,36 @@ export function createEngineEndpoints(engine) {
     }
   }
 
+  const GENERIC_PRIVATE_BASE_NAMES = new Set([
+    'src', 'app', 'tmp', 'temp', 'docs', 'doc', 'repo', 'project', 'projects',
+    'workspace', 'workspaces', 'home', 'users', 'user', 'main', 'master',
+    'test', 'tests', 'dev', 'dist', 'build', 'lib', 'web', 'pkg', 'var', 'opt',
+  ]);
+
   function privateNamesForProject(projectId, meta = null) {
     const storeMeta = meta || engine.managedStore?.getSnapshot?.(projectId)?.meta || null;
-    return [
-      engine.projects?.get?.(projectId)?.name,
-      storeMeta?.name,
-    ].filter(Boolean);
+    const out = new Set();
+    const push = (val) => {
+      if (typeof val === 'string' && val.trim()) out.add(val.trim());
+    };
+    const pushRoot = (rootPath) => {
+      if (typeof rootPath !== 'string' || !rootPath.trim()) return;
+      const clean = rootPath.trim();
+      push(clean);
+      const base = basename(clean.replace(/[\\/]+$/, ''));
+      if (base && base.length >= 3 && !GENERIC_PRIVATE_BASE_NAMES.has(base.toLowerCase())) {
+        push(base);
+      }
+    };
+    push(engine.projects?.get?.(projectId)?.name);
+    push(storeMeta?.name);
+    pushRoot(storeMeta?.repoRoot);
+    if (typeof engine.projectRootsOf === 'function') {
+      for (const r of engine.projectRootsOf(projectId) || []) {
+        pushRoot(r);
+      }
+    }
+    return [...out];
   }
 
   function sanitizeConflictForOverlay(c, privateNames = []) {
@@ -920,9 +958,23 @@ export function createEngineEndpoints(engine) {
     const effectiveRules = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : state.rules;
     const recurringRules = typeof engine.managedStore.findRecurringRules === 'function'
       ? engine.managedStore.findRecurringRules(projectId)
-          .map((g) => sanitizeRecurringRuleForOverlay(g, projectId, privateNames))
+          .map((g) => {
+            const groupPrivateNames = new Set(privateNames);
+            for (const sp of g.sourceProjects || []) {
+              if (!sp?.projectId) continue;
+              for (const n of privateNamesForProject(sp.projectId)) {
+                groupPrivateNames.add(n);
+              }
+            }
+            return sanitizeRecurringRuleForOverlay(g, projectId, [...groupPrivateNames]);
+          })
           .filter(Boolean)
       : [];
+    const sanitizedPromotedMem0Rules = {};
+    for (const [rid, rec] of Object.entries(state.meta?.promotedMem0Rules || {})) {
+      const cleanRec = sanitizePromotedRecord(rec);
+      if (cleanRec) sanitizedPromotedMem0Rules[rid] = cleanRec;
+    }
     return {
       projectId,
       managed: engine.managedStore.isManaged(projectId),
@@ -943,7 +995,7 @@ export function createEngineEndpoints(engine) {
       injections: (state.injections || []).map((inj) => sanitizeInjectionForOverlay(inj, privateNames)),
       mutedRules: (state.meta?.mutedRules || []).map((m) => sanitizeMutedRuleForOverlay(m, privateNames)).filter(Boolean),
       recurringRules,
-      promotedMem0Rules: state.meta?.promotedMem0Rules || {},
+      promotedMem0Rules: sanitizedPromotedMem0Rules,
       trioStats: state.meta?.trioStats || { archiveLinksCount: 0, supersededSyncedCount: 0, promotedRulesCount: 0 },
       trioContracts,
       conflicts,
@@ -2117,19 +2169,57 @@ export function createEngineEndpoints(engine) {
       if (!parsed) {
         return { ok: false, status: 'invalid-ref' };
       }
-      // P1-3: Require archiveRef / sessionId ownership inside requested projectId.
+      // P1-3: Unconditionally reject if sessionId is known to belong to another project,
+      // even when editable docs/PROGRESS.md contains a crafted archiveRef.
       const state = await engine.managedStore.readProject(projectId);
       const snap = engine.managedStore.getSnapshot(projectId);
+      const liveSession = engine.ctx?.get?.('sessions')?.get?.(parsed.sessionId);
+      const ownerCandidates = [
+        engine.index?.get?.(parsed.sessionId)?.projectId,
+        liveSession?.projectId,
+        engine.identity?.peekIdentity
+          ? engine.identity.peekIdentity({ session: liveSession, sessionId: parsed.sessionId })?.projectId
+          : '',
+      ];
+      let resolvedSessionOwner = '';
+      for (const rawOwner of ownerCandidates) {
+        if (!rawOwner) continue;
+        const canonical = engine.managedStore.resolveId?.(rawOwner) || rawOwner;
+        if (canonical && canonical !== projectId) {
+          return { ok: false, status: 'forbidden' };
+        }
+        if (canonical === projectId) {
+          resolvedSessionOwner = canonical;
+        }
+      }
+      if (!resolvedSessionOwner && typeof engine.managedStore.findSessionProject === 'function') {
+        const otherStoreOwner = engine.managedStore.findSessionProject(parsed.sessionId, parsed.ref, projectId);
+        if (otherStoreOwner && otherStoreOwner !== projectId) {
+          return { ok: false, status: 'forbidden' };
+        }
+      }
+      if (!resolvedSessionOwner) {
+        const hasSessionInState = (st) => Boolean(
+          st
+          && ((st.handoffs || []).some((h) => h && (h.sessionId === parsed.sessionId || h.archiveRef === parsed.ref))
+            || (st.doc?.progress || []).some((it) => it && (it.sessionId === parsed.sessionId || it.archiveRef === parsed.ref))
+            || (st.edits || []).some((e) => e && e.sessionId === parsed.sessionId)
+            || (st.injections || []).some((inj) => inj && inj.sessionId === parsed.sessionId))
+        );
+        for (const otherPid of knownProjectIdsSet()) {
+          const canonicalOther = engine.managedStore.resolveId?.(otherPid) || otherPid;
+          if (!canonicalOther || canonicalOther === projectId) continue;
+          const otherSnap = engine.managedStore.getSnapshot(canonicalOther)
+            || await engine.managedStore.readProject(canonicalOther).catch(() => null);
+          if (hasSessionInState(otherSnap)) {
+            return { ok: false, status: 'forbidden' };
+          }
+        }
+      }
       const hasLinkedProgress = (state.doc?.progress || []).some((it) => it && it.archiveRef === parsed.ref)
         || (snap?.doc?.progress || []).some((it) => it && it.archiveRef === parsed.ref);
       const hasLinkedHandoff = (state.handoffs || []).some((h) => h && h.archiveRef === parsed.ref);
-      const sessionRec = engine.index?.get?.(parsed.sessionId);
-      let sessionOwner = sessionRec?.projectId || '';
-      if (!sessionOwner && engine.identity?.peekIdentity) {
-        const liveSession = engine.ctx?.get?.('sessions')?.get?.(parsed.sessionId);
-        sessionOwner = engine.identity.peekIdentity({ session: liveSession, sessionId: parsed.sessionId })?.projectId || '';
-      }
-      const sessionBelongsToProject = Boolean(sessionOwner && (engine.managedStore.resolveId?.(sessionOwner) || sessionOwner) === projectId);
+      const sessionBelongsToProject = resolvedSessionOwner === projectId;
       if (!hasLinkedProgress && !hasLinkedHandoff && !sessionBelongsToProject) {
         return { ok: false, status: 'forbidden' };
       }
@@ -2158,9 +2248,18 @@ export function createEngineEndpoints(engine) {
         if (rule.active === false) {
           return { ok: false, reason: 'rule-inactive' };
         }
+        const recurring = typeof engine.managedStore.findRecurringRules === 'function'
+          ? engine.managedStore.findRecurringRules(projectId).find((g) => g.sourceProjects?.some((p) => p.projectId === projectId && p.ruleId === ruleId))
+          : null;
         const privateNames = privateNamesForProject(projectId, state.meta);
+        const recurringNames = new Set(privateNames);
+        for (const sp of recurring?.sourceProjects || []) {
+          if (!sp?.projectId) continue;
+          for (const n of privateNamesForProject(sp.projectId)) recurringNames.add(n);
+        }
         const cleanText = cleanOverlayText(rule.text, 500, privateNames);
-        if (ovTextDigest(cleanText) !== expectedTextDigest) {
+        const cleanRecurringText = cleanOverlayText(rule.text, 500, [...recurringNames]);
+        if (ovTextDigest(cleanText) !== expectedTextDigest && ovTextDigest(cleanRecurringText) !== expectedTextDigest) {
           return { ok: false, reason: 'rule-text-mismatch' };
         }
 
@@ -2178,16 +2277,13 @@ export function createEngineEndpoints(engine) {
           };
         }
 
-        const recurring = typeof engine.managedStore.findRecurringRules === 'function'
-          ? engine.managedStore.findRecurringRules(projectId).find((g) => g.sourceProjects?.some((p) => p.projectId === projectId && p.ruleId === ruleId))
-          : null;
         const sourceProjects = recurring?.sourceProjects?.length
           ? recurring.sourceProjects.map((p) => p.projectId)
           : [projectId];
 
         const res = await promoteRuleToMem0(engine.ctx, {
           ruleId: rule.id,
-          text: cleanText,
+          text: cleanRecurringText,
           sourceProjects,
           confirmedByUser: true,
           at: now(),

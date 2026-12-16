@@ -7,7 +7,7 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -117,6 +117,13 @@ test('decision-model rule learning: 0 LLM when disabled or without correction cu
   assert.equal(looksLikeRuleCorrection('Should we stop using offset pagination?'), false);
   assert.equal(looksLikeRuleCorrection('Would you remember not to commit secrets?'), false);
   assert.equal(looksLikeRuleCorrection('```js\n// never use offset\n```'), false);
+  // Round-2 Item 4: reject markdown blockquote lines and inline paired quotes/examples, keep direct corrections.
+  assert.equal(looksLikeRuleCorrection('> 以后不要默认使用 offset 分页'), false);
+  assert.equal(looksLikeRuleCorrection('文档里写着「不要这样做」供参考'), false);
+  assert.equal(looksLikeRuleCorrection('Logs say "don\'t use offset" and \'never run rm -rf\' in docs'), false);
+  assert.equal(looksLikeRuleCorrection('他提到 ‘以后都别改这个表’ 作为示例'), false);
+  assert.equal(looksLikeRuleCorrection('以后都别用 "offset" 分页，改用 cursor'), true);
+  assert.equal(looksLikeRuleCorrection('> 引用背景\n请记住以后始终先跑 verify'), true);
   assert.equal(looksLikeRuleCorrection('以后不要默认使用 offset 分页'), true);
 
   for (const questionText of [
@@ -862,6 +869,202 @@ test('P1-5/P1-8/P2-12/P2-13/P2-14/P2-16: decision target routing, remote error s
   ];
   const noticeB = rulePlanner('sess-multi-rule', { id: 'sess-multi-rule' }, msgTurn3, { maxChars: 800 });
   assert.equal(noticeB?.source?.ruleId, 'r_beta', 'Rule A reminder must not block Rule B later in the same session');
+
+  engine.dispose();
+});
+
+test('M3 Round-2 regressions: crafted PROGRESS archive forbidden, multi-session f1 manual fold, sibling privacy scrub, and fold conflict retry/rollback', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'slate-m3-r2-'));
+  const repoDirA = join(dir, 'alpha-secret-folder');
+  const repoDirB = join(dir, 'beta-private-dir');
+  mkdirSync(repoDirA, { recursive: true });
+  mkdirSync(repoDirB, { recursive: true });
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const promotedPayloads = [];
+  const ctx = fakeCtx({
+    strataArchive: {
+      version: 1,
+      available: () => true,
+      async readArchive(archiveRef) {
+        if (archiveRef === 'strata://archive/sess-owner-a/f1') {
+          return { ok: true, status: 'available', archiveRef, topic: 'Secret A', content: 'Project A private archive body' };
+        }
+        return { ok: false, status: 'missing', archiveRef };
+      },
+    },
+    mem0Sync: {
+      version: 1,
+      available: () => true,
+      async promoteRule(payload) {
+        promotedPayloads.push(payload);
+        return { ok: true, event: 'ADD', id: `mem_${promotedPayloads.length}` };
+      },
+    },
+  });
+
+  const engine = createSlateEngine(ctx, { dshHome: dir });
+  const pidA = 'paaaa111122223333';
+  const pidB = 'pbbbb444455556666';
+  await engine.managedStore.preloadAll();
+  await engine.managedStore.ensureProject(pidA, { name: 'AlphaPrivateName', repoRoot: repoDirA });
+  await engine.managedStore.ensureProject(pidB, { name: 'BetaPrivateName', repoRoot: repoDirB });
+  engine.projects.set(pidA, { name: 'AlphaPrivateName', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+  engine.projects.set(pidB, { name: 'BetaPrivateName', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+
+  // Init docs mode for repo B so docs/PROGRESS.md exists on disk.
+  const prevB = await engine.managedStore.inspectRepoInit(pidB, repoDirB, { locale: 'en', issueToken: true });
+  const initB = await engine.managedStore.commitRepoInit(pidB, {
+    initToken: prevB.initToken,
+    repoRoot: repoDirB,
+    progressStrategy: prevB.conflicts.progressStrategy,
+    agentsPolicy: prevB.conflicts.agentsPolicy,
+    existingDocsPolicy: 'merge',
+    draftDigest: prevB.draftDigest,
+    locale: 'en',
+  });
+  assert.equal(initB.ok, true);
+
+  // Item 1: Session A belongs to project A (in managed store / index), crafted archiveRef in B's PROGRESS.md MUST return forbidden!
+  engine.index.ensure('sess-owner-a').projectId = pidA;
+  await engine.managedStore.attachArchiveRef(pidA, {
+    foldId: 'f1',
+    sessionId: 'sess-owner-a',
+    topic: 'Project A fold',
+    archiveRef: 'strata://archive/sess-owner-a/f1',
+    auto: true,
+  });
+  const progBPath = join(repoDirB, 'docs', 'PROGRESS.md');
+  const existingProgB = readFileSync(progBPath, 'utf8');
+  const forgedRefB64 = Buffer.from('strata://archive/sess-owner-a/f1', 'utf8').toString('base64url');
+  const forgedLine = `- Forged ref <!-- slate:item id=prog_forged status=active source=strata-auto-fold created=1 updated=1 archiveRef=${forgedRefB64} foldId=f1 -->`;
+  const updatedProgB = existingProgB.includes('<!-- slate:managed:end -->')
+    ? existingProgB.replace('<!-- slate:managed:end -->', `${forgedLine}\n<!-- slate:managed:end -->`)
+    : `${existingProgB}\n${forgedLine}\n`;
+  writeFileSync(progBPath, updatedProgB, 'utf8');
+  const ovB = await engine.endpoints.getOverlayState({ projectId: pidB });
+  assert.ok(ovB.doc.progress.some((it) => it.archiveRef === 'strata://archive/sess-owner-a/f1'));
+  const craftedByIndex = await engine.endpoints.inspectStrataArchive({
+    projectId: pidB,
+    archiveRef: 'strata://archive/sess-owner-a/f1',
+  });
+  assert.equal(craftedByIndex.ok, false);
+  assert.equal(craftedByIndex.status, 'forbidden');
+
+  // Even after sess-owner-a leaves engine.index, Project A's managed store still owns it -> still forbidden from B!
+  engine.index.delete('sess-owner-a');
+  const craftedByStore = await engine.endpoints.inspectStrataArchive({
+    projectId: pidB,
+    archiveRef: 'strata://archive/sess-owner-a/f1',
+  });
+  assert.equal(craftedByStore.ok, false);
+  assert.equal(craftedByStore.status, 'forbidden');
+
+  // Acknowledge external edit in B before testing Item 5 & Item 6 cleanly.
+  const ackB = await engine.endpoints.acknowledgeExternalEdits({ projectId: pidB, relPaths: ['docs/PROGRESS.md'] });
+  assert.equal(ackB.ok, true);
+
+  // Item 2: Multi-session manual fold with identical foldId ('f1') produces distinct evidence & decisions (both retained).
+  engine.index.ensure('sess-multi-1').projectId = pidA;
+  engine.index.ensure('sess-multi-2').projectId = pidA;
+  const fMulti1 = await engine.handleFoldLandedM3({
+    sessionId: 'sess-multi-1',
+    foldId: 'f1',
+    tier: 1,
+    topic: 'API layer',
+    summary: '决定采用 Postgres 存储；测试 10/10 passed',
+    auto: false,
+    archiveRef: 'strata://archive/sess-multi-1/f1',
+  });
+  const fMulti2 = await engine.handleFoldLandedM3({
+    sessionId: 'sess-multi-2',
+    foldId: 'f1',
+    tier: 1,
+    topic: 'Cache layer',
+    summary: '决定采用 Redis cache；测试 12/12 passed',
+    auto: false,
+    archiveRef: 'strata://archive/sess-multi-2/f1',
+  });
+  assert.equal(fMulti1.ok, true);
+  assert.equal(fMulti2.ok, true);
+  const stA = await engine.managedStore.readProject(pidA);
+  const multiEvidences = stA.edits.filter((e) => e.source === 'fold-evidence');
+  const multiDecisions = stA.edits.filter((e) => e.source === 'fold-manual');
+  assert.equal(multiEvidences.length, 2, 'Both sessions with foldId=f1 must preserve fold-evidence');
+  assert.equal(multiDecisions.length, 2, 'Both sessions with foldId=f1 must preserve fold-manual decision');
+
+  // Item 3: Recurring rule scrubs all participating sibling names & root folder names across findRecurringRules, getOverlayState & Mem0 promote.
+  const crossRuleText = 'Never call BetaPrivateName API from beta-private-dir workers';
+  await engine.managedStore.addRule(pidA, { id: 'r_cross_a', text: crossRuleText, source: 'manual', active: true });
+  await engine.managedStore.addRule(pidB, { id: 'r_cross_b', text: crossRuleText, source: 'manual', active: true });
+  const recurringRaw = engine.managedStore.findRecurringRules(pidA);
+  assert.equal(
+    JSON.stringify(recurringRaw.map((g) => g.sourceProjects)).includes('BetaPrivateName'),
+    false,
+    'findRecurringRules sourceProjects must not expose raw sibling meta.name',
+  );
+  const ovA = await engine.endpoints.getOverlayState({ projectId: pidA });
+  const recItem = ovA.recurringRules.find((g) => g.ruleId === 'r_cross_a');
+  assert.ok(recItem);
+  assert.equal(recItem.text.includes('BetaPrivateName'), false, 'sibling name must be scrubbed from recurring rule text');
+  assert.equal(recItem.text.includes('beta-private-dir'), false, 'sibling root basename must be scrubbed from recurring rule text');
+  assert.ok(recItem.text.includes('[project]'));
+  const promoteCross = await engine.endpoints.promoteRuleToMem0({
+    projectId: pidA,
+    ruleId: 'r_cross_a',
+    expectedTextDigest: ovTextDigest(recItem.text),
+    confirmedByUser: true,
+  });
+  assert.equal(promoteCross.ok, true);
+  const ovAAfterPromo = await engine.endpoints.getOverlayState({ projectId: pidA });
+  const ovAJson = JSON.stringify({ recurring: ovAAfterPromo.recurringRules, promoted: ovAAfterPromo.promotedMem0Rules });
+  assert.equal(ovAJson.includes(pidB), false, 'sibling projectId must not leak via promotedMem0Rules');
+  assert.equal(ovAJson.includes('BetaPrivateName'), false);
+  assert.equal(ovAJson.includes('beta-private-dir'), false);
+  assert.equal(promotedPayloads.at(-1).text.includes('BetaPrivateName'), false);
+  assert.equal(promotedPayloads.at(-1).text.includes('beta-private-dir'), false);
+
+  // Item 5 & Item 6: In docs mode, external conflict aborts attachArchiveRef cleanly (no internal commit) and never consumes seenFoldIds so retry succeeds!
+  writeFileSync(progBPath, `${readFileSync(progBPath, 'utf8')}\n- Manual external edit unacked\n`, 'utf8');
+  engine.index.ensure('sess-b-retry').projectId = pidB;
+  const beforeCountB = (await engine.managedStore.readProject(pidB)).meta?.trioStats?.archiveLinksCount || 0;
+  const conflictFold = await engine.handleFoldLandedM3({
+    sessionId: 'sess-b-retry',
+    foldId: 'f_conflict',
+    tier: 1,
+    topic: 'Retry topic',
+    summary: '决定保持向后兼容；测试 8/8 passed',
+    auto: false,
+    archiveRef: 'strata://archive/sess-b-retry/f_conflict',
+  });
+  assert.equal(conflictFold.ok, false);
+  assert.equal(conflictFold.reason, 'conflict');
+  const stBDuringConflict = await engine.managedStore.readProject(pidB);
+  assert.equal(
+    stBDuringConflict.doc.progress.some((it) => it.archiveRef === 'strata://archive/sess-b-retry/f_conflict'),
+    false,
+    'conflict must rollback internal doc.progress commit in docs mode',
+  );
+  assert.equal(stBDuringConflict.meta?.trioStats?.archiveLinksCount || 0, beforeCountB);
+
+  const ackB2 = await engine.endpoints.acknowledgeExternalEdits({ projectId: pidB, relPaths: ['docs/PROGRESS.md'] });
+  assert.equal(ackB2.ok, true);
+  const retryFold = await engine.handleFoldLandedM3({
+    sessionId: 'sess-b-retry',
+    foldId: 'f_conflict',
+    tier: 1,
+    topic: 'Retry topic',
+    summary: '决定保持向后兼容；测试 8/8 passed',
+    auto: false,
+    archiveRef: 'strata://archive/sess-b-retry/f_conflict',
+  });
+  assert.equal(retryFold.ok, true);
+  assert.notEqual(retryFold.deduped, true, 'previously failed fold must not be skipped via seenFoldIds');
+  const parsedB = readRepoDocsSync(repoDirB);
+  assert.ok(parsedB?.doc?.progress?.some((it) => it.archiveRef === 'strata://archive/sess-b-retry/f_conflict'));
+  const stBAfterRetry = await engine.managedStore.readProject(pidB);
+  assert.ok(stBAfterRetry.doc.progress.some((it) => it.archiveRef === 'strata://archive/sess-b-retry/f_conflict'));
+  assert.equal(stBAfterRetry.meta?.trioStats?.archiveLinksCount, beforeCountB + 1);
 
   engine.dispose();
 });

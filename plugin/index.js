@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { registerRpc, createEngineEndpoints, MOUNTED_PROJECT_TTL_MS, MOUNTED_PROJECTS_MAX } from './src/rpc.js';
 import { effectiveRemind, resolveSettings } from './src/settings.js';
 import { createSlateStore, resolveStorageRoot } from './src/store.js';
@@ -368,8 +369,10 @@ export function createSlateEngine(ctx, options = {}) {
         return { ok: true, skipped: 'unmanaged-or-unknown-session', auto: norm.auto };
       }
 
+      let hadFailure = false;
+      let failureReason = '';
       if (norm.archiveRef) {
-        await managedStore.attachArchiveRef(pid, {
+        const attachRes = await managedStore.attachArchiveRef(pid, {
           foldId: norm.foldId,
           sessionId: norm.sessionId,
           topic: norm.topic,
@@ -377,19 +380,28 @@ export function createSlateEngine(ctx, options = {}) {
           auto: norm.auto,
           createdAt: norm.createdAt,
         });
-        hub?.markDirty();
+        if (!attachRes || attachRes.ok === false) {
+          hadFailure = true;
+          failureReason = attachRes?.reason || 'attach-failed';
+        } else {
+          hub?.markDirty();
+        }
       }
       // Hard guard (P2-10): non-manual folds NEVER trigger LLM calls or speculative writes.
       if (norm.auto !== false) {
+        if (hadFailure) {
+          return { ok: false, reason: failureReason, auto: true, archiveRef: norm.archiveRef || null };
+        }
         seenFoldIds.add(foldKey);
         while (seenFoldIds.size > 500) seenFoldIds.delete(seenFoldIds.keys().next().value);
         return { ok: true, auto: true, archiveRef: norm.archiveRef || null };
       }
 
+      const isFoldWriteOk = (res) => Boolean(res && (res.ok !== false || res.deduped === true || res.reason === 'duplicate'));
       const settings = getSettings();
       const snap = managedStore.getSnapshot(pid);
       if (settings?.learnEnabled === true && norm.summary && looksLikeRuleCorrection(norm.summary)) {
-        await extractProjectRulesFromText({
+        const learnRes = await extractProjectRulesFromText({
           ctx,
           settings,
           projectId: pid,
@@ -400,19 +412,25 @@ export function createSlateEngine(ctx, options = {}) {
           seenHashes: seenRuleTextHashes,
           now,
         });
+        if (!learnRes || (learnRes.ok === false && !learnRes.skipped && learnRes.reason !== 'duplicate')) {
+          hadFailure = true;
+          failureReason ||= learnRes?.reason || 'learn-failed';
+        }
       }
 
       // P2-13: Manual fold (auto === false) records confirmed test counts and explicit decisions
       // through the standard managedStore transaction pipeline obeying autonomy rules.
       if (norm.summary) {
         const autonomy = managedStore.getAutonomy(pid, settings?.autonomyLevel || 'default');
+        const foldHash = createHash('sha256').update(`${norm.sessionId}:${norm.foldId}`).digest('hex').slice(0, 10);
+        const safeFoldSlug = norm.foldId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 20);
         const counts = parseTestCounts(norm.summary);
         if (counts && counts.passed > 0 && counts.passed >= counts.total) {
-          const itemId = `prog_fold_chk_${norm.foldId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32)}`;
+          const itemId = `prog_fold_chk_${foldHash}_${safeFoldSlug}`;
           const passText = `${counts.passed}/${counts.total} passing checks (${norm.topic || 'manual fold'})`;
           const prevEpc = managedStore.getExpectedPassCount?.(pid);
           const nextEpc = prevEpc === null || counts.passed >= prevEpc ? counts.passed : prevEpc;
-          await managedStore.transactDocEdit(pid, ({ doc, now: t }) => {
+          const chkRes = await managedStore.transactDocEdit(pid, ({ doc, now: t }) => {
             if (doc.progress.some((it) => it && it.id === itemId)) return { ok: false, reason: 'duplicate' };
             doc.progress.push({
               id: itemId,
@@ -440,11 +458,15 @@ export function createSlateEngine(ctx, options = {}) {
               },
             };
           });
+          if (!isFoldWriteOk(chkRes)) {
+            hadFailure = true;
+            failureReason ||= chkRes?.reason || 'progress-write-failed';
+          }
         }
         if (FOLD_DECISION_CUE_RE.test(norm.summary)) {
-          const decId = `dec_fold_${norm.foldId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32)}`;
+          const decId = `dec_fold_${foldHash}_${safeFoldSlug}`;
           const decText = norm.summary.slice(0, 240);
-          await managedStore.transactDocEdit(pid, ({ doc, now: t }) => {
+          const decRes = await managedStore.transactDocEdit(pid, ({ doc, now: t }) => {
             if (doc.decision.some((it) => it && it.id === decId)) return { ok: false, reason: 'duplicate' };
             doc.decision.push({
               id: decId,
@@ -468,10 +490,17 @@ export function createSlateEngine(ctx, options = {}) {
               },
             };
           });
+          if (!isFoldWriteOk(decRes)) {
+            hadFailure = true;
+            failureReason ||= decRes?.reason || 'decision-write-failed';
+          }
         }
         hub?.markDirty();
       }
 
+      if (hadFailure) {
+        return { ok: false, reason: failureReason || 'fold-write-failed', auto: false, archiveRef: norm.archiveRef || null };
+      }
       seenFoldIds.add(foldKey);
       while (seenFoldIds.size > 500) seenFoldIds.delete(seenFoldIds.keys().next().value);
       return { ok: true, auto: false, archiveRef: norm.archiveRef || null };

@@ -2198,7 +2198,16 @@ export function createManagedDocStore(options = {}) {
           onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
           onAfterCleanRollback: makePostCleanRollbackJournal(p),
         });
-        if (repoSync.ok !== false) {
+        if (repoSync.ok === false) {
+          await removeStoragePath(root, p.tx).catch(() => {});
+          return {
+            ok: false,
+            reason: repoSync.reason || 'conflict',
+            ...(Array.isArray(repoSync.conflictRelPaths) ? { conflictRelPaths: repoSync.conflictRelPaths } : {}),
+            repoSynced: false,
+          };
+        }
+        if (repoSync.synced) {
           meta = { ...repoSync.meta, trioStats: nextStats, updatedAt: t };
           bundle.meta = meta;
           await commitBundleWithRepoRollback(p, bundle, preRaw, repoSync);
@@ -2267,11 +2276,33 @@ export function createManagedDocStore(options = {}) {
     });
   }
 
+  function findSessionProject(sessionId, archiveRef = '', excludeProjectId = '') {
+    const cleanSid = typeof sessionId === 'string' ? sessionId.trim() : '';
+    const cleanRef = typeof archiveRef === 'string' ? archiveRef.trim() : '';
+    if (!cleanSid && !cleanRef) return '';
+    for (const [pid, entry] of cache.entries()) {
+      if (excludeProjectId && pid === excludeProjectId) continue;
+      if ((entry?.handoffs || []).some((h) => h && ((cleanSid && h.sessionId === cleanSid) || (cleanRef && h.archiveRef === cleanRef)))) {
+        return pid;
+      }
+      if ((entry?.doc?.progress || []).some((it) => it && ((cleanSid && it.sessionId === cleanSid) || (cleanRef && it.archiveRef === cleanRef)))) {
+        return pid;
+      }
+      if ((entry?.edits || []).some((e) => e && cleanSid && e.sessionId === cleanSid)) {
+        return pid;
+      }
+      if ((entry?.injections || []).some((inj) => inj && cleanSid && inj.sessionId === cleanSid)) {
+        return pid;
+      }
+    }
+    return '';
+  }
+
   function findRecurringRules(targetProjectId = null) {
     const groups = new Map();
     for (const [pid, entry] of cache.entries()) {
       const rules = Array.isArray(entry?.rules) ? entry.rules : [];
-      const projName = entry?.meta?.name || pid;
+      const projLabel = pid.length > 6 ? `Project ${pid.slice(-6)}` : 'Project';
       const promotedMap = entry?.meta?.promotedMem0Rules || {};
       const seenInProject = new Set();
       for (const r of rules) {
@@ -2292,7 +2323,7 @@ export function createManagedDocStore(options = {}) {
         }
         group.sourceProjects.push({
           projectId: pid,
-          name: projName,
+          name: projLabel,
           ruleId: r.id,
         });
         if (promotedMap[r.id] && (!targetProjectId || pid === targetProjectId)) {
@@ -3121,6 +3152,7 @@ export function createManagedDocStore(options = {}) {
     recordTrioStat,
     markRulePromotedToMem0,
     findRecurringRules,
+    findSessionProject,
     promoteInjectionToRule,
     syncBackfillHandoff,
     setAutonomy,

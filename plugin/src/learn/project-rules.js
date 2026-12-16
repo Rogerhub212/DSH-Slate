@@ -34,11 +34,22 @@ const GENERIC_PLATITUDE_RE = /^(?:write clean code|be careful|test your code|fol
 export function looksLikeRuleCorrection(text) {
   const raw = typeof text === 'string' ? text.trim() : '';
   if (raw.length < 6) return false;
-  // Strip fenced code blocks so quoted examples or snippets do not trigger extraction.
-  const withoutCode = raw.replace(/```[\s\S]*?```/g, ' ').replace(/\s+/g, ' ').trim();
-  if (withoutCode.length < 6) return false;
-  if (QUESTION_INQUIRY_RE.test(withoutCode)) return false;
-  return CORRECTION_CUE_RE.test(withoutCode);
+  // Strip fenced code blocks, markdown blockquotes (> ...), inline code, and paired quoted examples/citations.
+  const withoutQuoted = raw
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/^\s*>.*$/gm, ' ')
+    .replace(/`[^`\n]*`/g, ' ')
+    .replace(/「[^」\n]*」/g, ' ')
+    .replace(/『[^』\n]*』/g, ' ')
+    .replace(/“[^”\n]*”/g, ' ')
+    .replace(/‘[^’\n]*’/g, ' ')
+    .replace(/"[^"\n]*"/g, ' ')
+    .replace(/(?:^|[\s([{:：，。；、])'(?:\\'|(?<=\w)'(?=\w)|[^'\n])*?'(?=$|[\s)\]}:：，。；、,.!?;])/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (withoutQuoted.length < 4) return false;
+  if (QUESTION_INQUIRY_RE.test(withoutQuoted)) return false;
+  return CORRECTION_CUE_RE.test(withoutQuoted);
 }
 
 function normRuleText(text) {
