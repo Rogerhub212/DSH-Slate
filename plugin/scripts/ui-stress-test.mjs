@@ -479,10 +479,7 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
       {
         ruleId: 'r_1',
         text: isZh ? '接口变更未确认前不要删除旧参数' : 'Keep deprecated query params until migration is confirmed',
-        sourceProjects: [
-          { projectId: pid, name: projectLabel, ruleId: 'r_1' },
-          { projectId: 'p_sample_other', name: 'Other', ruleId: 'r_other_1' },
-        ],
+        count: 2,
         promoted: null,
       },
     ],
@@ -773,6 +770,7 @@ async function main() {
             st.externalEdits = [];
             value = { ok: true, externalEdits: [], ackedRelPaths: ['docs/SPEC.md'], mismatchedRelPaths: [] };
           } else if (endpoint === 'inspectStrataArchive') {
+            assert.equal(payload?.projectId, st.projectId, `${combo}: inspectStrataArchive requires active projectId`);
             value = {
               ok: true,
               status: 'available',
@@ -783,6 +781,7 @@ async function main() {
             };
           } else if (endpoint === 'promoteRuleToMem0') {
             assert.equal(payload?.confirmedByUser, true, `${combo}: promoteRuleToMem0 requires confirmedByUser: true`);
+            assert.ok(typeof payload?.expectedTextDigest === 'string' && payload.expectedTextDigest.startsWith('d_'), `${combo}: promoteRuleToMem0 must send expectedTextDigest`);
             st.promotedMem0Rules = st.promotedMem0Rules || {};
             st.promotedMem0Rules[payload.ruleId] = { event: 'ADD', at: Date.now() };
             for (const g of st.recurringRules || []) {
@@ -973,11 +972,13 @@ async function main() {
         await ov.locator('[data-slate-unmute-policy="reason:demo-suppressed"]').click();
         await page.waitForTimeout(150);
         await ov.locator('[data-slate-toggle-inj="inj_1"]').click();
+        assert.equal(await ov.locator('[data-slate-mute-inj="inj_1"]').count(), 0, `${combo}: handoff log entry must not expose mute button`);
         await ov.locator('[data-slate-reinject="inj_1"]').click();
         await page.waitForTimeout(150);
         await ov.locator('[data-slate-promote-inj="inj_1"]').click();
         await page.waitForTimeout(150);
-        await ov.locator('[data-slate-mute-inj="inj_1"]').click();
+        await ov.locator('[data-slate-toggle-inj="inj_2"]').click();
+        await ov.locator('[data-slate-mute-inj="inj_2"]').click();
         await page.waitForTimeout(150);
         await ov.locator('[data-slate-add-rule-input]').fill(t('保持向后兼容字段', 'Keep backwards compatible field'));
         await ov.locator('[data-slate-add-rule-btn]').click();

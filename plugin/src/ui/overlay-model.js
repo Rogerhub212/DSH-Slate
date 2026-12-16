@@ -156,7 +156,34 @@ export function ovActionFailureSpec(res) {
   if (reason === 'empty-or-unsafe' || reason === 'invalid-rule-id') {
     return { key: 'overlay.notice.mem0Unsafe', params: undefined, refresh: false };
   }
+  if (reason === 'promoted-local-save-failed') {
+    return { key: 'overlay.notice.mem0LocalSaveFailed', params: undefined, refresh: true };
+  }
+  if (reason === 'rule-inactive') {
+    return { key: 'overlay.notice.ruleInactive', params: undefined, refresh: true };
+  }
+  if (reason === 'rule-text-mismatch') {
+    return { key: 'overlay.notice.ruleTextMismatch', params: undefined, refresh: true };
+  }
+  if (reason === 'cannot-mute-handoff') {
+    return { key: 'overlay.notice.cannotMuteHandoff', params: undefined, refresh: false };
+  }
   return { key: 'overlay.actionFailed', params: undefined, refresh: false };
+}
+
+/** Deterministic 64-bit FNV-1a digest shared identically between Client UI and RPC verification. */
+export function ovTextDigest(text) {
+  const s = String(text ?? '').replace(/\s+/g, ' ').trim();
+  let h1 = 0x811c9dc5;
+  let h2 = 0x84222325;
+  for (let i = 0; i < s.length; i += 1) {
+    const code = s.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193) >>> 0;
+    h2 ^= code ^ ((i + 1) & 0xff);
+    h2 = Math.imul(h2, 0x01000193) >>> 0;
+  }
+  return `d_${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`;
 }
 
 export function ovPendingEdits(overlayState) {

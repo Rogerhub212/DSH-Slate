@@ -36,11 +36,11 @@ process.on('exit', () => rmSync(TMP_HOME, { recursive: true, force: true }));
 
 const { createSlateEngine } = await import('../index.js');
 const { createManagedDocStore } = await import('../src/docs/managed-store.js');
-const { createUserMessageCache } = await import('../src/docs/user-messages.js');
-const { parseArchiveRef, readStrataArchive, promoteRuleToMem0 } = await import('../src/interop.js');
-const { extractProjectRulesFromText, looksLikeRuleCorrection } = await import('../src/learn/project-rules.js');
-const { createDeliverer, mountReminderHooks } = await import('../src/remind/deliver.js');
+const { readRepoDocsSync } = await import('../src/docs/repo-docs.js');
+const { normalizeFoldLandedFull, parseArchiveRef } = await import('../src/interop.js');
+const { extractProjectRulesFromText, looksLikeRuleCorrection, resolveRuleLearningTarget } = await import('../src/learn/project-rules.js');
 const { createRuleNoticePlanner } = await import('../src/handoff/brief.js');
+const { ovTextDigest } = await import('../src/ui/overlay-model.js');
 
 function fakeCtx(services = {}) {
   const listeners = new Map();
@@ -110,8 +110,30 @@ test('decision-model rule learning: 0 LLM when disabled or without correction cu
     },
   });
 
+  // P2-9: Reject code-block examples and question/inquiry phrasing (zh & en) -> 0 LLM calls.
   assert.equal(looksLikeRuleCorrection('请帮我看看登录页样式'), false);
+  assert.equal(looksLikeRuleCorrection('要不要不要用 offset 分页？'), false);
+  assert.equal(looksLikeRuleCorrection('是否从现在开始始终使用 cursor 分页？'), false);
+  assert.equal(looksLikeRuleCorrection('Should we stop using offset pagination?'), false);
+  assert.equal(looksLikeRuleCorrection('Would you remember not to commit secrets?'), false);
+  assert.equal(looksLikeRuleCorrection('```js\n// never use offset\n```'), false);
   assert.equal(looksLikeRuleCorrection('以后不要默认使用 offset 分页'), true);
+
+  for (const questionText of [
+    '以后不要默认使用 offset 分页好不好？',
+    'Should we never use offset pagination?',
+  ]) {
+    const qRes = await extractProjectRulesFromText({
+      ctx,
+      settings: { learnEnabled: true },
+      projectId: pid,
+      text: questionText,
+      managedStore: store,
+    });
+    assert.equal(qRes.skipped, 'no-correction-cue');
+    assert.equal(qRes.llmCalls, 0);
+  }
+  assert.equal(llmCalls, 0);
 
   // Disabled -> 0 LLM calls even with explicit correction cue.
   const disabled = await extractProjectRulesFromText({
@@ -399,7 +421,7 @@ test('E2E with real DSH-Strata & DSH-Mem0: fold-landed, strataArchive, lines rel
   assert.equal(engine.slateContext.isManagedProject(pidA), true);
   assert.equal(engine.slateContext.isManagedProject('punmanaged9999999'), false);
 
-  // 1. Real strata/fold-landed with auto:true -> 0 LLM calls, links sanitized archiveRef to managed progress.
+  // 1. Real strata/fold-landed with auto:true -> 0 LLM calls, premature unresolved fold does not lock out later retry.
   const foldRes = await engine.handleFoldLandedM3({
     sessionId: 'sess-e2e-1',
     foldId: 'f1',
@@ -410,11 +432,12 @@ test('E2E with real DSH-Strata & DSH-Mem0: fold-landed, strataArchive, lines rel
     archiveRef: 'strata://archive/sess-e2e-1/f1',
     createdAt: new Date().toISOString(),
   });
-  // Attach session -> pidA so handleFoldLandedM3 resolves pidA cleanly when index knows session:
+  assert.equal(foldRes.skipped, 'unmanaged-or-unknown-session');
+  // Attach session -> pidA and retry same foldId `f1` (P2-11): now attaches archiveRef cleanly!
   engine.index.ensure('sess-e2e-1').projectId = pidA;
   const foldResAttached = await engine.handleFoldLandedM3({
     sessionId: 'sess-e2e-1',
-    foldId: 'f2',
+    foldId: 'f1',
     tier: 1,
     topic: 'Pagination update',
     summary: '不要默认使用 offset 分页',
@@ -429,7 +452,18 @@ test('E2E with real DSH-Strata & DSH-Mem0: fold-landed, strataArchive, lines rel
   const projStateA = await engine.managedStore.readProject(pidA);
   assert.ok(projStateA.doc.progress.some((it) => it.archiveRef === 'strata://archive/sess-e2e-1/f1'));
 
-  // 2. Real inspectStrataArchive RPC reads archive & strips paths/secrets; handles missing gracefully.
+  // 2. Real inspectStrataArchive RPC reads archive & enforces project ownership (P1-3).
+  await assert.rejects(
+    () => engine.endpoints.inspectStrataArchive({ archiveRef: 'strata://archive/sess-e2e-1/f1' }),
+    (err) => err?.code === 'slate/invalid-project',
+  );
+  const crossProjDenied = await engine.endpoints.inspectStrataArchive({
+    projectId: pidB,
+    archiveRef: 'strata://archive/sess-e2e-1/f1',
+  });
+  assert.equal(crossProjDenied.ok, false);
+  assert.equal(crossProjDenied.status, 'forbidden');
+
   const arcFound = await engine.endpoints.inspectStrataArchive({
     projectId: pidA,
     archiveRef: 'strata://archive/sess-e2e-1/f1',
@@ -447,16 +481,33 @@ test('E2E with real DSH-Strata & DSH-Mem0: fold-landed, strataArchive, lines rel
   assert.equal(arcMissing.ok, false);
   assert.equal(arcMissing.status, 'missing');
 
-  // 3. Cross-project recurring rule -> confirmation guard + real DSH-Mem0 promoteRule.
+  // 3. Cross-project recurring rule privacy (P1-4) + expectedTextDigest/idempotency + real DSH-Mem0 promoteRule.
   const sharedRuleText = 'Always run npm run verify before opening a PR';
+  const pidC = 'pc333333333333333';
+  await engine.managedStore.ensureProject(pidC, { name: 'SecretThirdRepoName' });
   await engine.managedStore.addRule(pidA, { id: 'r_verify_a', text: sharedRuleText, source: 'manual', active: true });
   await engine.managedStore.addRule(pidB, { id: 'r_verify_b', text: sharedRuleText, source: 'manual', active: true });
+  await engine.managedStore.addRule(pidC, { id: 'r_only_c', text: 'Private rule only in RepoC', source: 'manual', active: true });
+
   const overlayA = await engine.endpoints.getOverlayState({ projectId: pidA });
-  assert.ok(overlayA.recurringRules.some((g) => g.text === sharedRuleText && g.sourceProjects.length === 2));
+  assert.ok(overlayA.recurringRules.some((g) => g.text === sharedRuleText && g.count === 2 && g.ruleId === 'r_verify_a'));
+  assert.equal(JSON.stringify(overlayA.recurringRules).includes('SecretThirdRepoName'), false);
+  assert.equal(JSON.stringify(overlayA.recurringRules).includes(pidB), false);
+
+  const sharedDigest = ovTextDigest(sharedRuleText);
+  const badDigest = await engine.endpoints.promoteRuleToMem0({
+    projectId: pidA,
+    ruleId: 'r_verify_a',
+    expectedTextDigest: ovTextDigest('Different rule text'),
+    confirmedByUser: true,
+  });
+  assert.equal(badDigest.ok, false);
+  assert.equal(badDigest.reason, 'rule-text-mismatch');
 
   const unconfirmed = await engine.endpoints.promoteRuleToMem0({
     projectId: pidA,
     ruleId: 'r_verify_a',
+    expectedTextDigest: sharedDigest,
     confirmedByUser: false,
   });
   assert.equal(unconfirmed.ok, false);
@@ -465,16 +516,40 @@ test('E2E with real DSH-Strata & DSH-Mem0: fold-landed, strataArchive, lines rel
   const confirmed = await engine.endpoints.promoteRuleToMem0({
     projectId: pidA,
     ruleId: 'r_verify_a',
+    expectedTextDigest: sharedDigest,
     confirmedByUser: true,
   });
   assert.equal(confirmed.ok, true);
   assert.equal(confirmed.event, 'ADD');
   assert.ok(memRecords.some((m) => m.memory.includes('npm run verify') && (m.scope === 'global' || m.metadata?.slate_scope === 'global')));
 
+  // Second call for same rule/digest is idempotent (P1-7).
+  const idemp = await engine.endpoints.promoteRuleToMem0({
+    projectId: pidA,
+    ruleId: 'r_verify_a',
+    expectedTextDigest: sharedDigest,
+    confirmedByUser: true,
+  });
+  assert.equal(idemp.ok, true);
+  assert.equal(idemp.idempotent, true);
+
+  // Disabled rule cannot be promoted (P1-6).
+  await engine.managedStore.toggleRule(pidB, 'r_verify_b', false);
+  const inactivePromote = await engine.endpoints.promoteRuleToMem0({
+    projectId: pidB,
+    ruleId: 'r_verify_b',
+    expectedTextDigest: sharedDigest,
+    confirmedByUser: true,
+  });
+  assert.equal(inactivePromote.ok, false);
+  assert.equal(inactivePromote.reason, 'rule-inactive');
+  await engine.managedStore.toggleRule(pidB, 'r_verify_b', true);
+
   // Promoting matching rule from RepoB deduplicates cleanly via Mem0 DEDUP.
   const dedupedPromote = await engine.endpoints.promoteRuleToMem0({
     projectId: pidB,
     ruleId: 'r_verify_b',
+    expectedTextDigest: sharedDigest,
     confirmedByUser: true,
   });
   assert.equal(dedupedPromote.ok, true);
@@ -557,6 +632,236 @@ test('E2E with real DSH-Strata & DSH-Mem0: fold-landed, strataArchive, lines rel
   const staged = await engine.relayStager({ id: 'sess-e2e-1', cwd: join(dir, 'repo-a') });
   assert.equal(staged.staged, true);
   assert.equal(llmCalls, 0);
+
+  engine.dispose();
+});
+
+test('P1/P2 regressions: manual progress preserved across 45 folds, per-session f1 coexistence, topic redaction, auto!==false 0-LLM, handoff unmutable', async () => {
+  const dir = mkdtempSync(join(TMP_HOME, 'reg-p1-'));
+  const store = createManagedDocStore({ dshHome: dir });
+  const pid = 'p5555666677778888';
+  await store.ensureProject(pid, { name: 'RegProj' });
+  await store.mutateDoc(pid, (doc) => {
+    doc.progress.push({ id: 'manual_prog_1', text: 'Manual milestone kept permanently', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 });
+    doc.progress.push({ id: 'tool_prog_1', text: 'Recorded via slate_record', source: 'user-quote', status: 'active', createdAt: 2, updatedAt: 2 });
+  });
+
+  // P1-2: two different sessions each with foldId f1 both persist.
+  await store.attachArchiveRef(pid, { foldId: 'f1', sessionId: 'sess-alpha', topic: 'Alpha f1', archiveRef: 'strata://archive/sess-alpha/f1', auto: true });
+  await store.attachArchiveRef(pid, { foldId: 'f1', sessionId: 'sess-beta', topic: 'Beta f1', archiveRef: 'strata://archive/sess-beta/f1', auto: true });
+  let proj = await store.readProject(pid);
+  assert.ok(proj.doc.progress.some((it) => it.sessionId === 'sess-alpha' && it.foldId === 'f1'));
+  assert.ok(proj.doc.progress.some((it) => it.sessionId === 'sess-beta' && it.foldId === 'f1'));
+
+  // P1-1: append 45 auto folds -> manual/slate_record progress items remain untouched.
+  for (let i = 2; i <= 46; i += 1) {
+    await store.attachArchiveRef(pid, {
+      foldId: `f${i}`,
+      sessionId: 'sess-alpha',
+      topic: `Auto fold ${i}`,
+      archiveRef: `strata://archive/sess-alpha/f${i}`,
+      auto: true,
+    });
+  }
+  proj = await store.readProject(pid);
+  assert.ok(proj.doc.progress.some((it) => it.id === 'manual_prog_1'));
+  assert.ok(proj.doc.progress.some((it) => it.id === 'tool_prog_1'));
+  const foldItems = proj.doc.progress.filter((it) => it.source === 'strata-auto-fold');
+  assert.equal(foldItems.length, 40);
+
+  // P2-15: muting a handoff injection does NOT create a mutedRules suppression policy; setRuleMutePolicy refuses handoff.
+  await store.appendInjection(pid, { id: 'inj_ho_1', kind: 'handoff', summary: 'First turn handoff', body: 'brief', muted: false, at: 100 });
+  await store.muteInjection(pid, 'inj_ho_1', true);
+  assert.equal((await store.readProject(pid)).meta.mutedRules.length, 0, 'handoff mute must not add mutedRules suppression entry');
+  const mutePolHandoff = await store.setRuleMutePolicy(pid, { kind: 'handoff', summary: 'handoff', muted: true });
+  assert.equal(mutePolHandoff.ok, false);
+  assert.equal(mutePolHandoff.reason, 'cannot-mute-handoff');
+
+  // P2-10 & P1-3: auto normalization, full topic path redaction, and archiveRef mismatch rejection.
+  const normMissingAuto = normalizeFoldLandedFull({
+    sessionId: 'sess-1',
+    foldId: 'f9',
+    topic: 'Fix C:\\Users\\alice\\secret and /Users/alice/app',
+    archiveRef: 'strata://archive/sess-1/f9',
+  });
+  assert.equal(normMissingAuto.auto, true, 'missing auto defaults safely to auto=true');
+  assert.equal(normMissingAuto.topic.includes('alice'), false, 'OS paths scrubbed from topic');
+
+  assert.equal(
+    normalizeFoldLandedFull({ sessionId: 'sess-1', foldId: 'f9', archiveRef: 'strata://archive/sess-OTHER/f9' }),
+    null,
+    'mismatched sessionId in archiveRef rejected',
+  );
+  assert.equal(
+    normalizeFoldLandedFull({ sessionId: 'sess-1', foldId: 'f9', archiveRef: 'strata://archive/sess-1/f999' }),
+    null,
+    'mismatched foldId in archiveRef rejected',
+  );
+});
+
+test('P1-5/P1-8/P2-12/P2-13/P2-14/P2-16: decision target routing, remote error sanitization, docs PROGRESS.md archiveRef round-trip, multi-rule session reminders, QUEUED & manual fold evidence', async () => {
+  const dir = mkdtempSync(join(TMP_HOME, 'reg-p2-'));
+  const repoDir = join(dir, 'repo-docs-m3');
+  mkdirSync(join(repoDir, 'docs'), { recursive: true });
+  writeFileSync(join(repoDir, 'package.json'), JSON.stringify({ name: 'm3-docs-repo', scripts: { test: 'node --test' } }));
+
+  // P1-5: host-decision & custom-decision routing matches runner.js.
+  const hostDecTarget = resolveRuleLearningTarget({
+    llm: {
+      models: [{ provider: 'dec', model: 'dec-v1', capabilities: ['text'], metadata: { isDecisionModel: true } }],
+      async *stream() {},
+    },
+    agentDefaultModel: { currentSelection: () => ({ provider: 'main', model: 'big' }) },
+  }, { learnModelMode: 'auto' });
+  assert.equal(hostDecTarget?.kind === 'host' || hostDecTarget?.kind === 'default', true);
+
+  let customFetchCalls = 0;
+  const customRes = await extractProjectRulesFromText({
+    ctx: fakeCtx(),
+    settings: {
+      learnEnabled: true,
+      learnModelMode: 'custom',
+      learnDecisionBaseUrl: 'https://decision.example.com/v1',
+      learnDecisionModel: 'dec-custom-1',
+      learnDecisionApiKey: 'test-key-xyz',
+    },
+    projectId: 'p7777888899990000',
+    text: '从现在起始终使用 cursor 分页，禁止 offset',
+    fetchImpl: async () => {
+      customFetchCalls += 1;
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return { choices: [{ message: { content: JSON.stringify({ rules: [{ text: '始终使用 cursor 分页，禁止 offset' }] }) } }] };
+        },
+      };
+    },
+  });
+  assert.equal(customRes.ok, true);
+  assert.equal(customRes.targetKind, 'custom');
+  assert.equal(customFetchCalls, 1);
+
+  // P1-8 & P2-16: sanitized remote reason + local save error + QUEUED vs synced state.
+  let mem0Mode = 'queued';
+  let localSaveShouldFail = false;
+  const engineCtx = fakeCtx({
+    mem0Sync: {
+      version: 1,
+      available: () => true,
+      async promoteRule() {
+        if (mem0Mode === 'bad-reason') return { ok: false, reason: 'EACCES /Users/alice/secret.db' };
+        if (mem0Mode === 'queued') return { ok: true, event: 'QUEUED', eventId: 'evt_q_1' };
+        return { ok: true, event: 'ADD', id: 'mem_add_1' };
+      },
+    },
+  });
+  const engine = createSlateEngine(engineCtx, { dshHome: dir });
+  const pid = 'p7777888899990000';
+  await engine.managedStore.preloadAll();
+  await engine.managedStore.ensureProject(pid, { name: 'DocsRepo', repoRoot: repoDir });
+  await engine.managedStore.mutateDoc(pid, (doc) => {
+    doc.context.push({ id: 'ctx_1', text: 'Uses docs/PROGRESS.md sync', source: 'user', status: 'active', createdAt: 1, updatedAt: 1 });
+  });
+  const preview = await engine.managedStore.inspectRepoInit(pid, repoDir, { locale: 'en', issueToken: true });
+  const initRes = await engine.managedStore.commitRepoInit(pid, {
+    initToken: preview.initToken,
+    repoRoot: repoDir,
+    progressStrategy: preview.conflicts.progressStrategy,
+    agentsPolicy: preview.conflicts.agentsPolicy,
+    existingDocsPolicy: 'merge',
+    draftDigest: preview.draftDigest,
+    locale: 'en',
+  });
+  assert.equal(initRes.ok, true);
+
+  // P2-12 & P2-13: manual fold with archiveRef + passing check counts + decision -> persisted in docs/PROGRESS.md!
+  engine.index.ensure('sess-docs-1').projectId = pid;
+  const manualFold = await engine.handleFoldLandedM3({
+    sessionId: 'sess-docs-1',
+    foldId: 'f1',
+    tier: 1,
+    topic: 'Auth migration',
+    summary: '已确定使用 JWT short-lived token；测试结果 14/14 passed',
+    auto: false,
+    archiveRef: 'strata://archive/sess-docs-1/f1',
+    createdAt: new Date().toISOString(),
+  });
+  assert.equal(manualFold.auto, false);
+  const parsedRepoDocs = readRepoDocsSync(repoDir);
+  assert.ok(
+    parsedRepoDocs?.doc?.progress?.some((it) => it.archiveRef === 'strata://archive/sess-docs-1/f1' && it.foldId === 'f1'),
+    'archiveRef & foldId must round-trip through docs/PROGRESS.md',
+  );
+  const projAfterFold = await engine.managedStore.readProject(pid);
+  assert.ok(projAfterFold.edits.some((e) => e.op === 'add:decision' && e.status === 'pending'));
+  assert.ok(projAfterFold.edits.some((e) => e.op === 'add:progress' && e.observedPassed === 14));
+
+  // Promote rule: queued -> promotedRulesCount stays 0, resync allowed -> ADD increments promotedRulesCount to 1, bad reason sanitized!
+  await engine.managedStore.addRule(pid, { id: 'r_q', text: 'Verify docs round-trip before commit', active: true, source: 'manual' });
+  const digest = ovTextDigest('Verify docs round-trip before commit');
+  const qRes = await engine.endpoints.promoteRuleToMem0({ projectId: pid, ruleId: 'r_q', expectedTextDigest: digest, confirmedByUser: true });
+  assert.equal(qRes.ok, true);
+  assert.equal(qRes.promoteStatus, 'queued');
+  assert.equal((await engine.endpoints.getOverlayState({ projectId: pid })).trioStats.promotedRulesCount, 0);
+
+  mem0Mode = 'add';
+  const sRes = await engine.endpoints.promoteRuleToMem0({ projectId: pid, ruleId: 'r_q', expectedTextDigest: digest, confirmedByUser: true });
+  assert.equal(sRes.ok, true);
+  assert.equal(sRes.promoteStatus, 'synced');
+  assert.equal((await engine.endpoints.getOverlayState({ projectId: pid })).trioStats.promotedRulesCount, 1);
+
+  await engine.managedStore.addRule(pid, { id: 'r_bad', text: 'Check error sanitization', active: true, source: 'manual' });
+  mem0Mode = 'bad-reason';
+  const badRes = await engine.endpoints.promoteRuleToMem0({
+    projectId: pid,
+    ruleId: 'r_bad',
+    expectedTextDigest: ovTextDigest('Check error sanitization'),
+    confirmedByUser: true,
+  });
+  assert.equal(badRes.ok, false);
+  assert.equal(badRes.reason, 'error', 'non-whitelisted reason must normalize to error');
+
+  // Local save error after remote success returns promoted-local-save-failed!
+  const origMark = engine.managedStore.markRulePromotedToMem0;
+  engine.managedStore.markRulePromotedToMem0 = async () => {
+    if (localSaveShouldFail) throw new Error('disk full /Users/alice');
+    return origMark.apply(engine.managedStore, arguments);
+  };
+  mem0Mode = 'add';
+  localSaveShouldFail = true;
+  const localFailRes = await engine.endpoints.promoteRuleToMem0({
+    projectId: pid,
+    ruleId: 'r_bad',
+    expectedTextDigest: ovTextDigest('Check error sanitization'),
+    confirmedByUser: true,
+  });
+  assert.equal(localFailRes.ok, false);
+  assert.equal(localFailRes.remotePromoted, true);
+  assert.equal(localFailRes.reason, 'promoted-local-save-failed');
+  localSaveShouldFail = false;
+
+  // P2-14: per-(sessionId, ruleId) tracking allows Rule A on turn 2 and Rule B on turn 3 in the same session.
+  await engine.managedStore.addRule(pid, { id: 'r_alpha', text: 'Use cursor pagination on ledger', active: true, source: 'manual' });
+  await engine.managedStore.addRule(pid, { id: 'r_beta', text: 'Regenerate vitest snapshots before tagging', active: true, source: 'manual' });
+  const rulePlanner = createRuleNoticePlanner({
+    managedStore: engine.managedStore,
+    index: new Map([['sess-multi-rule', { id: 'sess-multi-rule', projectId: pid }]]),
+  });
+  const msgTurn2 = [
+    { role: 'user', content: [{ type: 'text', text: 'hi' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'ok' }] },
+    { role: 'user', content: [{ type: 'text', text: 'update ledger endpoint' }] },
+  ];
+  const noticeA = rulePlanner('sess-multi-rule', { id: 'sess-multi-rule' }, msgTurn2, { maxChars: 800 });
+  assert.equal(noticeA?.source?.ruleId, 'r_alpha');
+  const msgTurn3 = [
+    ...msgTurn2,
+    { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+    { role: 'user', content: [{ type: 'text', text: 'regenerate vitest snapshots now' }] },
+  ];
+  const noticeB = rulePlanner('sess-multi-rule', { id: 'sess-multi-rule' }, msgTurn3, { maxChars: 800 });
+  assert.equal(noticeB?.source?.ruleId, 'r_beta', 'Rule A reminder must not block Rule B later in the same session');
 
   engine.dispose();
 });

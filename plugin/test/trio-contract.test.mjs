@@ -190,3 +190,25 @@ test('M3 contracts: real DSH-Strata strataArchive v1 and DSH-Mem0 mem0Sync v1 li
   assert.deepEqual(brokenContracts.strataArchive, { state: 'off', detail: 'new' });
   assert.deepEqual(brokenContracts.mem0Sync, { state: 'off', detail: 'new' });
 });
+
+test('slate/decision-superseded event formatted by Slate satisfies Mem0 normalizeSupersededEvent; milestone-accepted is never emitted', { skip }, async () => {
+  const { formatDecisionSupersededEvent } = await load(PLUGIN, 'src/slate-context.js');
+  const { normalizeSupersededEvent } = await load(MEM0, 'lib/slate-sync.js');
+  const formatted = formatDecisionSupersededEvent({
+    projectId: 'p1111222233334444',
+    decisionId: 'dec_1',
+    oldSummary: 'Used offset pagination in /Users/alice/app',
+    replacementSummary: 'Switched to cursor pagination',
+    keywords: ['pagination', 'offset', 'cursor'],
+    at: 1734300000000,
+  });
+  assert.ok(formatted && formatted.version === 1);
+  assert.equal(formatted.oldSummary.includes('/Users/alice'), false);
+  const acceptedByMem0 = normalizeSupersededEvent(formatted);
+  assert.ok(acceptedByMem0 && acceptedByMem0.projectId === 'p1111222233334444' && acceptedByMem0.decisionId === 'dec_1');
+
+  const sourceIndex = lf(join(PLUGIN, 'index.js'));
+  const sourceRpc = lf(join(PLUGIN, 'src', 'rpc.js'));
+  assert.equal(sourceIndex.includes('slate/milestone-accepted'), false);
+  assert.equal(sourceRpc.includes('slate/milestone-accepted'), false);
+});

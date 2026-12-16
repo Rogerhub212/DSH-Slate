@@ -29,6 +29,7 @@ import { createUserMessageCache } from './src/docs/user-messages.js';
 import { createManagedDocStore } from './src/docs/managed-store.js';
 import { mountWriteTools } from './src/docs/write-tools.js';
 import { createExternalEditNoticePlanner, createHandoffPlanner, createRelayHandoffStager, createRuleNoticePlanner, detectParallelFileConflicts, isConflictDismissed } from './src/handoff/brief.js';
+import { parseTestCounts } from './src/evidence.js';
 import { extractProjectRulesFromText, looksLikeRuleCorrection } from './src/learn/project-rules.js';
 import { createSlateContext, SLATE_CONTEXT_SERVICE } from './src/slate-context.js';
 
@@ -51,9 +52,9 @@ export const inject = [];
  * @param {object} ctx
  * @param {{ getSettings: () => ReturnType<typeof resolveSettings>, store?: ReturnType<typeof createSlateStore>, remindStore?: ReturnType<typeof createRemindStore>, dshHome?: string, now?: () => number, coldlog?: object, git?: Function, branchOf?: Function, listSessions?: Function, env?: object, defer?: Function, setTimer?: Function }} options
  */
-export function createSlateEngine(ctx, options) {
+export function createSlateEngine(ctx, options = {}) {
   const now = options.now || Date.now;
-  const getSettings = options.getSettings;
+  const getSettings = typeof options.getSettings === 'function' ? options.getSettings : () => resolveSettings(null);
   const store = options.store || createSlateStore({ dshHome: options.dshHome });
   const index = createSessionIndex();
   const outputs = createOutputRing();
@@ -320,8 +321,10 @@ export function createSlateEngine(ctx, options) {
     onChange: () => hub?.markDirty(),
   });
 
+  const inFlightFolds = new Set();
   const seenFoldIds = new Set();
   const seenRuleTextHashes = new Set();
+  const FOLD_DECISION_CUE_RE = /(?:决定(?:使用|采用|改用)|已确定|确认(?:采用|使用|改用)|decided\s+to\s+(?:use|switch|adopt)|confirmed\s+(?:using|switching|to))/i;
   const relayStager = createRelayHandoffStager({
     ctx,
     managedStore,
@@ -349,18 +352,23 @@ export function createSlateEngine(ctx, options) {
     } catch {
       // Tracker stays fail-open.
     }
+    let foldKey = '';
     try {
       const norm = normalizeFoldLandedFull(payload, now());
       if (!norm) return { ok: false, reason: 'invalid-payload' };
-      const foldKey = `${norm.sessionId}:${norm.foldId}`;
-      if (seenFoldIds.has(foldKey)) {
+      foldKey = `${norm.sessionId}:${norm.foldId}`;
+      // P2-11: Distinguish in-flight from completed folds so failed/premature deliveries can retry.
+      if (inFlightFolds.has(foldKey) || seenFoldIds.has(foldKey)) {
         return { ok: true, deduped: true };
       }
-      seenFoldIds.add(foldKey);
-      while (seenFoldIds.size > 500) seenFoldIds.delete(seenFoldIds.keys().next().value);
+      inFlightFolds.add(foldKey);
 
       const pid = resolveSessionManagedProjectId(norm.sessionId);
-      if (pid && norm.archiveRef) {
+      if (!pid) {
+        return { ok: true, skipped: 'unmanaged-or-unknown-session', auto: norm.auto };
+      }
+
+      if (norm.archiveRef) {
         await managedStore.attachArchiveRef(pid, {
           foldId: norm.foldId,
           sessionId: norm.sessionId,
@@ -371,13 +379,16 @@ export function createSlateEngine(ctx, options) {
         });
         hub?.markDirty();
       }
-      // Hard guard: automatic folds NEVER trigger LLM calls.
-      if (norm.auto === true) {
+      // Hard guard (P2-10): non-manual folds NEVER trigger LLM calls or speculative writes.
+      if (norm.auto !== false) {
+        seenFoldIds.add(foldKey);
+        while (seenFoldIds.size > 500) seenFoldIds.delete(seenFoldIds.keys().next().value);
         return { ok: true, auto: true, archiveRef: norm.archiveRef || null };
       }
+
       const settings = getSettings();
-      if (pid && settings?.learnEnabled === true && norm.summary && looksLikeRuleCorrection(norm.summary)) {
-        const snap = managedStore.getSnapshot(pid);
+      const snap = managedStore.getSnapshot(pid);
+      if (settings?.learnEnabled === true && norm.summary && looksLikeRuleCorrection(norm.summary)) {
         await extractProjectRulesFromText({
           ctx,
           settings,
@@ -389,11 +400,85 @@ export function createSlateEngine(ctx, options) {
           seenHashes: seenRuleTextHashes,
           now,
         });
+      }
+
+      // P2-13: Manual fold (auto === false) records confirmed test counts and explicit decisions
+      // through the standard managedStore transaction pipeline obeying autonomy rules.
+      if (norm.summary) {
+        const autonomy = managedStore.getAutonomy(pid, settings?.autonomyLevel || 'default');
+        const counts = parseTestCounts(norm.summary);
+        if (counts && counts.passed > 0 && counts.passed >= counts.total) {
+          const itemId = `prog_fold_chk_${norm.foldId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32)}`;
+          const passText = `${counts.passed}/${counts.total} passing checks (${norm.topic || 'manual fold'})`;
+          const prevEpc = managedStore.getExpectedPassCount?.(pid);
+          const nextEpc = prevEpc === null || counts.passed >= prevEpc ? counts.passed : prevEpc;
+          await managedStore.transactDocEdit(pid, ({ doc, now: t }) => {
+            if (doc.progress.some((it) => it && it.id === itemId)) return { ok: false, reason: 'duplicate' };
+            doc.progress.push({
+              id: itemId,
+              text: passText,
+              source: 'fold-evidence',
+              status: 'active',
+              sessionId: norm.sessionId,
+              ...(norm.archiveRef ? { archiveRef: norm.archiveRef, foldId: norm.foldId } : {}),
+              createdAt: t,
+              updatedAt: t,
+            });
+            return {
+              ok: true,
+              mode: autonomy === 'auto' ? 'applied' : 'pending',
+              targetPath: 'progress',
+              doc,
+              editMeta: {
+                op: 'add:progress',
+                source: 'fold-evidence',
+                summary: passText,
+                sessionId: norm.sessionId,
+                expectedPassCount: nextEpc,
+                observedPassed: counts.passed,
+                hasPassingEvidence: true,
+              },
+            };
+          });
+        }
+        if (FOLD_DECISION_CUE_RE.test(norm.summary)) {
+          const decId = `dec_fold_${norm.foldId.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 32)}`;
+          const decText = norm.summary.slice(0, 240);
+          await managedStore.transactDocEdit(pid, ({ doc, now: t }) => {
+            if (doc.decision.some((it) => it && it.id === decId)) return { ok: false, reason: 'duplicate' };
+            doc.decision.push({
+              id: decId,
+              text: decText,
+              source: 'fold-manual',
+              status: 'active',
+              sessionId: norm.sessionId,
+              createdAt: t,
+              updatedAt: t,
+            });
+            return {
+              ok: true,
+              mode: 'pending',
+              targetPath: 'decision',
+              doc,
+              editMeta: {
+                op: 'add:decision',
+                source: 'fold-manual',
+                summary: decText,
+                sessionId: norm.sessionId,
+              },
+            };
+          });
+        }
         hub?.markDirty();
       }
+
+      seenFoldIds.add(foldKey);
+      while (seenFoldIds.size > 500) seenFoldIds.delete(seenFoldIds.keys().next().value);
       return { ok: true, auto: false, archiveRef: norm.archiveRef || null };
     } catch {
       return { ok: false, reason: 'error' };
+    } finally {
+      if (foldKey) inFlightFolds.delete(foldKey);
     }
   }
 

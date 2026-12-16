@@ -43,6 +43,10 @@ export const RATIO_SHOW_MIN = 0.65;
 const ARCHIVE_REF_PREFIX = 'strata://archive/';
 const SAFE_ARCHIVE_SEG_RE = /^[A-Za-z0-9._:-]{1,160}$/;
 const SAFE_SYNC_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+export const SAFE_ARCHIVE_STATUSES = Object.freeze(['available', 'rotated', 'missing', 'unavailable', 'invalid-ref', 'forbidden', 'error']);
+const SAFE_ARCHIVE_STATUS_SET = new Set(SAFE_ARCHIVE_STATUSES);
+export const SAFE_PROMOTE_REASONS = Object.freeze(['unavailable', 'invalid-request', 'unconfirmed', 'invalid-rule-id', 'invalid-timestamp', 'empty-or-unsafe', 'error']);
+const SAFE_PROMOTE_REASON_SET = new Set(SAFE_PROMOTE_REASONS);
 
 /**
  * Slate's contract table (family spec §1.3 ① ②). `checkContract` tells why a contract does not
@@ -269,8 +273,18 @@ export function parseArchiveRef(rawRef) {
 export function normalizeFoldLandedFull(payload, now = Date.now()) {
   const base = normalizeFoldLanded(payload, now);
   if (!base) return null;
-  const parsedRef = parseArchiveRef(payload.archiveRef);
-  const auto = payload.auto === true;
+  const hasArchiveRef = typeof payload.archiveRef === 'string' && payload.archiveRef.trim() !== '';
+  const parsedRef = hasArchiveRef ? parseArchiveRef(payload.archiveRef) : null;
+  if (hasArchiveRef) {
+    if (!parsedRef || parsedRef.sessionId !== base.sessionId || parsedRef.archiveId !== base.fold.foldId) {
+      return null;
+    }
+  } else if (payload.archiveRef !== undefined && payload.archiveRef !== null && payload.archiveRef !== '') {
+    return null;
+  }
+  // P2-10: Only explicit boolean `false` counts as manual fold; missing or non-boolean defaults to safe auto=true (0 LLM).
+  const auto = payload.auto !== false;
+  const topic = sanitizeExportText(typeof payload.topic === 'string' ? payload.topic : '', 60);
   const summary = sanitizeExportText(typeof payload.summary === 'string' ? payload.summary : '', 600);
   const range = payload.range && typeof payload.range === 'object'
     ? {
@@ -282,7 +296,7 @@ export function normalizeFoldLandedFull(payload, now = Date.now()) {
     sessionId: base.sessionId,
     foldId: base.fold.foldId,
     tier: base.fold.tier,
-    topic: base.fold.topic,
+    topic,
     at: base.fold.at,
     auto,
     archiveRef: parsedRef ? parsedRef.ref : null,
@@ -322,8 +336,10 @@ export async function readStrataArchive(ctx, rawRef, { maxChars = 12_000 } = {})
     const clampedMax = Math.max(256, Math.min(24_000, Number.isInteger(maxChars) ? maxChars : 12_000));
     const got = await Promise.resolve(svc.get(parsed.sessionId, parsed.archiveId, { maxChars: clampedMax }));
     if (!got || got.ok !== true) {
-      const st = got?.status === 'rotated' || got?.status === 'missing' ? got.status : 'error';
-      return { ok: false, status: st, reason: typeof got?.reason === 'string' ? got.reason : undefined, ref: parsed.ref };
+      const safeStatus = typeof got?.status === 'string' && SAFE_ARCHIVE_STATUS_SET.has(got.status) && got.status !== 'available'
+        ? got.status
+        : 'error';
+      return { ok: false, status: safeStatus, ref: parsed.ref };
     }
     const rawBody = typeof got.text === 'string'
       ? got.text
@@ -377,17 +393,21 @@ export async function promoteRuleToMem0(ctx, { ruleId, text, sourceProjects, con
       at: toIsoTimestamp(at),
     }));
     if (!res || typeof res !== 'object') return { ok: false, reason: 'error' };
+    const safeEvent = res.event === 'ADD' || res.event === 'DEDUP' || res.event === 'QUEUED' ? res.event : 'ADD';
     if (res.ok === true) {
       return {
         ok: true,
-        event: typeof res.event === 'string' ? res.event : 'ADD',
-        ...(typeof res.id === 'string' ? { id: res.id } : {}),
-        ...(typeof res.eventId === 'string' ? { eventId: res.eventId } : {}),
+        event: safeEvent,
+        ...(typeof res.id === 'string' && SAFE_SYNC_ID_RE.test(res.id) ? { id: res.id } : {}),
+        ...(typeof res.eventId === 'string' && SAFE_SYNC_ID_RE.test(res.eventId) ? { eventId: res.eventId } : {}),
       };
     }
+    const safeReason = typeof res.reason === 'string' && SAFE_PROMOTE_REASON_SET.has(res.reason)
+      ? res.reason
+      : 'error';
     return {
       ok: false,
-      reason: typeof res.reason === 'string' ? res.reason : 'error',
+      reason: safeReason,
     };
   } catch {
     return { ok: false, reason: 'error' };

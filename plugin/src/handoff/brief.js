@@ -711,11 +711,11 @@ function realUserTurnCount(messages = []) {
  */
 export function createRuleNoticePlanner(deps) {
   const { managedStore, identity, index, now = Date.now, onRuleNotice } = deps || {};
-  /** @type {Set<string>} */
-  const sentBySession = new Set();
+  /** @type {Set<string>} `${sessionId}::${ruleId}` */
+  const sentBySessionRule = new Set();
 
   return function planRuleNotice(sid, session, messages, stepOpts = {}) {
-    if (!sid || sentBySession.has(sid)) return null;
+    if (!sid) return null;
     if (stepOpts?.hasOtherNotice || stepOpts?.hasSlateNotice) return null;
     const maxChars = Number.isFinite(stepOpts?.maxChars)
       ? Math.min(HANDOFF_MAX_CHARS, stepOpts.maxChars)
@@ -757,6 +757,7 @@ export function createRuleNoticePlanner(deps) {
 
     let matchedRule = null;
     for (const r of activeRules) {
+      if (sentBySessionRule.has(`${sid}::${r.id}`)) continue;
       if (managedStore.isNoticeSuppressed?.(resolvedPid, {
         ruleId: r.id,
         reason: 'project-rule-reminder',
@@ -777,9 +778,9 @@ export function createRuleNoticePlanner(deps) {
     }
     if (!matchedRule) return null;
 
-    sentBySession.add(sid);
-    while (sentBySession.size > ATTEMPTED_SESSION_CAP) {
-      sentBySession.delete(sentBySession.keys().next().value);
+    sentBySessionRule.add(`${sid}::${matchedRule.id}`);
+    while (sentBySessionRule.size > ATTEMPTED_SESSION_CAP * 2) {
+      sentBySessionRule.delete(sentBySessionRule.keys().next().value);
     }
 
     const lang = /[\u4e00-\u9fff]/.test(userText) ? 'zh' : 'en';

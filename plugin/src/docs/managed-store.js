@@ -310,8 +310,12 @@ function normalizePromotedMem0Rules(raw) {
   const out = {};
   for (const [rid, rec] of Object.entries(raw)) {
     if (!rid || !rec || typeof rec !== 'object') continue;
+    const event = rec.event === 'DEDUP' || rec.event === 'QUEUED' ? rec.event : 'ADD';
+    const promoteStatus = rec.promoteStatus === 'queued' || event === 'QUEUED' ? 'queued' : 'synced';
     out[rid] = {
-      event: typeof rec.event === 'string' ? rec.event : 'ADD',
+      event,
+      promoteStatus,
+      ...(typeof rec.textDigest === 'string' && rec.textDigest ? { textDigest: rec.textDigest } : {}),
       ...(typeof rec.mem0Id === 'string' && rec.mem0Id ? { mem0Id: rec.mem0Id } : {}),
       ...(typeof rec.eventId === 'string' && rec.eventId ? { eventId: rec.eventId } : {}),
       sourceProjects: Array.isArray(rec.sourceProjects) ? rec.sourceProjects.filter((p) => typeof p === 'string' && p).slice(0, 20) : [],
@@ -2032,34 +2036,40 @@ export function createManagedDocStore(options = {}) {
       const t = now();
       const targetInj = state.injections[idx];
       const nextInjections = state.injections.map((inj, i) => (i === idx ? { ...inj, muted: Boolean(muted), updatedAt: t } : inj));
-      const mKey = canonicalMuteKey({
-        ruleId: targetInj.ruleId,
-        reason: targetInj.reason,
-        summary: targetInj.summary || targetInj.body,
-        kind: targetInj.kind,
-      });
+      // P2-15: Persistent suppression policy in meta.mutedRules only tracks reminder entries, never handoffs.
+      const isHandoffEntry = targetInj.kind === 'handoff';
       const existingMuted = Array.isArray(state.meta.mutedRules) ? state.meta.mutedRules : [];
-      const nextMutedRules = muted
-        ? [
-            ...existingMuted.filter((m) => m && m.key !== mKey),
-            normalizeMutedRuleEntry({
-              key: mKey,
-              ruleId: targetInj.ruleId,
-              reason: targetInj.reason,
-              sourceInjectionId: targetInj.id,
-              kind: targetInj.kind,
-              summary: targetInj.summary || targetInj.body || '',
-              at: t,
-            }),
-          ].filter(Boolean).slice(-100)
-        : existingMuted.filter((m) => m && m.key !== mKey && m.sourceInjectionId !== targetInj.id);
+      let mKey = '';
+      let nextMutedRules = existingMuted;
+      if (!isHandoffEntry) {
+        mKey = canonicalMuteKey({
+          ruleId: targetInj.ruleId,
+          reason: targetInj.reason,
+          summary: targetInj.summary || targetInj.body,
+          kind: targetInj.kind,
+        });
+        nextMutedRules = muted
+          ? [
+              ...existingMuted.filter((m) => m && m.key !== mKey),
+              normalizeMutedRuleEntry({
+                key: mKey,
+                ruleId: targetInj.ruleId,
+                reason: targetInj.reason,
+                sourceInjectionId: targetInj.id,
+                kind: targetInj.kind,
+                summary: targetInj.summary || targetInj.body || '',
+                at: t,
+              }),
+            ].filter(Boolean).slice(-100)
+          : existingMuted.filter((m) => m && m.key !== mKey && m.sourceInjectionId !== targetInj.id);
+      }
       const meta = { ...state.meta, mutedRules: nextMutedRules, updatedAt: t };
       await writeCommittedBundle(p, {
         injections: { version: DOCS_SCHEMA_VERSION, items: nextInjections },
         meta,
       });
       indexEntry(pid, p.dirName, meta, state.doc, state.rules);
-      return { ok: true, injection: nextInjections[idx], muteKey: mKey, mutedRules: nextMutedRules };
+      return { ok: true, injection: nextInjections[idx], ...(mKey ? { muteKey: mKey } : {}), mutedRules: nextMutedRules };
     });
   }
 
@@ -2074,6 +2084,9 @@ export function createManagedDocStore(options = {}) {
   }
 
   async function setRuleMutePolicy(projectId, { key = '', ruleId = '', reason = '', summary = '', kind = 'reminder', muted = true } = {}) {
+    if (kind === 'handoff') {
+      return { ok: false, reason: 'cannot-mute-handoff' };
+    }
     return withProjectLock(projectId, async (pid, p) => {
       const state = await readStateLocked(pid, p);
       const t = now();
@@ -2112,10 +2125,17 @@ export function createManagedDocStore(options = {}) {
     return withProjectLock(projectId, async (pid, p) => {
       const state = await readStateLocked(pid, p);
       const t = now();
+      const cleanSessionId = typeof sessionId === 'string' ? sessionId.trim() : '';
       const cleanFoldId = typeof foldId === 'string' && foldId.trim() ? foldId.trim().slice(0, 80) : `fold_${t}`;
       const cleanTopic = typeof topic === 'string' && topic.trim() ? topic.trim().slice(0, 120) : 'Conversation archive';
-      const alreadyInProgress = state.doc.progress.some((item) => item && (item.archiveRef === archiveRef || (cleanFoldId && item.foldId === cleanFoldId)));
-      const alreadyInHandoffs = state.handoffs.some((h) => h && (h.archiveRef === archiveRef || (cleanFoldId && h.foldId === cleanFoldId)));
+      const alreadyInProgress = state.doc.progress.some((item) => item && (
+        item.archiveRef === archiveRef
+        || (cleanFoldId && item.foldId === cleanFoldId && (item.sessionId || '') === cleanSessionId)
+      ));
+      const alreadyInHandoffs = state.handoffs.some((h) => h && (
+        h.archiveRef === archiveRef
+        || (cleanFoldId && h.foldId === cleanFoldId && (h.sessionId || '') === cleanSessionId)
+      ));
       if (alreadyInProgress || alreadyInHandoffs) {
         return { ok: true, deduped: true, archiveRef };
       }
@@ -2125,42 +2145,72 @@ export function createManagedDocStore(options = {}) {
       for (let i = nextHandoffs.length - 1; i >= 0; i -= 1) {
         const h = nextHandoffs[i];
         if (!h || h.archiveRef) continue;
-        if ((sessionId && h.sessionId === sessionId) || (!sessionId && i === nextHandoffs.length - 1)) {
+        if ((cleanSessionId && h.sessionId === cleanSessionId) || (!cleanSessionId && i === nextHandoffs.length - 1)) {
           nextHandoffs[i] = { ...h, archiveRef, foldId: cleanFoldId, archiveTopic: cleanTopic };
           handoffsUpdated = true;
           break;
         }
       }
 
-      const progressItemId = `prog_arc_${createHash('sha256').update(`${cleanFoldId}:${archiveRef}`).digest('hex').slice(0, 10)}`;
+      const progressItemId = `prog_arc_${createHash('sha256').update(`${cleanSessionId}:${cleanFoldId}:${archiveRef}`).digest('hex').slice(0, 10)}`;
       const progressItem = normalizeDocItem({
         id: progressItemId,
         text: cleanTopic,
         source: auto ? 'strata-auto-fold' : 'strata-fold',
         status: 'active',
-        sessionId: sessionId || undefined,
+        sessionId: cleanSessionId || undefined,
         archiveRef,
         foldId: cleanFoldId,
         createdAt: t,
         updatedAt: t,
       });
+      // P1-1: Only quota-cap Strata fold progress links; never drop manual or slate_record progress items.
+      const isStrataFoldItem = (it) => Boolean(it && (it.source === 'strata-auto-fold' || it.source === 'strata-fold'));
+      const nonFoldProgress = state.doc.progress.filter((it) => !isStrataFoldItem(it));
+      const foldProgress = state.doc.progress.filter((it) => isStrataFoldItem(it));
+      const cappedFoldProgress = progressItem ? [...foldProgress, progressItem].slice(-40) : foldProgress;
       const nextDoc = {
         ...state.doc,
-        progress: progressItem ? [...state.doc.progress, progressItem].slice(-60) : state.doc.progress,
+        progress: [...nonFoldProgress, ...cappedFoldProgress],
       };
       const prevStats = normalizeTrioStats(state.meta.trioStats);
-      const meta = {
+      const nextStats = { ...prevStats, archiveLinksCount: prevStats.archiveLinksCount + 1 };
+      let meta = {
         ...state.meta,
-        trioStats: { ...prevStats, archiveLinksCount: prevStats.archiveLinksCount + 1 },
+        trioStats: nextStats,
         updatedAt: t,
       };
       const bundle = { doc: nextDoc, meta };
       if (handoffsUpdated) {
         bundle.handoffs = { version: DOCS_SCHEMA_VERSION, items: nextHandoffs };
       }
+
+      const inDocsMode = state.meta.mode === 'docs' || Boolean(docsPresence.get(pid)?.hasDocsSlate);
+      if (inDocsMode) {
+        const preRaw = await snapshotRawBundleState(p);
+        const repoSync = await applyRepoSyncLocked({
+          projectId: pid,
+          meta,
+          doc: nextDoc,
+          rules: state.rules,
+          sections: ['progress'],
+          nowMs: t,
+          onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+          onAfterCleanRollback: makePostCleanRollbackJournal(p),
+        });
+        if (repoSync.ok !== false) {
+          meta = { ...repoSync.meta, trioStats: nextStats, updatedAt: t };
+          bundle.meta = meta;
+          await commitBundleWithRepoRollback(p, bundle, preRaw, repoSync);
+          indexEntry(pid, p.dirName, meta, nextDoc, state.rules, { handoffs: nextHandoffs });
+          return { ok: true, deduped: false, archiveRef, item: progressItem, trioStats: meta.trioStats, repoSynced: true };
+        }
+        await removeStoragePath(root, p.tx).catch(() => {});
+      }
+
       await writeCommittedBundle(p, bundle);
       indexEntry(pid, p.dirName, meta, nextDoc, state.rules, { handoffs: nextHandoffs });
-      return { ok: true, deduped: false, archiveRef, item: progressItem, trioStats: meta.trioStats };
+      return { ok: true, deduped: false, archiveRef, item: progressItem, trioStats: meta.trioStats, repoSynced: false };
     });
   }
 
@@ -2180,16 +2230,21 @@ export function createManagedDocStore(options = {}) {
     });
   }
 
-  async function markRulePromotedToMem0(projectId, ruleId, mem0Res = {}, sourceProjects = []) {
+  async function markRulePromotedToMem0(projectId, ruleId, mem0Res = {}, sourceProjects = [], textDigest = '') {
     return withProjectLock(projectId, async (pid, p) => {
       const state = await readStateLocked(pid, p);
       const t = now();
       const prevMap = normalizePromotedMem0Rules(state.meta.promotedMem0Rules);
-      const alreadyCounted = Boolean(prevMap[ruleId]);
+      const prevRec = prevMap[ruleId];
+      const ev = typeof mem0Res.event === 'string' ? mem0Res.event : 'ADD';
+      const isQueued = ev === 'QUEUED';
+      const alreadySyncedCounted = Boolean(prevRec && prevRec.promoteStatus !== 'queued');
       const nextMap = {
         ...prevMap,
         [ruleId]: {
-          event: typeof mem0Res.event === 'string' ? mem0Res.event : 'ADD',
+          event: ev,
+          promoteStatus: isQueued ? 'queued' : 'synced',
+          ...(textDigest ? { textDigest } : (prevRec?.textDigest ? { textDigest: prevRec.textDigest } : {})),
           ...(typeof mem0Res.id === 'string' && mem0Res.id ? { mem0Id: mem0Res.id } : {}),
           ...(typeof mem0Res.eventId === 'string' && mem0Res.eventId ? { eventId: mem0Res.eventId } : {}),
           sourceProjects: Array.isArray(sourceProjects) && sourceProjects.length > 0 ? sourceProjects : [pid],
@@ -2197,7 +2252,7 @@ export function createManagedDocStore(options = {}) {
         },
       };
       const prevStats = normalizeTrioStats(state.meta.trioStats);
-      const nextStats = alreadyCounted
+      const nextStats = isQueued || alreadySyncedCounted
         ? prevStats
         : { ...prevStats, promotedRulesCount: prevStats.promotedRulesCount + 1 };
       const meta = {
@@ -2212,7 +2267,7 @@ export function createManagedDocStore(options = {}) {
     });
   }
 
-  function findRecurringRules() {
+  function findRecurringRules(targetProjectId = null) {
     const groups = new Map();
     for (const [pid, entry] of cache.entries()) {
       const rules = Array.isArray(entry?.rules) ? entry.rules : [];
@@ -2240,16 +2295,16 @@ export function createManagedDocStore(options = {}) {
           name: projName,
           ruleId: r.id,
         });
-        if (promotedMap[r.id] && !group.promoted) {
+        if (promotedMap[r.id] && (!targetProjectId || pid === targetProjectId)) {
           group.promoted = promotedMap[r.id];
         }
       }
     }
     const recurring = [];
     for (const group of groups.values()) {
-      if (group.sourceProjects.length >= 2) {
-        recurring.push(group);
-      }
+      if (group.sourceProjects.length < 2) continue;
+      if (targetProjectId && !group.sourceProjects.some((p) => p.projectId === targetProjectId)) continue;
+      recurring.push(group);
     }
     recurring.sort((a, b) => b.sourceProjects.length - a.sourceProjects.length || a.text.localeCompare(b.text));
     return recurring;

@@ -229,7 +229,9 @@ function SlateArchiveModal({ open, loading, archiveRef, result, onClose, t, loca
         ? 'overlay.archive.unavailable'
         : st === 'invalid-ref'
           ? 'overlay.archive.invalidRef'
-          : 'overlay.archive.error';
+          : st === 'forbidden'
+            ? 'overlay.archive.forbidden'
+            : 'overlay.archive.error';
 
   return h(
     'div',
@@ -1105,7 +1107,7 @@ function SlateStatusOverlay({
   };
 
   const handleOpenArchive = async (archiveRef) => {
-    if (!archiveRef || !api?.inspectStrataArchive) return;
+    if (!archiveRef || !activePid || !api?.inspectStrataArchive) return;
     const seq = ++archiveReqSeqRef.current;
     const epoch = projectEpochRef.current;
     setArchiveRefActive(archiveRef);
@@ -1114,7 +1116,7 @@ function SlateStatusOverlay({
     setArchiveModalOpen(true);
     try {
       const res = await api.inspectStrataArchive({
-        ...(activePid ? { projectId: activePid } : {}),
+        projectId: activePid,
         archiveRef,
       });
       if (seq !== archiveReqSeqRef.current || epoch !== projectEpochRef.current) return;
@@ -1127,14 +1129,14 @@ function SlateStatusOverlay({
     }
   };
 
-  const handlePromoteRuleMem0 = async (ruleId, ownerProjectId = activePid) => {
-    if (!ruleId || !api?.promoteRuleToMem0) return;
-    const targetProjectId = ownerProjectId || activePid;
-    if (!targetProjectId) return;
+  const handlePromoteRuleMem0 = async (ruleId, ruleText) => {
+    if (!ruleId || !activePid || !api?.promoteRuleToMem0) return;
+    const targetProjectId = activePid;
+    const expectedTextDigest = ovTextDigest(ruleText);
     const actionEpoch = projectEpochRef.current;
     const res = await runAction(
       `mem0:${ruleId}`,
-      () => api.promoteRuleToMem0({ projectId: targetProjectId, ruleId, confirmedByUser: true }),
+      () => api.promoteRuleToMem0({ projectId: targetProjectId, ruleId, expectedTextDigest, confirmedByUser: true }),
       null,
       { customFailureNotice: false }
     );
@@ -1602,8 +1604,10 @@ function SlateStatusOverlay({
           ),
           h('div', { className: 'sl-ov-row-sub' }, t('overlay.rules.recurringDesc')),
           recurringRules.map((grp) => {
-            const ownerProj = grp.sourceProjects?.find((p) => p.projectId === activePid) || grp.sourceProjects?.[0];
-            const isSynced = Boolean(grp.promoted || (ownerProj?.ruleId && promotedMem0Rules[ownerProj.ruleId]));
+            const promoState = promotedMem0Rules[grp.ruleId] || grp.promoted || null;
+            const isQueued = Boolean(promoState && (promoState.promoteStatus === 'queued' || promoState.event === 'QUEUED'));
+            const isSynced = Boolean(promoState && !isQueued);
+            const matchCount = Number.isInteger(grp.count) ? grp.count : (grp.sourceProjects?.length || 2);
             return h(
               'div',
               { key: grp.ruleId || grp.text, className: 'sl-ov-rule-row', 'data-slate-recurring-row': grp.ruleId },
@@ -1614,7 +1618,8 @@ function SlateStatusOverlay({
                 h(
                   'div',
                   { className: 'sl-ov-row-sub' },
-                  h('span', { className: 'sl-ov-badge' }, t('overlay.rules.recurringProjects', { n: grp.sourceProjects?.length || 2 }))
+                  h('span', { className: 'sl-ov-badge' }, t('overlay.rules.recurringProjects', { n: matchCount })),
+                  isQueued ? h('span', { className: 'sl-ov-badge is-warn', 'data-slate-queued-mem0': grp.ruleId }, t('overlay.action.queuedMem0')) : null
                 )
               ),
               isSynced
@@ -1625,8 +1630,8 @@ function SlateStatusOverlay({
                       className: 'sl-ov-btn is-pri',
                       disabled: actionDisabled,
                       'data-slate-promote-mem0': grp.ruleId,
-                      onClick: () => handlePromoteRuleMem0(ownerProj?.ruleId || grp.ruleId, ownerProj?.projectId || activePid),
-                    }, t('overlay.action.promoteMem0'))
+                      onClick: () => handlePromoteRuleMem0(grp.ruleId, grp.text),
+                    }, isQueued ? t('overlay.action.resyncMem0') : t('overlay.action.promoteMem0'))
                   : null
             );
           })
@@ -1685,13 +1690,15 @@ function SlateStatusOverlay({
                             onClick: () => handlePromoteInj(inj),
                           }, t('overlay.action.promoteRule'))
                         : null,
-                      h('button', {
-                        type: 'button',
-                        className: 'sl-ov-link',
-                        disabled: actionDisabled,
-                        'data-slate-mute-inj': inj.id,
-                        onClick: () => handleMuteInj(inj),
-                      }, inj.muted ? t('overlay.action.unmute') : t('overlay.action.mute'))
+                      inj.kind !== 'handoff'
+                        ? h('button', {
+                            type: 'button',
+                            className: 'sl-ov-link',
+                            disabled: actionDisabled,
+                            'data-slate-mute-inj': inj.id,
+                            onClick: () => handleMuteInj(inj),
+                          }, inj.muted ? t('overlay.action.unmute') : t('overlay.action.mute'))
+                        : null
                     )
                   )
                 : null
@@ -1717,7 +1724,9 @@ function SlateStatusOverlay({
               : isLearned
                 ? t('overlay.rules.sourceLearned')
                 : t('overlay.rules.sourceAuto');
-            const syncedMem0 = Boolean(promotedMem0Rules[r.id]);
+            const promoRec = promotedMem0Rules[r.id] || null;
+            const queuedMem0 = Boolean(promoRec && (promoRec.promoteStatus === 'queued' || promoRec.event === 'QUEUED'));
+            const syncedMem0 = Boolean(promoRec && !queuedMem0);
             return h(
               'div',
               { key: r.id, className: `sl-ov-rule-row${r.active === false ? ' is-off' : ''}`, 'data-slate-rule-row': r.id },
@@ -1730,7 +1739,8 @@ function SlateStatusOverlay({
                   { className: 'sl-ov-row-sub' },
                   h('span', { className: 'sl-ov-badge' }, srcLabel),
                   h('span', null, r.active === false ? t('overlay.rules.stateOff') : t('overlay.rules.stateOn')),
-                  syncedMem0 ? h('span', { className: 'sl-ov-badge is-ok' }, t('overlay.action.promotedMem0')) : null
+                  syncedMem0 ? h('span', { className: 'sl-ov-badge is-ok' }, t('overlay.action.promotedMem0')) : null,
+                  queuedMem0 ? h('span', { className: 'sl-ov-badge is-warn', 'data-slate-queued-mem0': r.id }, t('overlay.action.queuedMem0')) : null
                 )
               ),
               h(
@@ -1742,8 +1752,8 @@ function SlateStatusOverlay({
                       className: 'sl-ov-link',
                       disabled: actionDisabled,
                       'data-slate-promote-rule-mem0': r.id,
-                      onClick: () => handlePromoteRuleMem0(r.id, activePid),
-                    }, t('overlay.action.promoteMem0'))
+                      onClick: () => handlePromoteRuleMem0(r.id, r.text),
+                    }, queuedMem0 ? t('overlay.action.resyncMem0') : t('overlay.action.promoteMem0'))
                   : null,
                 h('button', {
                   type: 'button',
