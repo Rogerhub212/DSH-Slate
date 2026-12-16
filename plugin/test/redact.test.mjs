@@ -41,6 +41,9 @@ test('underscore-prefixed vendor tokens are redacted', () => {
     'svc_sk-proj-abcdefghijklmnop1234',
     'ci_npm_0123456789abcdef0123456789abcdef',
     'app_gho_0123456789abcdef0123',
+    'demo_sk_live_0123456789abcdefghijklmno_backup',
+    'demo_AKIAABCDEFGHIJKLMNOP_backup',
+    'AKIAABCDEFGHIJKLMNOP_backup',
   ]) {
     const out = redactSecrets(sample);
     assert.notEqual(out, sample, `must redact ${sample}`);

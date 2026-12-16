@@ -488,4 +488,32 @@ test('R8 P1-1 & P2-4: snapshot redacts secrets in project names/handoff and disa
   assert.equal(snapDup.latestHandoff.projectLabel, 'api (Beta)');
   const toast = ovDetectHandoffToast({ snapshot: snapDup, lastSeenId: null, now });
   assert.equal(toast?.projectName, 'api (Beta)');
+
+  // R9 P1-1, P1-2 & P2-5: snapshot rejects credential-bearing URLs, underscore-suffixed secrets, and prefers persistedName over in-memory name
+  const snapR9 = buildSnapshotBody({
+    records: [],
+    extraProjectIds: ['p_url_111111', 'p_trail_222222', 'p_pers_333333'],
+    projects: new Map([
+      ['p_url_111111', { name: 'https://alice:fakepass@internal.example/api', kind: 'git' }],
+      ['p_trail_222222', { name: 'demo_sk_live_0123456789abcdefghijklmno_backup', kind: 'git' }],
+      ['p_pers_333333', { name: 'OtherName', kind: 'git' }],
+    ]),
+    projectMetaFor: (pid) => (pid === 'p_pers_333333' ? { persistedName: 'PersistedName' } : {}),
+    settings: { ...DEFAULT_SETTINGS },
+    capabilities: {},
+    now,
+    reconciledAt: now,
+    eventAt: now,
+    latestHandoff: {
+      id: 'ho_pers',
+      projectId: 'p_pers_333333',
+      sessionId: 's_pers',
+      at: now,
+      backfilled: false,
+    },
+  });
+  assert.equal(snapR9.projects.find((p) => p.projectId === 'p_url_111111')?.name, '');
+  assert.equal(snapR9.projects.find((p) => p.projectId === 'p_trail_222222')?.name, '');
+  assert.equal(snapR9.projects.find((p) => p.projectId === 'p_pers_333333')?.name, 'PersistedName');
+  assert.equal(snapR9.latestHandoff.projectLabel, 'PersistedName');
 });

@@ -909,6 +909,46 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       assert.equal(r8Prom.ok, true);
       assert.equal(promotedPayload?.text, 'Fix [project] and [project]', 'Mem0 must not receive disambiguated parent directory Beta');
 
+      // R9 P1-1/P1-2/P1-3 & P2-4: URL credentials, trailing-underscore tokens, collapsed double-space parents, and opaque rule_ext_* ID preservation
+      const pidR9Url = 'p9000000000000001';
+      const pidR9Trail = 'p9000000000000002';
+      const pidR9North = 'p9000000000000003';
+      const pidR9Ext = 'p9000000000000004';
+      mem0Engine.projects.set(pidR9Url, { name: 'https://alice:fakepass@internal.example/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR9Trail, { name: 'demo_sk_live_0123456789abcdefghijklmno_backup', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR9North, { name: '/North  Star/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR9Ext, { name: '/ext/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      await mem0Engine.managedStore.addRule(pidR9North, { id: 'rule_ext_12345678', text: 'Fix api (North  Star) and North  Star', source: 'manual', active: true });
+      await mem0Engine.managedStore.addRule(pidR9Ext, { id: 'rule_ext_87654321', text: 'Check', source: 'manual', active: true });
+      const r9NorthOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidR9North });
+      const r9UrlLabel = r9NorthOv.projects.find((p) => p.projectId === pidR9Url)?.name || '';
+      const r9TrailLabel = r9NorthOv.projects.find((p) => p.projectId === pidR9Trail)?.name || '';
+      const r9NorthLabel = r9NorthOv.projects.find((p) => p.projectId === pidR9North)?.name || '';
+      assert.equal(r9UrlLabel.includes('fakepass'), false, 'credential-bearing URL must never leak password');
+      assert.equal(r9TrailLabel.includes('sk_live_'), false, 'underscore-suffixed secret token must not appear in project label');
+      assert.equal(r9NorthLabel, 'api (North  Star)');
+      const r9NorthRule = r9NorthOv.rules.find((r) => r.id === 'rule_ext_12345678');
+      assert.equal(r9NorthRule?.text, 'Fix [project] and [project]', 'double-space parent dir must be scrubbed after whitespace collapse');
+      promotedPayload = null;
+      const r9NorthProm = await mem0Engine.endpoints.promoteRuleToMem0({
+        projectId: pidR9North,
+        ruleId: 'rule_ext_12345678',
+        expectedTextDigest: ovTextDigest(r9NorthRule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(r9NorthProm.ok, true);
+      assert.equal(promotedPayload?.text, 'Fix [project] and [project]');
+      const r9ExtOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidR9Ext });
+      const r9ExtRule = r9ExtOv.rules.find((r) => r.id === 'rule_ext_87654321');
+      assert.ok(r9ExtRule, 'rule_ext_87654321 must not be corrupted by disambiguating parent dir ext');
+      const r9ExtProm = await mem0Engine.endpoints.promoteRuleToMem0({
+        projectId: pidR9Ext,
+        ruleId: r9ExtRule.id,
+        expectedTextDigest: ovTextDigest(r9ExtRule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(r9ExtProm.ok, true);
+
       mem0Engine.dispose();
     } finally {
       rmSync(mem0Dir, { recursive: true, force: true });

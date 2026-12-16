@@ -56,7 +56,30 @@ export const inject = [];
 export function createSlateEngine(ctx, options = {}) {
   const now = options.now || Date.now;
   const getSettings = typeof options.getSettings === 'function' ? options.getSettings : () => resolveSettings(null);
-  const store = options.store || createSlateStore({ dshHome: options.dshHome });
+  const rawStore = options.store || createSlateStore({ dshHome: options.dshHome });
+  const persistedProjectNames = new Map();
+  const rememberPersistedName = (pid, st) => {
+    if (pid && st && typeof st.name === 'string') {
+      const trimmed = st.name.trim();
+      if (trimmed) persistedProjectNames.set(pid, trimmed);
+      else persistedProjectNames.delete(pid);
+    }
+  };
+  const store = rawStore ? {
+    ...rawStore,
+    async readProject(pid) {
+      const st = await rawStore.readProject(pid);
+      rememberPersistedName(pid, st);
+      return st;
+    },
+    ...(typeof rawStore.writeProject === 'function' ? {
+      async writeProject(pid, st, ...rest) {
+        const res = await rawStore.writeProject(pid, st, ...rest);
+        rememberPersistedName(pid, st);
+        return res;
+      },
+    } : {}),
+  } : rawStore;
   const index = createSessionIndex();
   const outputs = createOutputRing();
   const coldlog = options.coldlog || createColdLog();
@@ -688,6 +711,8 @@ export function createSlateEngine(ctx, options = {}) {
             rulesCount: Array.isArray(q?.rules) ? q.rules.length : 0,
             suggestionsCount: learnRunner.suggestionsCountFor(pid),
             rulesFileError: Boolean(q?.fileError),
+            persistedName: persistedProjectNames.get(pid) || '',
+            name: managedStore.getSnapshot(pid)?.meta?.name || '',
             repoRoot: managedStore.getSnapshot(pid)?.meta?.repoRoot || projectRootsOf(pid)[0] || '',
           };
         },

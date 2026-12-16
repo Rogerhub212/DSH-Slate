@@ -29,7 +29,7 @@ import { resolveWorkspaceRepoRoot } from './docs/repo-docs.js';
 import { emitDecisionSuperseded, sanitizeExportText } from './slate-context.js';
 import { interopContracts, parseArchiveRef, promoteRuleToMem0, readStrataArchive } from './interop.js';
 import { redactSecrets } from './redact.js';
-import { ovDisambiguateProjectEntries, ovExtractFolderInfo, ovSanitizeProjectLabel, ovTextDigest } from './ui/overlay-model.js';
+import { ovDisambiguateProjectEntries, ovExtractFolderInfo, ovResolveSafeLabelParts, ovSanitizeProjectLabel, ovTextDigest } from './ui/overlay-model.js';
 import { detectParallelFileConflicts, isConflictDismissed } from './handoff/brief.js';
 import { TURN_NOTICE_MAX_CHARS } from './remind/deliver.js';
 
@@ -507,8 +507,8 @@ export function createEngineEndpoints(engine) {
     return scrubPrivateNames(sanitizeExportText(val ?? '', maxLen), privateNames);
   }
 
-  function safeOverlayId(val, maxLen = 80, privateNames = []) {
-    const raw = cleanOverlayText(val ?? '', maxLen, privateNames);
+  function safeOverlayId(val, maxLen = 80) {
+    const raw = sanitizeExportText(val ?? '', maxLen);
     return raw.replace(/\s+/g, '');
   }
 
@@ -881,14 +881,20 @@ export function createEngineEndpoints(engine) {
         allRulePrivateNames.add(n);
       }
     }
+    const addNormTo = (set, str) => {
+      if (!str) return;
+      set.add(str);
+      const collapsed = str.replace(/\s+/g, ' ').trim();
+      if (collapsed) set.add(collapsed);
+    };
     for (const d of displayEntries) {
       if (!d || d.isFallback) continue;
       if (d.name && d.name !== d.baseName) {
-        allRulePrivateNames.add(d.name);
-        if (d.projectId === projectId) privateNames.add(d.name);
+        addNormTo(allRulePrivateNames, d.name);
+        if (d.projectId === projectId) addNormTo(privateNames, d.name);
         if (d.parent && d.name === `${d.baseName} (${d.parent})` && d.parent.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(d.parent.toLowerCase())) {
-          allRulePrivateNames.add(d.parent);
-          if (d.projectId === projectId) privateNames.add(d.parent);
+          addNormTo(allRulePrivateNames, d.parent);
+          if (d.projectId === projectId) addNormTo(privateNames, d.parent);
         }
       }
     }
@@ -1093,42 +1099,17 @@ export function createEngineEndpoints(engine) {
 
     await ensureStoredProjects(projectIds, storedProjCache);
 
+    const isSafeStr = (s) => redactSecrets(s) === s;
     for (const pid of projectIds) {
       const projEntry = engine.projects?.get?.(pid) || null;
       const storedProj = storedProjCache.get(pid) || null;
-      const rawStoredName = typeof storedProj?.name === 'string' ? storedProj.name.trim() : '';
-      const rawProjName = typeof projEntry?.name === 'string' ? projEntry.name.trim() : '';
-      let explicitName = ovSanitizeProjectLabel(rawStoredName);
-      let explicitParent = rawStoredName && explicitName !== rawStoredName ? ovExtractFolderInfo(rawStoredName).parent : '';
-      if (!explicitName) {
-        explicitName = ovSanitizeProjectLabel(rawProjName);
-        if (rawProjName && explicitName !== rawProjName) {
-          explicitParent = ovExtractFolderInfo(rawProjName).parent;
-        }
-      }
-      let snap = null;
-      if (!explicitName) {
-        snap = getCachedSnap(pid);
-        const rawSnapName = typeof snap?.meta?.name === 'string' ? snap.meta.name.trim() : '';
-        explicitName = ovSanitizeProjectLabel(rawSnapName);
-        if (rawSnapName && explicitName !== rawSnapName) {
-          explicitParent = ovExtractFolderInfo(rawSnapName).parent;
-        }
-      }
-
-      const quickRoot = [
-        storedProj?.repoRoot,
-        storedProj?.root,
-        projEntry?.repoRoot,
-        projEntry?.root,
-        snap?.meta?.repoRoot,
-        snap?.meta?.root,
-      ].find((v) => typeof v === 'string' && v.trim())?.trim() || '';
-      const quickInfo = ovExtractFolderInfo(quickRoot);
-      const rawBase = explicitName || quickInfo.folder || '';
-      const safeBase = rawBase && redactSecrets(rawBase) === rawBase ? rawBase : '';
-      const rawParent = explicitParent || quickInfo.parent || '';
-      const safeParent = rawParent && redactSecrets(rawParent) === rawParent ? rawParent : '';
+      const explicitPreCheck = ovResolveSafeLabelParts([storedProj?.name, projEntry?.name], [], isSafeStr);
+      const snap = !explicitPreCheck.baseName ? getCachedSnap(pid) : null;
+      const { baseName: safeBase, parent: safeParent } = ovResolveSafeLabelParts(
+        [storedProj?.name, projEntry?.name, snap?.meta?.name],
+        [storedProj?.repoRoot, storedProj?.root, projEntry?.repoRoot, projEntry?.root, snap?.meta?.repoRoot, snap?.meta?.root],
+        isSafeStr,
+      );
       raw.push({
         projectId: pid,
         projEntry,
@@ -1162,11 +1143,12 @@ export function createEngineEndpoints(engine) {
         snap?.meta?.repoRoot,
         snap?.meta?.root,
         fromRoots,
-      ].find((v) => typeof v === 'string' && v.trim())?.trim() || '';
-      const resolvedRoot = resolveProjectRepoRoot(item.projectId, null, snap, { cwdsByPid, aliasCache, snapCache }) || fallbackRoot;
+      ].find((v) => typeof v === 'string' && v.trim() && isSafeStr(v.trim()))?.trim() || '';
+      const rawResolved = resolveProjectRepoRoot(item.projectId, null, snap, { cwdsByPid, aliasCache, snapCache });
+      const resolvedRoot = (rawResolved && isSafeStr(rawResolved) ? rawResolved : '') || fallbackRoot;
       const { folder, parent } = ovExtractFolderInfo(resolvedRoot);
-      if (!item.baseName && folder && redactSecrets(folder) === folder) item.baseName = folder;
-      if (!item.parent && parent && redactSecrets(parent) === parent) item.parent = parent;
+      if (!item.baseName && folder && isSafeStr(folder)) item.baseName = folder;
+      if (!item.parent && parent && isSafeStr(parent)) item.parent = parent;
     };
 
     for (const item of raw) {

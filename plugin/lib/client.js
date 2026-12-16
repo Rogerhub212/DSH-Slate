@@ -810,6 +810,45 @@ function ovSanitizeProjectLabel(raw) {
   }
   return trimmed;
 }
+function ovResolveSafeLabelParts(nameCandidates = [], rootCandidates = [], isSafe = null) {
+  const safeInput = (val) => {
+    if (typeof val !== 'string') return '';
+    const trimmed = val.trim();
+    if (!trimmed) return '';
+    if (typeof isSafe === 'function' && /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && !isSafe(trimmed)) return '';
+    return trimmed;
+  };
+  let explicitName = '';
+  let explicitParent = '';
+  for (const raw of nameCandidates) {
+    const safeRaw = safeInput(raw);
+    if (!safeRaw) continue;
+    const label = ovSanitizeProjectLabel(safeRaw);
+    if (!label) continue;
+    if (typeof isSafe === 'function' && !isSafe(label)) continue;
+    explicitName = label;
+    if (label !== safeRaw) {
+      const parent = ovExtractFolderInfo(safeRaw).parent;
+      explicitParent = parent && (typeof isSafe !== 'function' || isSafe(parent)) ? parent : '';
+    }
+    break;
+  }
+  let rootFolder = '';
+  let rootParent = '';
+  for (const rawRoot of rootCandidates) {
+    const safeRoot = safeInput(rawRoot);
+    if (!safeRoot) continue;
+    const info = ovExtractFolderInfo(safeRoot);
+    if (!info.folder) continue;
+    rootFolder = typeof isSafe === 'function' && !isSafe(info.folder) ? '' : info.folder;
+    rootParent = info.parent && (typeof isSafe !== 'function' || isSafe(info.parent)) ? info.parent : '';
+    if (rootFolder) break;
+  }
+  return {
+    baseName: explicitName || rootFolder || '',
+    parent: explicitParent || rootParent || '',
+  };
+}
 function ovDisambiguateProjectEntries(entries) {
   const baseCounts = new Map();
   for (const item of entries) {
