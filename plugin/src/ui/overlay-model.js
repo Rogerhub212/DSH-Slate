@@ -57,12 +57,12 @@ export function ovExtractFolderInfo(rawPath) {
   if (typeof rawPath !== 'string') return { folder: '', parent: '' };
   const trimmed = rawPath.trim();
   if (!trimmed) return { folder: '', parent: '' };
-  const clean = trimmed.replace(/[\\/]+$/, '');
-  if (!clean || /^[A-Za-z]:$/.test(clean)) return { folder: '', parent: '' };
   const isUnc = /^[\\/]{2}/.test(trimmed);
+  const withoutDrive = !isUnc ? trimmed.replace(/^[A-Za-z]:/, '') : trimmed;
+  const clean = withoutDrive.replace(/[\\/]+$/, '');
+  if (!clean) return { folder: '', parent: '' };
   const parts = clean.split(/[\\/]+/).filter(Boolean);
   const cleanParts = parts.filter((seg, idx) => {
-    if (idx === 0 && /^[A-Za-z]:$/.test(seg)) return false;
     if (idx === 0 && seg === '~') return false;
     return true;
   });

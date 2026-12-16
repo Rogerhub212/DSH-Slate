@@ -351,6 +351,8 @@ test('Issue #62: overlay-model display names & client body portal fallback', asy
   const pathLikeSnap = {
     projects: [
       { projectId: 'p-win', name: 'C:\\Users\\bob\\win-app' },
+      { projectId: 'p-win-rel', name: 'C:secret' },
+      { projectId: 'p-win-rel2', name: 'C:foo\\bar' },
       { projectId: 'p-posix', name: '/Users/alice/posix-app' },
       { projectId: 'p-unc', name: '\\\\fileserver\\share\\unc-app' },
       { projectId: 'p_root_123456', name: 'C:\\' },
@@ -358,6 +360,8 @@ test('Issue #62: overlay-model display names & client body portal fallback', asy
     latestHandoff: { projectId: 'p-posix', projectLabel: '/Users/alice/posix-handoff' },
   };
   assert.equal(ovProjectDisplayName({ projectId: 'p-win', snapshot: pathLikeSnap, overlayState: null }), 'win-app');
+  assert.equal(ovProjectDisplayName({ projectId: 'p-win-rel', snapshot: pathLikeSnap, overlayState: null }), 'secret');
+  assert.equal(ovProjectDisplayName({ projectId: 'p-win-rel2', snapshot: pathLikeSnap, overlayState: null }), 'bar');
   assert.equal(ovProjectDisplayName({ projectId: 'p-posix', snapshot: pathLikeSnap, overlayState: null }), 'posix-handoff');
   assert.equal(ovProjectDisplayName({ projectId: 'p-unc', snapshot: pathLikeSnap, overlayState: null }), 'unc-app');
   assert.equal(ovProjectDisplayName({ projectId: 'p_root_123456', snapshot: pathLikeSnap, overlayState: null }), 'Project 123456');

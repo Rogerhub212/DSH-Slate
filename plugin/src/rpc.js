@@ -742,7 +742,10 @@ export function createEngineEndpoints(engine) {
     'test', 'tests', 'dev', 'dist', 'build', 'lib', 'web', 'pkg', 'var', 'opt',
   ]);
 
-  function privateNamesForProject(projectId, meta = null, snapCache = null) {
+  function privateNamesForProject(projectId, meta = null, opts = null) {
+    const snapCache = opts instanceof Map ? opts : opts?.snapCache || null;
+    const storedProjCache = opts instanceof Map ? null : opts?.storedProjCache || null;
+    const cwdsByPid = opts instanceof Map ? null : opts?.cwdsByPid || null;
     let storeMeta = meta;
     if (!storeMeta) {
       let snap;
@@ -756,6 +759,7 @@ export function createEngineEndpoints(engine) {
       }
       storeMeta = snap?.meta || null;
     }
+    const storedProj = storedProjCache?.get?.(projectId) || null;
     const out = new Set();
     const push = (val) => {
       if (typeof val === 'string' && val.trim()) out.add(val.trim());
@@ -769,11 +773,17 @@ export function createEngineEndpoints(engine) {
         push(base);
       }
     };
-    push(engine.projects?.get?.(projectId)?.name);
+    const projEntry = engine.projects?.get?.(projectId);
+    push(projEntry?.name);
+    pushRoot(projEntry?.repoRoot);
+    pushRoot(projEntry?.root);
+    push(storedProj?.name);
+    pushRoot(storedProj?.repoRoot);
+    pushRoot(storedProj?.root);
     push(storeMeta?.name);
     pushRoot(storeMeta?.repoRoot);
     if (typeof engine.projectRootsOf === 'function') {
-      for (const r of engine.projectRootsOf(projectId) || []) {
+      for (const r of (cwdsByPid ? engine.projectRootsOf(projectId, cwdsByPid) : engine.projectRootsOf(projectId)) || []) {
         pushRoot(r);
       }
     }
@@ -933,7 +943,9 @@ export function createEngineEndpoints(engine) {
     const idRoots = primaryCwd && typeof engine.identity?.rootsOf === 'function'
       ? engine.identity.rootsOf(primaryCwd)
       : null;
-    const fromRoots = typeof engine.projectRootsOf === 'function' ? (engine.projectRootsOf(projectId) || []) : [];
+    const fromRoots = typeof engine.projectRootsOf === 'function'
+      ? ((cwdsByPid ? engine.projectRootsOf(projectId, cwdsByPid) : engine.projectRootsOf(projectId)) || [])
+      : [];
     const preferred = typeof state?.meta?.repoRoot === 'string' && state.meta.repoRoot.trim()
       ? state.meta.repoRoot.trim()
       : (typeof snap?.docsPath === 'string' && snap.docsPath.trim() ? crossDirname(snap.docsPath.trim()) : '');
@@ -1012,10 +1024,31 @@ export function createEngineEndpoints(engine) {
     return entries.map((item, i) => ({ projectId: item.projectId, name: provisional[i] }));
   }
 
+  function buildVisibleCwdsByPid() {
+    const out = new Map();
+    if (!engine.index) return out;
+    const sorted = [...engine.index.values()]
+      .filter((rec) => rec && !rec.hidden && rec.cwd && rec.projectId)
+      .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0));
+    for (const rec of sorted) {
+      const list = out.get(rec.projectId);
+      if (list) list.push(rec.cwd);
+      else out.set(rec.projectId, [rec.cwd]);
+    }
+    return out;
+  }
+
   async function resolveProjectDisplayEntries(projectIds, opts = {}) {
     const raw = [];
     const snapCache = opts.snapCache || new Map();
     const aliasCache = opts.aliasCache || new Map();
+    const storedProjCache = opts.storedProjCache || new Map();
+    const getCwds = typeof opts.getCwdsByPid === 'function'
+      ? opts.getCwdsByPid
+      : (() => {
+          let cached = null;
+          return () => (cached || (cached = buildVisibleCwdsByPid()));
+        })();
     const getCachedSnap = (pid) => {
       if (!snapCache.has(pid)) {
         snapCache.set(pid, engine.managedStore?.getSnapshot?.(pid) || null);
@@ -1034,6 +1067,7 @@ export function createEngineEndpoints(engine) {
       if (!explicitName) {
         if (typeof engine.store?.readProject === 'function') {
           storedProj = await engine.store.readProject(pid).catch(() => null);
+          storedProjCache.set(pid, storedProj);
         }
         const rawStoredName = typeof storedProj?.name === 'string' ? storedProj.name.trim() : '';
         explicitName = ovSanitizeProjectLabel(rawStoredName);
@@ -1075,26 +1109,15 @@ export function createEngineEndpoints(engine) {
     for (const item of raw) {
       if (item.baseName) countsBefore.set(item.baseName, (countsBefore.get(item.baseName) || 0) + 1);
     }
-    const needsLookup = raw.some((item) => !item.baseName || ((countsBefore.get(item.baseName) || 0) > 1 && !item.parent));
-
-    let cwdsByPid = null;
-    if (needsLookup && engine.index) {
-      cwdsByPid = new Map();
-      const sorted = [...engine.index.values()]
-        .filter((rec) => rec && rec.cwd && rec.projectId)
-        .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0));
-      for (const rec of sorted) {
-        const list = cwdsByPid.get(rec.projectId);
-        if (list) list.push(rec.cwd);
-        else cwdsByPid.set(rec.projectId, [rec.cwd]);
-      }
-    }
 
     const hydrateRoot = (item) => {
+      const cwdsByPid = getCwds();
       const snap = item.hasSnap ? item.snap : getCachedSnap(item.projectId);
       item.snap = snap;
       item.hasSnap = true;
-      const fromRoots = typeof engine.projectRootsOf === 'function' ? (engine.projectRootsOf(item.projectId) || [])[0] : '';
+      const fromRoots = typeof engine.projectRootsOf === 'function'
+        ? (engine.projectRootsOf(item.projectId, cwdsByPid) || [])[0]
+        : '';
       const fallbackRoot = [
         item.projEntry?.repoRoot,
         item.projEntry?.root,
@@ -1122,17 +1145,6 @@ export function createEngineEndpoints(engine) {
     }
     for (const item of raw) {
       if (item.baseName && (countsAfter.get(item.baseName) || 0) > 1 && !item.parent && !item.hasSnap) {
-        if (!cwdsByPid && engine.index) {
-          cwdsByPid = new Map();
-          const sorted = [...engine.index.values()]
-            .filter((rec) => rec && rec.cwd && rec.projectId)
-            .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0));
-          for (const rec of sorted) {
-            const list = cwdsByPid.get(rec.projectId);
-            if (list) list.push(rec.cwd);
-            else cwdsByPid.set(rec.projectId, [rec.cwd]);
-          }
-        }
         hydrateRoot(item);
       }
       if (!item.baseName) {
@@ -1164,7 +1176,15 @@ export function createEngineEndpoints(engine) {
     }
     const snapCache = new Map();
     const aliasCache = new Map();
-    const displayEntries = await resolveProjectDisplayEntries([...projectIds], { snapCache, aliasCache });
+    const storedProjCache = new Map();
+    let sharedCwdsByPid = null;
+    const getCwdsByPid = () => (sharedCwdsByPid || (sharedCwdsByPid = buildVisibleCwdsByPid()));
+    const displayEntries = await resolveProjectDisplayEntries([...projectIds], {
+      snapCache,
+      aliasCache,
+      storedProjCache,
+      getCwdsByPid,
+    });
     const projectsList = displayEntries.map(({ projectId: pid, name }) => ({
       projectId: pid,
       name,
@@ -1199,19 +1219,20 @@ export function createEngineEndpoints(engine) {
     const state = await engine.managedStore.readProject(projectId);
     let snap = engine.managedStore.getSnapshot(projectId);
     snapCache.set(projectId, snap);
-    const roots = typeof engine.projectRootsOf === 'function' ? engine.projectRootsOf(projectId) : [];
-    const preResolvedRoot = resolveProjectRepoRoot(projectId, state, snap, { aliasCache, snapCache });
+    const cwdsByPid = getCwdsByPid();
+    const roots = typeof engine.projectRootsOf === 'function' ? engine.projectRootsOf(projectId, cwdsByPid) : [];
+    const preResolvedRoot = resolveProjectRepoRoot(projectId, state, snap, { cwdsByPid, aliasCache, snapCache });
     const refreshRoots = [...new Set([...(preResolvedRoot ? [preResolvedRoot] : []), ...roots])];
     if (refreshRoots.length > 0 && typeof engine.managedStore.refreshDocsPresence === 'function') {
       await engine.managedStore.refreshDocsPresence(projectId, refreshRoots, { force: true }).catch(() => {});
       snap = engine.managedStore.getSnapshot(projectId);
       snapCache.set(projectId, snap);
     }
-    const repoRoot = resolveProjectRepoRoot(projectId, state, snap, { aliasCache, snapCache });
+    const repoRoot = resolveProjectRepoRoot(projectId, state, snap, { cwdsByPid, aliasCache, snapCache });
     const externalEditsRaw = (snap?.docsDetected || state.meta?.mode === 'docs') && typeof engine.managedStore.getExternalEdits === 'function'
       ? await engine.managedStore.getExternalEdits(projectId, repoRoot || null).catch(() => snap?.externalEdits || [])
       : (snap?.externalEdits || []);
-    const privateNames = privateNamesForProject(projectId, state.meta, snapCache);
+    const privateNames = privateNamesForProject(projectId, state.meta, { snapCache, storedProjCache, cwdsByPid });
     const dismissals = state.meta?.conflictDismissals || [];
     const conflicts = detectParallelFileConflicts(projectId, engine.index, now())
       .filter((c) => !isConflictDismissed(c, dismissals))
@@ -1220,7 +1241,7 @@ export function createEngineEndpoints(engine) {
     const effectiveRules = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : state.rules;
     const allRulePrivateNames = new Set(privateNames);
     for (const knownPid of projectIds) {
-      for (const n of privateNamesForProject(knownPid, null, snapCache)) {
+      for (const n of privateNamesForProject(knownPid, null, { snapCache, storedProjCache, cwdsByPid })) {
         allRulePrivateNames.add(n);
       }
     }
@@ -1230,7 +1251,10 @@ export function createEngineEndpoints(engine) {
     for (const g of recurringGroups) {
       for (const sp of g.sourceProjects || []) {
         if (!sp?.projectId) continue;
-        for (const n of privateNamesForProject(sp.projectId, null, snapCache)) {
+        if (!storedProjCache.has(sp.projectId) && typeof engine.store?.readProject === 'function') {
+          storedProjCache.set(sp.projectId, await engine.store.readProject(sp.projectId).catch(() => null));
+        }
+        for (const n of privateNamesForProject(sp.projectId, null, { snapCache, storedProjCache, cwdsByPid })) {
           allRulePrivateNames.add(n);
         }
       }

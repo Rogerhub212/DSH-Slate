@@ -979,7 +979,31 @@ async function main() {
         assert.ok(modalCheck.left <= 1 && modalCheck.top <= 1, `${combo}: backdrop starts at viewport origin`);
         assert.ok(Math.abs(modalCheck.width - modalCheck.vw) <= 2 && Math.abs(modalCheck.height - modalCheck.vh) <= 2, `${combo}: backdrop covers full viewport`);
         assert.equal(modalCheck.darkAttr, theme === 'dark', `${combo}: body dark theme attribute matches`);
+        const bgMatch = modalCheck.bg.match(/rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i);
+        assert.ok(bgMatch, `${combo}: modal background color resolved (${modalCheck.bg})`);
+        const bgLum = (Number(bgMatch[1]) + Number(bgMatch[2]) + Number(bgMatch[3])) / 3;
+        if (theme === 'dark') assert.ok(bgLum < 90, `${combo}: dark theme modal surface is dark (${modalCheck.bg})`);
+        else assert.ok(bgLum > 190, `${combo}: light theme modal surface is light (${modalCheck.bg})`);
         assert.equal(modalCheck.focused, true, `${combo}: modal moves focus inside on open`);
+        await page.evaluate(() => {
+          const dlg = document.querySelector('[data-slate-doc-modal] .sl-ov-modal');
+          const focusables = [...dlg.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+          focusables[focusables.length - 1]?.focus();
+        });
+        await page.keyboard.press('Tab');
+        const wrappedForward = await page.evaluate(() => {
+          const dlg = document.querySelector('[data-slate-doc-modal] .sl-ov-modal');
+          const focusables = [...dlg.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+          return document.activeElement === focusables[0];
+        });
+        assert.equal(wrappedForward, true, `${combo}: Tab from last modal control wraps to first`);
+        await page.keyboard.press('Shift+Tab');
+        const wrappedBackward = await page.evaluate(() => {
+          const dlg = document.querySelector('[data-slate-doc-modal] .sl-ov-modal');
+          const focusables = [...dlg.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+          return document.activeElement === focusables[focusables.length - 1];
+        });
+        assert.equal(wrappedBackward, true, `${combo}: Shift+Tab from first modal control wraps to last`);
         await modal.locator('.sl-ov-modal-title').click();
         await page.waitForTimeout(100);
         assert.equal(await modal.count(), 1, `${combo}: inside-click keeps modal open`);

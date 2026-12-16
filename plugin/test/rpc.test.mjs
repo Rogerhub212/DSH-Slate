@@ -668,6 +668,8 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
     const pidUncName = 'p2000000000000003';
     const pidDriveRoot = 'p2000000000000004';
     const pidWinDocs = 'p2000000000000005';
+    const pidWinDriveRel = 'p2000000000000006';
+    const pidHiddenOnly = 'p2000000000000007';
     const pidSame6A = 'p3000000001abcdef';
     const pidSame6B = 'p3000000002abcdef';
     const pidLiteralParent = 'p4000000000000001';
@@ -679,6 +681,12 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
     engine.projects.set(pidUncName, { name: '\\\\fileserver\\share\\unc-app', kind: 'git', mode: 'auto', goal: null, revision: 0 });
     engine.projects.set(pidDriveRoot, { name: 'C:\\', kind: 'cwd', mode: 'auto', goal: null, revision: 0 });
     engine.projects.set(pidWinDocs, { kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidWinDriveRel, { name: 'C:secret', kind: 'cwd', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidHiddenOnly, { kind: 'cwd', mode: 'auto', goal: null, revision: 0 });
+    const hidRec = engine.index.ensure('sess-hidden-only');
+    hidRec.projectId = pidHiddenOnly;
+    hidRec.cwd = '/tmp/HiddenFolder';
+    hidRec.hidden = true;
     engine.projects.set(pidSame6A, { name: 'dup-6', kind: 'git', mode: 'auto', goal: null, revision: 0 });
     engine.projects.set(pidSame6B, { name: 'dup-6', kind: 'git', mode: 'auto', goal: null, revision: 0 });
     engine.projects.set(pidLiteralParent, { name: 'app (team)', kind: 'git', mode: 'auto', goal: null, revision: 0 });
@@ -702,6 +710,8 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
     assert.equal(byId.get(pidUncName), 'unc-app');
     assert.equal(byId.get(pidDriveRoot), 'Project 000004');
     assert.equal(byId.get(pidWinDocs), 'web', 'Windows docsPath must never resolve to host process CWD');
+    assert.equal(byId.get(pidWinDriveRel), 'secret', 'Windows drive-relative path strips drive prefix');
+    assert.equal(byId.get(pidHiddenOnly), 'Project 000007', 'Hidden session cwd must not become project display name');
     assert.equal(byId.get(pidLiteralParent), 'app (team)');
     assert.notEqual(byId.get(pidPeerParent), 'app (team)', 'disambiguated name must not collide with literal project name');
     assert.notEqual(byId.get(pidSame6A), byId.get(pidSame6B), 'projects sharing last-6-char ID must stay distinct');
@@ -710,35 +720,75 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       assert.equal(p.name.includes('Users'), false, `name '${p.name}' must not leak OS user directory`);
       assert.equal(p.name.includes('\\'), false, `name '${p.name}' must not contain backslash`);
       assert.equal(p.name.includes('/'), false, `name '${p.name}' must not contain forward slash`);
+      assert.equal(p.name.includes(':'), false, `name '${p.name}' must not contain drive colon`);
     }
 
-    // Performance regression test (P1-7): 50 named projects + 500 sessions must not scan O(N*M) getSnapshot
-    const perfEngine = createSlateEngine({ get: () => undefined }, { dshHome: dir, now: () => 1700000000000, setTimer: () => null });
-    await perfEngine.managedStore.preloadAll();
-    const origPerfSnap = perfEngine.managedStore.getSnapshot;
-    let perfSnapCalls = 0;
-    perfEngine.managedStore.getSnapshot = (pid) => {
-      perfSnapCalls += 1;
-      return origPerfSnap(pid);
-    };
-    for (let i = 0; i < 50; i += 1) {
-      const pid = `p500000000000${String(i).padStart(4, '0')}`;
-      perfEngine.projects.set(pid, { name: `proj-${i}`, kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    // P1-1 (R2): stored project name from v3/state/projects/<id>.json must also be scrubbed from overlay body
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    const pidStored = 'p6000000000000001';
+    const stateDir = join(dir, 'storages', 'dsh-slate', 'v3', 'state', 'projects');
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      join(stateDir, `${pidStored}.json`),
+      JSON.stringify({ schemaVersion: 3, projectId: pidStored, name: 'ClientSecret', kind: 'git' }),
+    );
+    await engine.managedStore.mutateDoc(pidStored, (doc) => {
+      doc.spec.push({ id: 'sp-stored-1', text: 'Fix ClientSecret', status: 'confirmed', at: 1700000000000 });
+    });
+    engine.projects.set(pidStored, { kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    const storedOv = await engine.endpoints.getOverlayState({ projectId: pidStored });
+    assert.equal(storedOv.projects.find((p) => p.projectId === pidStored)?.name, 'ClientSecret');
+    assert.equal(storedOv.doc.spec[0]?.text, 'Fix [project]', 'stored project name must be scrubbed from overlay doc body');
+
+    // Performance regression test (P1-7 / R2 P1-2): 50 distinct-named AND 50 same-named projects × 500 sessions
+    for (const mode of ['distinct', 'duplicate']) {
+      const perfDir = mkdtempSync(join(tmpdir(), `slate-rpc-perf-${mode}-`));
+      try {
+        const perfEngine = createSlateEngine({ get: () => undefined }, { dshHome: perfDir, now: () => 1700000000000, setTimer: () => null });
+        await perfEngine.managedStore.preloadAll();
+        const origPerfSnap = perfEngine.managedStore.getSnapshot;
+        const origIndexValues = perfEngine.index.values.bind(perfEngine.index);
+        let perfSnapCalls = 0;
+        let perfIndexCalls = 0;
+        perfEngine.managedStore.getSnapshot = (pid) => {
+          perfSnapCalls += 1;
+          return origPerfSnap(pid);
+        };
+        perfEngine.index.values = () => {
+          perfIndexCalls += 1;
+          return origIndexValues();
+        };
+        for (let i = 0; i < 50; i += 1) {
+          const pid = `p500000000000${String(i).padStart(4, '0')}`;
+          perfEngine.projects.set(pid, {
+            name: mode === 'distinct' ? `proj-${i}` : 'shared-app',
+            kind: 'git',
+            mode: 'auto',
+            goal: null,
+            revision: 0,
+          });
+        }
+        for (let s = 0; s < 500; s += 1) {
+          const pid = `p500000000000${String(s % 50).padStart(4, '0')}`;
+          const rec = perfEngine.index.ensure(`sess-${s}`);
+          rec.projectId = pid;
+          rec.cwd = `/tmp/group-${s % 50}/shared-app`;
+          rec.hidden = false;
+        }
+        perfSnapCalls = 0;
+        perfIndexCalls = 0;
+        const perfOv = await perfEngine.endpoints.getOverlayState({ projectId: 'p5000000000000000' });
+        assert.equal(perfOv.projects.length, 50);
+        assert.equal(new Set(perfOv.projects.map((p) => p.name)).size, 50);
+        assert.ok(perfSnapCalls <= 60, `[${mode}] expected O(N) bounded getSnapshot calls (<=60), got ${perfSnapCalls}`);
+        assert.ok(perfIndexCalls <= 5, `[${mode}] expected O(1) index.values() scans (<=5), got ${perfIndexCalls}`);
+        perfEngine.dispose();
+      } finally {
+        rmSync(perfDir, { recursive: true, force: true });
+      }
     }
-    for (let s = 0; s < 500; s += 1) {
-      const pid = `p500000000000${String(s % 50).padStart(4, '0')}`;
-      const rec = perfEngine.index.ensure(`sess-${s}`);
-      rec.projectId = pid;
-      rec.cwd = `/tmp/proj-${s % 50}`;
-      rec.hidden = false;
-    }
-    perfSnapCalls = 0;
-    const perfOv = await perfEngine.endpoints.getOverlayState({ projectId: 'p5000000000000000' });
-    assert.equal(perfOv.projects.length, 50);
-    assert.ok(perfSnapCalls <= 60, `expected O(N) bounded getSnapshot calls (<=60, not O(N*M) 51k), got ${perfSnapCalls}`);
 
     engine.dispose();
-    perfEngine.dispose();
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
