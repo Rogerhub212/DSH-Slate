@@ -11,17 +11,17 @@
 
 Project docs, quiet first-turn handoffs, and session status for DeepSeek Harness (DSH).
 
-Slate maintains per-project documents (`Spec`, `Context`, `Decision`, `Progress`) in managed storage without altering workspace files, quietly passes a compact brief when a new session starts, and sits right next to the composer as a status bar icon with a 4-tab overlay.
+Slate maintains per-project documents (`Spec`, `Context`, `Decision`, `Progress`) in managed storage by default without altering workspace files (or syncs them into repo `docs/` via a 5-step setup wizard), quietly passes a compact brief when a new session starts, and sits right next to the composer as a status bar icon with a 4-tab overlay.
 
 ## Status bar & 4-tab overlay
 
 - **Quiet first-turn handoff:** When a new session starts in a project, Slate appends one bounded brief (`<= 800` chars, marked as `[Slate auto-handoff, not from the user]`) and displays a 4-second light toast next to the status bar icon. After more than 24 hours away, it auto-fills recent commit progress and lets you sync it back in one click.
-- **Two lightweight doc tools:** Slate registers only `slate_propose` (for spec/context/decision updates, backed by a verified user quote in Default mode) and `slate_record` (for progress, guarding against pass-count drops).
+- **Two lightweight doc tools:** Slate registers only `slate_propose` (for spec/context/decision updates with `old → new` supersede diffs and invalid-re-supersede checks—backed by a verified user quote in Default mode) and `slate_record` (for progress, guarding against pass-count regressions and failing claims).
 - **4-tab overlay (`Overview` / `Docs` / `Rules` / `Links`):**
-  - **Overview:** pending edit approvals, parallel file conflict alerts, unsynced handoff backfills, recent handoff items, and quick tab jumps.
-  - **Docs:** switch edit mode (`Auto` / `Default` / `Ask every time`), expand red/green diff lines and user quotes, undo edits (stopping without overwriting when external edits changed the doc), and open the read-only full-doc modal.
-  - **Rules:** inspect recent handoffs and reminders (`Send again`, `Save as rule`, `Mute entry`) and add or toggle project rules on/off.
-  - **Links:** live coordination status with DSH-Strata and DSH-Mem0.
+  - **Overview:** pending edit approvals, parallel file conflict alerts, unsynced handoff backfills, recent handoff items with read-only Strata archive links, and quick tab jumps.
+  - **Docs:** switch edit mode (`Auto` / `Default` / `Ask every time`), optionally run the 5-step `docs/` setup wizard, acknowledge external file edits, expand red/green diff lines and user quotes, undo edits safely, and open the read-only full-doc modal.
+  - **Rules:** inspect recent handoffs and reminders (`Send again`, `Save as rule`, persistent `Mute` + restore), add/toggle/delete project rules (synced with `docs/RULES.md` in `docs/` mode), optionally learn correction rules via decision model, and promote cross-project recurring rules to **DSH-Mem0** on confirmation.
+  - **Links:** live compatibility contracts (`strataBudget` v2, `strataArchive` v1, `mem0Context` v1, `mem0Sync` v1) and live sync counters with DSH-Strata and DSH-Mem0.
 
 ![4-second handoff light toast above the status bar dock, English, light](assets/screenshots/05-handoff-toast-en-light.png)
 
@@ -54,7 +54,7 @@ Dark mode screenshots are in the [repository README](https://github.com/light-ch
 
 ## Works with DSH-Strata and DSH-Mem0
 
-Both are optional. With [DSH-Strata](https://github.com/light-cheng/dsh-strata), Slate coordinates handoff timing with context compaction. With [DSH-Mem0](https://github.com/light-cheng/DSH-Mem0), Slate shares project identity rules and emits decision-replacement events so outdated memories do not conflict with project docs.
+Both are optional. With [DSH-Strata](https://github.com/light-cheng/dsh-strata), Slate coordinates handoff timing with context compaction (`strataBudget` v2), links session archives (`strataArchive` v1) with a read-only modal viewer, and attaches auto-fold refs at zero extra model cost. With [DSH-Mem0](https://github.com/light-cheng/DSH-Mem0), Slate shares project identity rules (`mem0Context` / `mem0Recall` v1), emits `slate/decision-superseded` events so outdated memories are retired, and lets you confirm promoting cross-project rules into global preferences (`mem0Sync` v1).
 
 ## Install
 

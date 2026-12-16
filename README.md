@@ -9,9 +9,9 @@
   </picture>
 </p>
 
-Project docs, quiet first-turn handoffs, and session status for DeepSeek Harness (DSH).
+Project docs (`Spec`, `Context`, `Decision`, `Progress`), quiet first-turn handoffs, and session status for DeepSeek Harness (DSH).
 
-Slate maintains per-project documents (`Spec`, `Context`, `Decision`, `Progress`) in managed storage without modifying files in your workspace, quietly adds a compact handoff brief when a new session starts, and sits right next to the composer as a status bar icon with a 4-tab overlay.
+Slate maintains per-project documents in managed storage by default without altering files in your workspace, or optionally syncs them into your repository's `docs/` folder via a guided 5-step setup wizard. When a new session starts, it quietly passes a compact handoff brief and sits right next to the composer as a status bar icon with a 4-tab overlay.
 
 Repository: <https://github.com/light-cheng/DSH-Slate> · npm: [`@lightcheng/dsh-slate`](https://www.npmjs.com/package/@lightcheng/dsh-slate)
 
@@ -20,7 +20,7 @@ Repository: <https://github.com/light-cheng/DSH-Slate> · npm: [`@lightcheng/dsh
 - **Quiet first-turn handoff:** When a new session starts in a project, Slate appends one bounded brief (`<= 800` chars, starting with `[Slate auto-handoff, not from the user]`) so the model immediately knows recent specs, decisions, context, and progress without changing earlier prompt prefixes.
 - **4-second handoff light toast:** Right when a new session receives its handoff brief, a 4-second light toast appears above the status bar icon showing the project handoff status; click it to jump straight to that project in the overlay.
 - **>24h inactivity auto-backfill:** If a project has had no updates for over 24 hours, Slate automatically fills recent commit progress into the handoff and surfaces an unsynced backfill card so you can inspect or sync it back to managed docs in one click.
-- **Two lightweight doc tools:** Slate registers only `slate_propose` (propose updates to `Spec`, `Context`, or `Decision`—in `Default` mode, spec updates require a verified user quote from the conversation) and `slate_record` (record `Progress`, guarding against unexpected pass-count drops).
+- **Two lightweight doc tools:** Slate registers only `slate_propose` (propose updates to `Spec`, `Context`, or `Decision`, plus reject invalid re-supersedes—in `Default` mode, spec updates require a verified user quote from the conversation) and `slate_record` (record `Progress` and guard against unexpected pass-count regressions or failing claims).
 
 ![4-second handoff light toast above the status bar dock in English light mode](plugin/assets/screenshots/05-handoff-toast-en-light.png)
 
@@ -46,9 +46,8 @@ Starting in 0.3.x, Slate replaces the old right-sidebar panel with a compact 4-t
 
 ![Docs tab in English dark mode: edit mode switcher, expandable red/green diff lines, user quote source, and one-click Approve/Reject/Undo](plugin/assets/screenshots/02-overlay-docs-en-dark.png)
 
-- **Three edit modes:** Switch per project between `Auto` (apply updates automatically), `Default` (spec changes verify a user quote; context/decision updates apply directly), and `Ask every time` (hold all proposals for your one-click review).
-- **Expandable red/green diffs & user quote source:** Inspect exact added/removed lines and the verified user quote behind any spec change, then **Approve**, **Reject**, or **Undo**.
-- **Safe undo with conflict guard:** Undoing checks the document hash first—if the document changed externally after that edit, Slate pauses without overwriting so you can inspect the full project docs or dismiss the warning.
+- **Three edit modes & optional in-repo `docs/` mode:** Switch per project between `Auto` (apply updates automatically), `Default` (spec changes verify a user quote; context/decision updates apply directly), and `Ask every time` (hold all proposals for your one-click review). Stay in zero-clutter managed storage by default, or use the 5-step `docs/` setup wizard (`docs/.slate.json`, protected by a one-time `slate_init` token) to keep `SPEC.md`, `CONTEXT.md`, `PROGRESS.md`, `RULES.md`, and `docs/adr/` in git while preserving your handwritten Markdown sections.
+- **Expandable red/green diffs, `old → new` supersede summaries & external edit guard:** Inspect exact added/removed lines, `old → new` decision replacements, and the verified user quote behind any spec change, then **Approve**, **Reject**, or **Undo**. Both undo and `docs/` sync detect external edits first and pause without overwriting until you review and acknowledge them.
 - **Full project docs modal:** Open a clean read-only full-screen modal showing `Spec`, `Context`, `Decision`, and `Progress` side by side with copy and quick edit actions.
 
 ![Read-only full project docs modal in English light mode](plugin/assets/screenshots/10-doc-modal-en-light.png)
@@ -61,8 +60,8 @@ Starting in 0.3.x, Slate replaces the old right-sidebar panel with a compact 4-t
 
 ![Rules tab in English dark mode: recent handoff and reminder feed with Resend, Save as rule, Mute, and manual project rules](plugin/assets/screenshots/03-overlay-rules-en-dark.png)
 
-- **Recent handoffs & reminders:** Re-send a handoff or reminder to the active session in that project, mute that log entry, or promote an entry into a fixed project rule.
-- **Manual project rules:** Add or toggle rules on/off anytime. Rules are stored under `$DSH_HOME/storages/dsh-slate/v3/docs/<projectId>/rules.json` (with optional read-only `<project>/.dsh/slate-rules.json`), never using regular expressions.
+- **Two sources for project rules & persistent mute:** Add or toggle rules manually anytime, turn on optional out-of-session decision-model correction learning (0 model calls when off or when no correction cues appear), or promote/delete rules with one click (syncing `docs/RULES.md` in `docs/` mode). Muting a reminder persists across sessions via `meta.mutedRules` and can be restored anytime from the Rules tab (handoff logs stay unmutable).
+- **Cross-project Mem0 promotion & recent feeds:** Re-send a recent handoff or reminder, promote a log entry to a rule, or review rules seen across multiple projects and confirm **Promote to Mem0 global** (`ADD`/`DEDUP`). Rules are stored under `$DSH_HOME/storages/dsh-slate/v3/docs/<projectId>/rules.json` (plus optional `<project>/docs/RULES.md` or read-only `<project>/.dsh/slate-rules.json`), never using regular expressions.
 
 ### Links
 
@@ -70,7 +69,7 @@ Starting in 0.3.x, Slate replaces the old right-sidebar panel with a compact 4-t
 
 ![Links tab in English dark mode: live coordination status for DSH-Strata and DSH-Mem0](plugin/assets/screenshots/04-overlay-links-en-dark.png)
 
-Shows live compatibility and active coordination status for **DSH-Strata** and **DSH-Mem0**, or clearly explains when an optional companion plugin is not installed or paused.
+Shows live compatibility contracts (`strataBudget` v2, `strataArchive` v1, `mem0Context` v1, `mem0Sync` v1), linked archive counts, decision-replacement sync counts, and promoted rule counts for **DSH-Strata** and **DSH-Mem0**, or clearly explains when an optional companion plugin is not installed or paused. Includes direct read-only inspection of linked Strata conversation archives.
 
 ## Status bar icon
 
@@ -144,8 +143,8 @@ Both are optional; Slate on its own is fully usable.
 
 | Installed | What changes in Slate |
 |---|---|
-| [DSH-Strata](https://github.com/light-cheng/dsh-strata) | Shares per-session context compaction lines (`strataBudget` v2 `lines()`), coordinates hand-off timing so Slate stays out of Strata's compaction turns, and uses Strata's token budget helper for bounded notes. |
-| [DSH-Mem0](https://github.com/light-cheng/DSH-Mem0) | Uses the same project identity rules, reads non-Slate redacted project memories in optional Rule learning (`mem0Recall` v1), and emits decision-replacement events when a project `Decision` changes so stale memories are superseded. |
+| [DSH-Strata](https://github.com/light-cheng/dsh-strata) | Shares per-session context compaction lines (`strataBudget` v2 `lines()`), links conversation archive refs (`strata://archive/...`) via `strataArchive` v1 and `strata/fold-landed` (0 model calls on automatic folds) with an in-overlay read-only viewer, and coordinates hand-off timing around compaction. |
+| [DSH-Mem0](https://github.com/light-cheng/DSH-Mem0) | Shares project identity and read-only context (`mem0Context` / `mem0Recall` v1), syncs cross-project recurring rules to global Mem0 preferences on your explicit confirmation (`mem0Sync` v1), and emits `slate/decision-superseded` events when a project `Decision` changes so stale memories are superseded. |
 | Neither | Coordination sections reflect unavailable/not-installed state cleanly with no clutter. |
 
 ## Install
@@ -160,7 +159,7 @@ To try a local build, install its tarball:
 ```sh
 cd plugin
 npm pack
-dsh plugin --profile web add ./lightcheng-dsh-slate-0.2.9.tgz
+dsh plugin --profile web add ./lightcheng-dsh-slate-0.3.0.tgz
 ```
 
 A `link:` install cannot load the settings page's schema (the optional `@deepseek-ai/schemastery` peer is not resolved from a linked folder), so settings fall back to the defaults. Use the tarball or the npm package.
@@ -169,7 +168,7 @@ If `dsh` is not on your `PATH`: macOS `"/Applications/DeepSeek Harness.app/Conte
 
 ## How it works
 
-State and project documents live under `$DSH_HOME/storages/dsh-slate/v3/` (`docs/<projectId>/` for managed `Spec` / `Context` / `Decision` / `Progress` alongside `rules.json`, `edits.json`, `handoffs.json`, and `injections.json`; `learn/` for optional rule-learning state; plus session and reminder logs). Slate never modifies files inside your workspace directory. The status bar icon and 4-tab overlay communicate with DSH through signed-in `/api` routes.
+State and project documents live under `$DSH_HOME/storages/dsh-slate/v3/` (`docs/<projectId>/` for managed `Spec` / `Context` / `Decision` / `Progress` alongside `rules.json`, `edits.json`, `handoffs.json`, and `injections.json`; `learn/` for optional rule-learning state; plus session and reminder logs). By default Slate never writes into your workspace directory; projects that opt into repository `docs/` mode via the 5-step setup wizard keep `docs/.slate.json` and Slate-managed blocks inside `docs/{SPEC,CONTEXT,PROGRESS,RULES}.md` and `docs/adr/` while leaving your handwritten Markdown sections intact. The status bar icon and 4-tab overlay communicate with DSH through signed-in `/api` routes.
 
 ## Development
 

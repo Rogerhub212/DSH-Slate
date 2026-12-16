@@ -9,9 +9,9 @@
   </picture>
 </p>
 
-给 DeepSeek Harness（DSH）使用的项目文档、安静开场交接与状态浮窗插件。
+给 DeepSeek Harness（DSH）使用的项目文档（`Spec`、`Context`、`Decision`、`Progress`）、安静开场交接与状态浮窗插件。
 
-Slate 在托管目录里整理每个项目的文档（`Spec`、`Context`、`Decision`、`Progress`），不改写你工作区里的文件；开启新会话时安静附带一条精简交接，并在输入框旁提供状态图标与 4 Tab 浮窗。
+Slate 默认在托管目录里整理每个项目的文档，不改写工作区文件；工程仓库也可以通过 5 步向导建档进 `docs/` 目录。开启新会话时安静附带一条精简交接，并在输入框旁提供状态图标与 4 Tab 浮窗。
 
 仓库：<https://github.com/light-cheng/DSH-Slate> · npm：[`@lightcheng/dsh-slate`](https://www.npmjs.com/package/@lightcheng/dsh-slate)
 
@@ -20,7 +20,7 @@ Slate 在托管目录里整理每个项目的文档（`Spec`、`Context`、`Deci
 - **安静开场交接：** 在项目里开新对话时，Slate 会附上一条不超过 800 字的交接摘要（开头固定写明 `【Slate 自动交接，不是用户发的】`），让模型一开场就了解近期规范、决策、上下文和进度，同时不改动历史消息前缀缓存。
 - **状态栏 4 秒轻提示：** 新会话收到交接摘要时，状态栏图标上方会弹出 4 秒轻提示，写明已交接的项目；点一下即可直接打开对应项目的浮窗详情。
 - **超过 24 小时自动补齐：** 如果项目超过 24 小时没有新记录，Slate 会把近期提交进展补齐进交接摘要，并在浮窗里提供待写回卡片，点一下即可同步写回托管文档。
-- **两条轻量文档工具：** 插件只注册 `slate_propose`（提出对 `Spec`、`Context`、`Decision` 的修改建议；默认模式下改规范需核对对话里的用户原话）和 `slate_record`（记录 `Progress`，并在通过用例数意外下降时发出核查提示）。
+- **两条轻量文档工具：** 插件只注册 `slate_propose`（提出对 `Spec`、`Context`、`Decision` 的修改建议，并拦截对已作废条目的重复作废；默认模式下改规范需核对对话里的用户原话）和 `slate_record`（记录 `Progress`，并在通过用例数下降或声称测试未通过时优先拦截）。
 
 ![状态栏上方的 4 秒交接轻提示（中文浅色）](plugin/assets/screenshots/05-handoff-toast-zh-light.png)
 
@@ -46,9 +46,8 @@ Slate 在托管目录里整理每个项目的文档（`Spec`、`Context`、`Deci
 
 ![底部栏 4 Tab 浮窗「文档」页（中文深色）：修改自主度切换、可展开红绿对比、来源原话与同意/拒绝/撤销按钮](plugin/assets/screenshots/02-overlay-docs-zh-dark.png)
 
-- **三种修改自主度：** 按项目切换 **全自动**（直接应用修改）、**默认**（改规范前核对用户原话，上下文与决策直接应用）或 **每次确认**（所有修改建议都等你点一次同意）。
-- **可展开红绿对比与原话来源：** 点击展开具体增删行与对应的用户原话摘录，一键 **同意**、**拒绝** 或 **撤销**。
-- **带冲突检查的安全撤销：** 点撤销前会先核对当前文档哈希——如果该文档之后有外部新改动，Slate 会先停下不覆盖，让你查看完整文档或收起提示。
+- **三种修改自主度与可选仓库 `docs/` 模式：** 按项目切换 **全自动**（直接应用修改）、**默认**（改规范前核对用户原话，上下文与决策直接应用）或 **每次确认**（所有修改建议都等你点一次同意）。默认保存在不污染工作区的托管存储里；也可通过一次性令牌保护的 5 步建档向导，在仓库建起 `docs/.slate.json`、`docs/{SPEC,CONTEXT,PROGRESS,RULES}.md` 和 `docs/adr/`，只写入带标记的 Slate 管理区块，保留你的手写正文。
+- **可展开红绿对比、`旧 → 新` 替换摘要与外部手改保护：** 点击展开具体增删行、`旧 → 新` 决策替换摘要以及来源原话，一键 **同意**、**拒绝** 或 **撤销**。点撤销或同步 `docs/` 前都会先核对文件哈希——发现工作区文件被手动改过就先停下提醒，确认后再同步，不覆盖你的内容。
 - **完整项目文档只读弹窗：** 一键打开只读全屏弹窗，集中查看 `Spec`、`Context`、`Decision`、`Progress` 全文与复制导出。
 
 ![完整项目文档只读弹窗（中文浅色）](plugin/assets/screenshots/10-doc-modal-zh-light.png)
@@ -61,8 +60,8 @@ Slate 在托管目录里整理每个项目的文档（`Spec`、`Context`、`Deci
 
 ![底部栏 4 Tab 浮窗「规则」页（中文深色）：最近提醒与交接记录、再提醒一次/静音/存成规则，以及固定项目规则管理](plugin/assets/screenshots/03-overlay-rules-zh-dark.png)
 
-- **最近交接与提醒记录：** 支持再提醒当前项目下打开中的会话一次、把单条记录设为静音，或把一条内容直接存成项目规则。
-- **固定项目规则：** 随时新增、打开或关闭规则。规则保存在 `$DSH_HOME/storages/dsh-slate/v3/docs/<projectId>/rules.json`（另支持只读仓库文件 `<项目>/.dsh/slate-rules.json`），不使用正则表达式。
+- **两种来源学规则与持久静音：** 随时手动增删或开关规则（`docs/` 模式下同步更新 `docs/RULES.md`），也可开启可选的决策模型纠偏规则抽取（关闭或无纠偏语境时 0 模型调用）；点「不再提醒 / 静音」后跨会话持续屏蔽同类提示，并可在规则页签随时一键恢复（开场交接记录不可全局静音）。
+- **Mem0 全局偏好升级与最近记录：** 支持对交接/提醒再提醒一次、存成项目规则，以及针对多项目共同出现的规则点确认 **设为 Mem0 全局偏好**（`ADD`/`DEDUP`）。规则保存在 `$DSH_HOME/storages/dsh-slate/v3/docs/<projectId>/rules.json`（另支持仓库 `docs/RULES.md` 或只读 `<项目>/.dsh/slate-rules.json`），不使用正则表达式。
 
 ### 联动
 
@@ -70,7 +69,7 @@ Slate 在托管目录里整理每个项目的文档（`Spec`、`Context`、`Deci
 
 ![底部栏 4 Tab 浮窗「联动」页（中文深色）：DSH-Strata 与 DSH-Mem0 实时协同状态](plugin/assets/screenshots/04-overlay-links-zh-dark.png)
 
-实时显示与 **DSH-Strata**、**DSH-Mem0** 的兼容和协同状态；未安装或暂停时也会明确提示原因，不留空白占位。
+实时显示与 **DSH-Strata**、**DSH-Mem0** 的联动协议状态（`strataBudget` v2、`strataArchive` v1、`mem0Context` v1、`mem0Sync` v1）以及关联归档数、决策作废通知数与跨项目规则同步计数，支持在浮窗内只读查看已关联的 Strata 归档内容；未安装或暂停时也会明确提示，不留空白占位。
 
 ## 状态栏图标
 
@@ -144,8 +143,8 @@ Slate 在托管目录里整理每个项目的文档（`Spec`、`Context`、`Deci
 
 | 已安装 | Slate 多了什么 |
 |---|---|
-| [DSH-Strata](https://github.com/light-cheng/dsh-strata) | 读取每个会话的上下文折叠线（`strataBudget` v2 `lines()`），自动错开折叠轮次安排交接与提醒，并用 Strata 的长度估算保证笔记精简。 |
-| [DSH-Mem0](https://github.com/light-cheng/DSH-Mem0) | 共享同一套项目归属识别，在可选规则学习中只读参考非 Slate 记忆（`mem0Recall` v1），并在项目 `Decision` 变更时发出决策替换事件通知，避免旧记忆和文档打架。 |
+| [DSH-Strata](https://github.com/light-cheng/dsh-strata) | 读取每个会话的上下文折叠线（`strataBudget` v2 `lines()`），通过 `strataArchive` v1 与 `strata/fold-landed` 挂载 `strata://archive/...` 归档链接（自动折叠全程 0 模型调用），支持在浮窗内只读查看归档原文并自动错开折叠轮次。 |
+| [DSH-Mem0](https://github.com/light-cheng/DSH-Mem0) | 共享同一套项目归属与只读项目背景（`mem0Context` / `mem0Recall` v1），经你点确认后把跨项目常出现规则同步为 Mem0 全局偏好（`mem0Sync` v1），并在项目 `Decision` 作废时发出 `slate/decision-superseded` 通知，避免旧记忆和文档打架。 |
 | 都没装 | 联动 Tab 会清晰说明未安装，不出现多余报错或占位。 |
 
 ## 安装
@@ -160,7 +159,7 @@ Slate 在托管目录里整理每个项目的文档（`Spec`、`Context`、`Deci
 ```sh
 cd plugin
 npm pack
-dsh plugin --profile web add ./lightcheng-dsh-slate-0.2.9.tgz
+dsh plugin --profile web add ./lightcheng-dsh-slate-0.3.0.tgz
 ```
 
 用 `link:` 方式安装时，设置页读不到配置 schema（可选依赖 `@deepseek-ai/schemastery` 无法从链接目录解析），设置会回退为默认值。请用 tarball 或 npm 包。
@@ -169,7 +168,7 @@ dsh plugin --profile web add ./lightcheng-dsh-slate-0.2.9.tgz
 
 ## 工作原理
 
-状态与托管项目文档保存在 `$DSH_HOME/storages/dsh-slate/v3/`（`docs/<projectId>/` 下保存 `Spec`、`Context`、`Decision`、`Progress` 及对应的 `rules.json`、`edits.json`、`handoffs.json`、`injections.json`；`learn/` 保存可选规则学习状态，另存会话与提醒记录）。Slate 从不修改你工作区里的任何文件；状态栏与 4 Tab 浮窗通过 DSH 已登录的 `/api` 路由通信。
+状态与托管项目文档保存在 `$DSH_HOME/storages/dsh-slate/v3/`（`docs/<projectId>/` 下保存 `Spec`、`Context`、`Decision`、`Progress` 及对应的 `rules.json`、`edits.json`、`handoffs.json`、`injections.json`；`learn/` 保存可选规则学习状态，另存会话与提醒记录）。默认不改写工作区文件；选择通过 5 步建档向导开启仓库 `docs/` 模式的工程，会在 `docs/.slate.json`、`docs/{SPEC,CONTEXT,PROGRESS,RULES}.md` 和 `docs/adr/` 的 Slate 管理区块内同步，同时保留手写正文不覆盖。状态栏与 4 Tab 浮窗通过 DSH 已登录的 `/api` 路由通信。
 
 ## 开发
 
