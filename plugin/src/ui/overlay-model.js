@@ -97,7 +97,7 @@ export function ovResolveSafeLabelParts(nameCandidates = [], rootCandidates = []
     if (typeof val !== 'string') return '';
     const trimmed = val.trim();
     if (!trimmed) return '';
-    if (typeof isSafe === 'function' && /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) && !isSafe(trimmed)) return '';
+    if (typeof isSafe === 'function' && !isSafe(trimmed)) return '';
     return trimmed;
   };
   let explicitName = '';

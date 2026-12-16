@@ -35,12 +35,14 @@ const SLATE_SECRET_PATTERNS = [
   [/(--(?:password|passwd|token|api[-_]?key|secret|auth[-_]?token)(?:=|\s+))(?!\[REDACTED\])[^\s"'`]+/gi, '$1[REDACTED]'],
   // `NPM_TOKEN=x`, `OPENAI_API_KEY=x`, `AWS_SECRET=x`, `export GH_TOKEN="x"`
   [/(\b[A-Za-z][A-Za-z0-9_]*_(?:KEY|TOKEN|SECRET|PASSWORD)\s*=\s*)(?!\[REDACTED\])("[^"]*"|'[^']*'|[^\s"'`]+)/g, '$1[REDACTED]'],
+  // Empty-username URL credentials (e.g. `redis://:pass@host`, `https://:pass@host/api`).
+  [/(\b[a-z][a-z0-9+.-]*:\/\/:)[^\s@/]+(@)/gi, '$1[REDACTED]$2'],
   // Underscore-boundary (`_token` / `token_`) counterparts where `\b` fails around `_`.
   [/(?<![A-Za-z0-9])(?:sk-|m0sk_|mem0_sk_|psk-)[A-Za-z0-9_-]{8,}(?![A-Za-z0-9])/g, '[REDACTED]'],
   [/(?<![A-Za-z0-9])(?:ghp_|github_pat_|xox[baprs]-)[A-Za-z0-9_-]{8,}(?![A-Za-z0-9])/g, '[REDACTED]'],
   [/(?<![A-Za-z0-9])(?:AKIA|ASIA)[A-Z0-9]{12,}(?![A-Za-z0-9])/g, '[REDACTED]'],
   [/(?<![A-Za-z0-9])tvly-[A-Za-z0-9_-]{16,}(?![A-Za-z0-9])/g, '[REDACTED]'],
-  [/(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])/g, '[REDACTED]'],
+  [/(?<![A-Za-z0-9])AIza[0-9A-Za-z_-]{35}(?![A-Za-z0-9])/g, '[REDACTED]'],
   [/(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9])/g, '[REDACTED]'],
   [/(?<![A-Za-z0-9])xoxa-[A-Za-z0-9_-]{8,}(?![A-Za-z0-9])/g, '[REDACTED]'],
   // Quoted keys or values (JSON, YAML, .env, code): `"password": "x"`, `'api_key':'x'`, `token = "x"`.

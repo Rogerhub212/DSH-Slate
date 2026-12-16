@@ -747,17 +747,17 @@ export function createEngineEndpoints(engine) {
     const snapCache = opts instanceof Map ? opts : opts?.snapCache || null;
     const storedProjCache = opts instanceof Map ? null : opts?.storedProjCache || null;
     const cwdsByPid = opts instanceof Map ? null : opts?.cwdsByPid || null;
+    let snap = null;
     let storeMeta = meta;
-    if (!storeMeta) {
-      let snap;
-      if (snapCache) {
-        if (!snapCache.has(projectId)) {
-          snapCache.set(projectId, engine.managedStore?.getSnapshot?.(projectId) || null);
-        }
-        snap = snapCache.get(projectId);
-      } else {
-        snap = engine.managedStore?.getSnapshot?.(projectId);
+    if (snapCache) {
+      if (!snapCache.has(projectId)) {
+        snapCache.set(projectId, engine.managedStore?.getSnapshot?.(projectId) || null);
       }
+      snap = snapCache.get(projectId);
+    } else {
+      snap = engine.managedStore?.getSnapshot?.(projectId) || null;
+    }
+    if (!storeMeta) {
       storeMeta = snap?.meta || null;
     }
     const storedProj = storedProjCache?.get?.(projectId) || null;
@@ -803,6 +803,12 @@ export function createEngineEndpoints(engine) {
     pushRoot(storedProj?.root);
     push(storeMeta?.name);
     pushRoot(storeMeta?.repoRoot);
+    if (typeof storeMeta?.docsPath === 'string' && storeMeta.docsPath.trim()) {
+      pushRoot(crossDirname(storeMeta.docsPath.trim()));
+    }
+    if (typeof snap?.docsPath === 'string' && snap.docsPath.trim()) {
+      pushRoot(crossDirname(snap.docsPath.trim()));
+    }
     if (typeof engine.projectRootsOf === 'function') {
       for (const r of (cwdsByPid ? engine.projectRootsOf(projectId, cwdsByPid) : engine.projectRootsOf(projectId)) || []) {
         pushRoot(r);
@@ -889,6 +895,10 @@ export function createEngineEndpoints(engine) {
     };
     for (const d of displayEntries) {
       if (!d || d.isFallback) continue;
+      if (d.baseName && d.baseName.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(d.baseName.toLowerCase())) {
+        addNormTo(allRulePrivateNames, d.baseName);
+        if (d.projectId === projectId) addNormTo(privateNames, d.baseName);
+      }
       if (d.name && d.name !== d.baseName) {
         addNormTo(allRulePrivateNames, d.name);
         if (d.projectId === projectId) addNormTo(privateNames, d.name);

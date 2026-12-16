@@ -886,8 +886,10 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       const pidR8SecBase = 'p8000000000000001';
       const pidR8SecPar = 'p8000000000000002';
       const pidR8Beta = 'p8000000000000003';
+      const pidR8Alpha = 'p8000000000000004';
       mem0Engine.projects.set(pidR8SecBase, { name: '/a/demo_ghp_0123456789abcdef', kind: 'git', mode: 'auto', goal: null, revision: 0 });
       mem0Engine.projects.set(pidR8SecPar, { name: '/team_ghp_0123456789abcdef/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR8Alpha, { name: '/Alpha/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
       mem0Engine.projects.set(pidR8Beta, { name: '/Beta/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
       await mem0Engine.managedStore.addRule(pidR8Beta, { id: 'r_r8_1', text: 'Fix api (Beta) and Beta', source: 'manual', active: true });
       const r8Ov = await mem0Engine.endpoints.getOverlayState({ projectId: pidR8Beta });
@@ -948,6 +950,57 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
         confirmedByUser: true,
       });
       assert.equal(r9ExtProm.ok, true);
+
+      // R10 P1-1/P1-2/P1-3/P1-4: slash credential, empty-username URL, AIza*_backup, and docsPath-derived project name privacy
+      const pidR10Slash = 'p9000000000000005';
+      const pidR10Redis = 'p9000000000000006';
+      const pidR10Aiza = 'p9000000000000007';
+      mem0Engine.projects.set(pidR10Slash, { name: 'password=abc/def123', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR10Redis, { name: 'redis://:fakepass@host', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR10Aiza, { name: `demo_AIza${'A'.repeat(35)}_backup`, kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const r10Ov = await mem0Engine.endpoints.getOverlayState({ projectId: pidR10Slash });
+      assert.equal(r10Ov.projects.find((p) => p.projectId === pidR10Slash)?.name, `Project ${pidR10Slash.slice(-6)}`);
+      assert.equal(r10Ov.projects.find((p) => p.projectId === pidR10Redis)?.name, `Project ${pidR10Redis.slice(-6)}`);
+      assert.equal(r10Ov.projects.find((p) => p.projectId === pidR10Aiza)?.name, `Project ${pidR10Aiza.slice(-6)}`);
+
+      const pidR10Docs = 'p9000000000000008';
+      let docsPromotedText = '';
+      const docsSnapMeta = { docsPath: '/work/ClientFalcon/docs' };
+      const { createEngineEndpoints } = await import('../src/rpc.js');
+      const docsRpc = createEngineEndpoints({
+        ctx: {
+          get: (n) => (n === 'mem0Sync'
+            ? {
+                version: 1,
+                available: () => true,
+                async promoteRule(p) {
+                  docsPromotedText = p.text;
+                  return { ok: true, event: 'ADD', id: 'mem_docs_1' };
+                },
+              }
+            : undefined),
+        },
+        projects: new Map([[pidR10Docs, {}]]),
+        index: new Map(),
+        managedStore: {
+          isManaged: () => true,
+          getAutonomy: () => 'default',
+          getSnapshot: () => ({ meta: docsSnapMeta, docsPath: docsSnapMeta.docsPath }),
+          readProject: async () => ({ meta: docsSnapMeta, rules: [{ id: 'rule_docs_1', text: 'Deploy ClientFalcon', active: true }] }),
+        },
+      });
+      const r10DocsOv = await docsRpc.getOverlayState({ projectId: pidR10Docs });
+      assert.equal(r10DocsOv.projects.find((p) => p.projectId === pidR10Docs)?.name, 'ClientFalcon');
+      const r10DocsRule = r10DocsOv.rules.find((r) => r.id === 'rule_docs_1');
+      assert.equal(r10DocsRule?.text, 'Deploy [project]', 'docsPath-derived project name must be scrubbed in overlay');
+      const r10DocsProm = await docsRpc.promoteRuleToMem0({
+        projectId: pidR10Docs,
+        ruleId: 'rule_docs_1',
+        expectedTextDigest: ovTextDigest(r10DocsRule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(r10DocsProm.ok, true);
+      assert.equal(docsPromotedText, 'Deploy [project]', 'docsPath-derived project name must be scrubbed before Mem0');
 
       mem0Engine.dispose();
     } finally {
