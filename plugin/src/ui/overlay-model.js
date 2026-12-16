@@ -100,21 +100,6 @@ export function ovResolveSafeLabelParts(nameCandidates = [], rootCandidates = []
     if (typeof isSafe === 'function' && !isSafe(trimmed)) return '';
     return trimmed;
   };
-  let explicitName = '';
-  let explicitParent = '';
-  for (const raw of nameCandidates) {
-    const safeRaw = safeInput(raw);
-    if (!safeRaw) continue;
-    const label = ovSanitizeProjectLabel(safeRaw);
-    if (!label) continue;
-    if (typeof isSafe === 'function' && !isSafe(label)) continue;
-    explicitName = label;
-    if (label !== safeRaw) {
-      const parent = ovExtractFolderInfo(safeRaw).parent;
-      explicitParent = parent && (typeof isSafe !== 'function' || isSafe(parent)) ? parent : '';
-    }
-    break;
-  }
   let rootFolder = '';
   let rootParent = '';
   for (const rawRoot of rootCandidates) {
@@ -125,6 +110,22 @@ export function ovResolveSafeLabelParts(nameCandidates = [], rootCandidates = []
     rootFolder = typeof isSafe === 'function' && !isSafe(info.folder) ? '' : info.folder;
     rootParent = info.parent && (typeof isSafe !== 'function' || isSafe(info.parent)) ? info.parent : '';
     if (rootFolder) break;
+  }
+  let explicitName = '';
+  let explicitParent = '';
+  for (const raw of nameCandidates) {
+    const safeRaw = safeInput(raw);
+    if (!safeRaw) continue;
+    const isConfirmedRootFolder = rootFolder && !/[\\/]/.test(safeRaw) && safeRaw === rootFolder;
+    const label = isConfirmedRootFolder ? safeRaw : ovSanitizeProjectLabel(safeRaw);
+    if (!label) continue;
+    if (typeof isSafe === 'function' && !isSafe(label)) continue;
+    explicitName = label;
+    if (label !== safeRaw) {
+      const parent = ovExtractFolderInfo(safeRaw).parent;
+      explicitParent = parent && (typeof isSafe !== 'function' || isSafe(parent)) ? parent : '';
+    }
+    break;
   }
   return {
     baseName: explicitName || rootFolder || '',

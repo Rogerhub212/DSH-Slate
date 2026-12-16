@@ -517,7 +517,7 @@ export function createEngineEndpoints(engine) {
     const out = {
       ...(item.id !== undefined ? { id: safeOverlayId(item.id, 80, privateNames) } : {}),
       text: cleanOverlayText(item.text ?? '', 500, privateNames),
-      ...(item.source !== undefined ? { source: cleanOverlayText(item.source, 40, privateNames) } : {}),
+      ...(item.source !== undefined ? { source: sanitizeExportText(item.source, 40) } : {}),
       ...(item.status !== undefined ? { status: item.status === 'superseded' ? 'superseded' : 'active' } : {}),
       ...(Number.isFinite(item.createdAt) ? { createdAt: item.createdAt } : {}),
       ...(Number.isFinite(item.updatedAt) ? { updatedAt: item.updatedAt } : {}),
@@ -573,11 +573,11 @@ export function createEngineEndpoints(engine) {
     return {
       ...(edit.id !== undefined ? { id: safeOverlayId(edit.id, 80, privateNames) } : {}),
       ...(Number.isFinite(edit.at) ? { at: edit.at } : {}),
-      ...(edit.status !== undefined ? { status: cleanOverlayText(edit.status, 30, privateNames) } : {}),
-      ...(edit.op !== undefined ? { op: cleanOverlayText(edit.op, 40, privateNames) } : {}),
-      ...(edit.targetPath !== undefined ? { targetPath: cleanOverlayText(edit.targetPath, 40, privateNames) } : {}),
-      ...(edit.source !== undefined ? { source: cleanOverlayText(edit.source, 40, privateNames) } : {}),
-      ...(edit.sourceKind !== undefined ? { sourceKind: cleanOverlayText(edit.sourceKind, 40, privateNames) } : {}),
+      ...(edit.status !== undefined ? { status: sanitizeExportText(edit.status, 30) } : {}),
+      ...(edit.op !== undefined ? { op: sanitizeExportText(edit.op, 40) } : {}),
+      ...(edit.targetPath !== undefined ? { targetPath: sanitizeExportText(edit.targetPath, 40) } : {}),
+      ...(edit.source !== undefined ? { source: sanitizeExportText(edit.source, 40) } : {}),
+      ...(edit.sourceKind !== undefined ? { sourceKind: sanitizeExportText(edit.sourceKind, 40) } : {}),
       ...(edit.sourceRef ? { sourceRef: cleanOverlayText(edit.sourceRef, 120, privateNames) } : {}),
       ...(edit.quote ? { quote: cleanOverlayText(edit.quote, 300, privateNames) } : {}),
       ...(edit.userMessageId ? { userMessageId: safeOverlayId(edit.userMessageId, 80, privateNames) } : {}),
@@ -635,7 +635,7 @@ export function createEngineEndpoints(engine) {
       ...(h.archiveTopic ? { archiveTopic: cleanOverlayText(h.archiveTopic, 120, privateNames) } : {}),
       items: Array.isArray(h.items)
         ? h.items.map((it) => ({
-          section: cleanOverlayText(it?.section ?? '', 30, privateNames),
+          section: sanitizeExportText(it?.section ?? '', 30),
           text: cleanOverlayText(it?.text ?? '', 240, privateNames),
           sourceTag: cleanOverlayText(it?.sourceTag ?? '', 40, privateNames),
           isBackfill: Boolean(it?.isBackfill),
@@ -651,7 +651,7 @@ export function createEngineEndpoints(engine) {
       text: cleanOverlayText(r.text ?? '', 240, privateNames),
       active: r.active !== false,
       pinned: Boolean(r.pinned),
-      ...(r.source !== undefined ? { source: cleanOverlayText(r.source, 40, privateNames) } : {}),
+      ...(r.source !== undefined ? { source: sanitizeExportText(r.source, 40) } : {}),
       ...(Number.isFinite(r.createdAt) ? { createdAt: r.createdAt } : {}),
       ...(Number.isFinite(r.updatedAt) ? { updatedAt: r.updatedAt } : {}),
       ...(r.promotedFromId ? { promotedFromId: safeOverlayId(r.promotedFromId, 80, privateNames) } : {}),
@@ -663,7 +663,7 @@ export function createEngineEndpoints(engine) {
     return {
       ...(inj.id !== undefined ? { id: safeOverlayId(inj.id, 80, privateNames) } : {}),
       ...(inj.sessionId !== undefined ? { sessionId: safeOverlayId(inj.sessionId, 80, privateNames) } : {}),
-      ...(inj.kind !== undefined ? { kind: cleanOverlayText(inj.kind, 40, privateNames) } : {}),
+      ...(inj.kind !== undefined ? { kind: sanitizeExportText(inj.kind, 40) } : {}),
       summary: cleanOverlayText(inj.summary ?? '', 160, privateNames),
       body: cleanOverlayText(inj.body ?? '', 800, privateNames),
       reason: cleanOverlayText(inj.reason ?? '', 80, privateNames),
@@ -679,7 +679,7 @@ export function createEngineEndpoints(engine) {
     return {
       key: safeOverlayId(m.key ?? '', 120),
       ...(m.ruleId ? { ruleId: safeOverlayId(m.ruleId, 80) } : {}),
-      ...(m.reason ? { reason: cleanOverlayText(m.reason, 80, privateNames) } : {}),
+      ...(m.reason ? { reason: sanitizeExportText(m.reason, 80) } : {}),
       kind: m.kind === 'handoff' ? 'handoff' : 'reminder',
       summary: cleanOverlayText(m.summary ?? '', 160, privateNames),
       ...(Number.isFinite(m.at) ? { at: m.at } : {}),

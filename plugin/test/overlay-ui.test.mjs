@@ -545,12 +545,12 @@ test('R8 P1-1 & P2-4: snapshot redacts secrets in project names/handoff and disa
   assert.equal(snapR10.projects.find((p) => p.projectId === 'p_aiza_333333')?.name, '');
   assert.equal(snapR10.latestHandoff.projectLabel, 'Project 111111');
 
-  // R13 P2-4: server-sanitized POSIX folder names like A:demo vs demo must not collapse in ovProjectDisplayName
+  // R13 P2-4 & R14 P2-5: server-sanitized POSIX folder names like A:demo (even when persisted name is already A:demo with repoRoot /work/A:demo) must not collapse
   const snapColon = buildSnapshotBody({
     records: [],
     extraProjectIds: ['p_colon_a', 'p_colon_b'],
     projects: new Map([
-      ['p_colon_a', { name: '/work/A:demo', kind: 'git' }],
+      ['p_colon_a', { name: 'A:demo', repoRoot: '/work/A:demo', kind: 'git' }],
       ['p_colon_b', { name: '/work/demo', kind: 'git' }],
     ]),
     settings: { ...DEFAULT_SETTINGS },
@@ -559,6 +559,7 @@ test('R8 P1-1 & P2-4: snapshot redacts secrets in project names/handoff and disa
     reconciledAt: now,
     eventAt: now,
   });
+  assert.equal(snapColon.projects.find((p) => p.projectId === 'p_colon_a')?.name, 'A:demo');
   assert.equal(ovProjectDisplayName({ projectId: 'p_colon_a', snapshot: snapColon, overlayState: { projects: [{ projectId: 'p_colon_a', name: 'A:demo' }, { projectId: 'p_colon_b', name: 'demo' }] } }), 'A:demo');
   assert.equal(ovProjectDisplayName({ projectId: 'p_colon_a', snapshot: snapColon, overlayState: null }), 'A:demo');
   assert.equal(ovProjectDisplayName({ projectId: 'p_colon_b', snapshot: snapColon, overlayState: null }), 'demo');

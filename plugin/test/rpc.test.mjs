@@ -1116,14 +1116,30 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       assert.equal(r12Prom.ok, true);
       assert.equal(r12PromotedText, 'Verify [project]');
 
-      // R13 P1-3: user-only URL credentials and URL query-parameter secrets must not leak as project labels
+      // R13 P1-3 & R14 P1-3/P2-4: URL credentials (user-only, empty-password, multi-query) and pending parent must not corrupt edit.status
       const pidR13UserUrl = 'p9300000000130001';
       const pidR13QueryUrl = 'p9300000000130002';
+      const pidR14EmptyPassUrl = 'p9300000000140001';
+      const pidR14Pending = 'p9300000000140002';
+      const pidR14Team = 'p9300000000140003';
       mem0Engine.projects.set(pidR13UserUrl, { name: 'https://private-token@github.com', kind: 'git', mode: 'auto', goal: null, revision: 0 });
       mem0Engine.projects.set(pidR13QueryUrl, { name: 'https://git.example.com/team?token=supersecret', kind: 'git', mode: 'auto', goal: null, revision: 0 });
-      const r13Ov = await mem0Engine.endpoints.getOverlayState({ projectId: pidR13UserUrl });
+      mem0Engine.projects.set(pidR14EmptyPassUrl, { name: 'https://private-token:@github.com', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR14Pending, { name: '/work/pending/demo', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR14Team, { name: '/work/team/demo', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      await mem0Engine.managedStore.recordPendingEdit(pidR14Pending, {
+        op: 'update',
+        targetPath: 'spec',
+        source: 'agent',
+        summary: 'Add pending rule',
+        afterDoc: { version: 1, spec: [{ id: 's1', text: 'Keep tests', status: 'active' }], context: [], decision: [], progress: [] },
+      });
+      const r13Ov = await mem0Engine.endpoints.getOverlayState({ projectId: pidR14Pending });
       assert.equal(r13Ov.projects.find((p) => p.projectId === pidR13UserUrl)?.name, `Project ${pidR13UserUrl.slice(-6)}`);
       assert.equal(r13Ov.projects.find((p) => p.projectId === pidR13QueryUrl)?.name, `Project ${pidR13QueryUrl.slice(-6)}`);
+      assert.equal(r13Ov.projects.find((p) => p.projectId === pidR14EmptyPassUrl)?.name, `Project ${pidR14EmptyPassUrl.slice(-6)}`);
+      assert.equal(r13Ov.projects.find((p) => p.projectId === pidR14Pending)?.name, 'demo (pending)');
+      assert.equal(r13Ov.edits[0]?.status, 'pending', 'parent folder named pending must not corrupt edit.status');
 
       mem0Engine.dispose();
     } finally {

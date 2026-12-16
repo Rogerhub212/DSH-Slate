@@ -59,12 +59,16 @@ test('underscore-prefixed vendor tokens are redacted', () => {
     'API_TOKEN="sk-1234567890+SecretSuffix"',
     '--token="sk-1234567890+SecretSuffix"',
     'https://private-token@github.com',
+    'https://private-token:@github.com',
     'https://git.example.com/team?token=supersecret',
+    'https://example.com/?token=one&key=two',
+    'https://example.com/?token=sk-1234567890+SecretSuffix',
+    "GH_TOKEN='ExampleSecret\\' OTHER_TOKEN='AnotherSecret'",
   ]) {
     const out = redactSecrets(sample);
     assert.notEqual(out, sample, `must redact ${sample}`);
     assert.ok(out.includes('[REDACTED]'), `must include [REDACTED] for ${sample}`);
-    for (const secret of ['SecretSuffix', 'ExampleSecret', 'supersecret', 'private-token', 'fakepass', 'def123']) {
+    for (const secret of ['SecretSuffix', 'ExampleSecret', 'AnotherSecret', 'supersecret', 'private-token', 'fakepass', 'def123', '=one', '=two']) {
       assert.equal(out.includes(secret), false, `must not retain ${secret} in ${out}`);
     }
   }
