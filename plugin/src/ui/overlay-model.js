@@ -147,6 +147,15 @@ export function ovActionFailureSpec(res) {
   if (reason === 'init-token-required' || reason === 'invalid-or-used-init-token' || reason === 'init-token-project-mismatch') {
     return { key: 'overlay.notice.initTokenInvalid', params: undefined, refresh: false };
   }
+  if (reason === 'unavailable') {
+    return { key: 'overlay.notice.mem0Unavailable', params: undefined, refresh: true };
+  }
+  if (reason === 'unconfirmed') {
+    return { key: 'overlay.notice.mem0Unconfirmed', params: undefined, refresh: false };
+  }
+  if (reason === 'empty-or-unsafe' || reason === 'invalid-rule-id') {
+    return { key: 'overlay.notice.mem0Unsafe', params: undefined, refresh: false };
+  }
   return { key: 'overlay.actionFailed', params: undefined, refresh: false };
 }
 

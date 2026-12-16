@@ -23,7 +23,7 @@ function SlateHandoffToast({ toast, t, onClick }) {
   );
 }
 
-function SlateFullDocModal({ open, doc, activeSection, onSelectSection, onClose, t, locale }) {
+function SlateFullDocModal({ open, doc, activeSection, onSelectSection, onOpenArchive, onClose, t, locale }) {
   const modalRef = React.useRef(null);
   const closeBtnRef = React.useRef(null);
   const returnFocusRef = React.useRef(null);
@@ -155,10 +155,114 @@ function SlateFullDocModal({ open, doc, activeSection, onSelectSection, onClose,
                         item?.sourceRef ? h('strong', null, `${item.sourceRef}: `) : null,
                         item?.quote || ''
                       )
+                    : null,
+                  item?.archiveRef && onOpenArchive
+                    ? h(
+                        'div',
+                        { className: 'sl-ov-acts' },
+                        h('button', {
+                          type: 'button',
+                          className: 'sl-ov-link',
+                          'data-slate-open-archive': item.archiveRef,
+                          onClick: () => onOpenArchive(item.archiveRef),
+                        }, t('overlay.action.openArchive'))
+                      )
                     : null
                 );
               })
             )
+      )
+    )
+  );
+}
+
+function SlateArchiveModal({ open, loading, archiveRef, result, onClose, t, locale }) {
+  const modalRef = React.useRef(null);
+  const closeBtnRef = React.useRef(null);
+  const returnFocusRef = React.useRef(null);
+
+  React.useEffect(() => {
+    if (!open || typeof document === 'undefined') return undefined;
+    returnFocusRef.current = document.activeElement;
+    const focusTimer = setTimeout(() => {
+      const target = closeBtnRef.current || modalRef.current;
+      target?.focus?.();
+    }, 0);
+    const onKeyDown = (e) => {
+      if (e.key !== 'Tab' || !modalRef.current) return;
+      const focusables = [...modalRef.current.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+      if (focusables.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (e.shiftKey) {
+        if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      clearTimeout(focusTimer);
+      document.removeEventListener('keydown', onKeyDown, true);
+      const prev = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (prev && typeof prev.focus === 'function' && document.contains(prev)) {
+        setTimeout(() => prev.focus(), 0);
+      }
+    };
+  }, [open]);
+
+  if (!open) return null;
+  const st = result?.status || '';
+  const statusKey = st === 'rotated'
+    ? 'overlay.archive.rotated'
+    : st === 'missing'
+      ? 'overlay.archive.missing'
+      : st === 'unavailable'
+        ? 'overlay.archive.unavailable'
+        : st === 'invalid-ref'
+          ? 'overlay.archive.invalidRef'
+          : 'overlay.archive.error';
+
+  return h(
+    'div',
+    {
+      className: 'sl-ov-modal-backdrop',
+      'data-slate-archive-modal': 'true',
+      lang: locale,
+      onClick: (e) => {
+        if (e.target === e.currentTarget) onClose();
+      },
+    },
+    h(
+      'div',
+      { ref: modalRef, className: 'sl-ov-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('overlay.archive.title'), tabIndex: -1 },
+      h(
+        'div',
+        { className: 'sl-ov-modal-head' },
+        h('h3', { className: 'sl-ov-modal-title' }, t('overlay.archive.title')),
+        h('button', { ref: closeBtnRef, type: 'button', className: 'sl-ov-btn', 'data-slate-archive-modal-close': 'true', onClick: onClose }, t('overlay.action.close'))
+      ),
+      h(
+        'div',
+        { className: 'sl-ov-modal-body' },
+        archiveRef ? h('div', { className: 'sl-ov-row-sub' }, h('code', { className: 'sl-ov-code' }, archiveRef)) : null,
+        loading
+          ? h('div', { className: 'sl-ov-empty' }, t('overlay.archive.loading'))
+          : result?.ok
+            ? [
+                result.label ? h('div', { key: 'lbl', className: 'sl-ov-row-title' }, result.label) : null,
+                result.partial ? h('span', { key: 'part', className: 'sl-ov-badge is-warn' }, t('overlay.archive.partial')) : null,
+                h('pre', { key: 'pre', className: 'sl-ov-archive-pre', 'data-slate-archive-content': 'true' }, result.content || ''),
+              ]
+            : h('div', { className: 'sl-ov-empty', 'data-slate-archive-status': st || 'error' }, t(statusKey))
       )
     )
   );
@@ -485,6 +589,10 @@ function SlateStatusOverlay({
   const [ruleInput, setRuleInput] = React.useState('');
   const [modalOpen, setModalOpen] = React.useState(false);
   const [modalSec, setModalSec] = React.useState('context');
+  const [archiveModalOpen, setArchiveModalOpen] = React.useState(false);
+  const [archiveLoading, setArchiveLoading] = React.useState(false);
+  const [archiveRefActive, setArchiveRefActive] = React.useState('');
+  const [archiveResult, setArchiveResult] = React.useState(null);
   const [initModalOpen, setInitModalOpen] = React.useState(false);
   const [initLoading, setInitLoading] = React.useState(false);
   const [initWriting, setInitWriting] = React.useState(false);
@@ -497,15 +605,18 @@ function SlateStatusOverlay({
 
   const cardRef = React.useRef(null);
   const modalOpenRef = React.useRef(false);
+  const archiveModalOpenRef = React.useRef(false);
   const initModalOpenRef = React.useRef(false);
   const reqSeqRef = React.useRef(0);
   const initReqSeqRef = React.useRef(0);
+  const archiveReqSeqRef = React.useRef(0);
   const projectEpochRef = React.useRef(0);
   const wasOpenRef = React.useRef(false);
   const lastAppliedInitialRef = React.useRef(null);
   const snapshot = feedState?.snapshot || null;
 
   modalOpenRef.current = modalOpen;
+  archiveModalOpenRef.current = archiveModalOpen;
   initModalOpenRef.current = initModalOpen;
 
   const resetProjectEphemeralState = React.useCallback((nextPid) => {
@@ -516,6 +627,10 @@ function SlateStatusOverlay({
     setExpandedInjIds({});
     setUndoConflicts({});
     setApproveNotices({});
+    setArchiveModalOpen(false);
+    setArchiveLoading(false);
+    setArchiveRefActive('');
+    setArchiveResult(null);
     setInitModalOpen(false);
     setInitPreview(null);
     setInitError('');
@@ -556,6 +671,7 @@ function SlateStatusOverlay({
       wasOpenRef.current = false;
       lastAppliedInitialRef.current = null;
       setModalOpen(false);
+      setArchiveModalOpen(false);
       setInitModalOpen(false);
       return;
     }
@@ -622,6 +738,10 @@ function SlateStatusOverlay({
     if (!open || typeof document === 'undefined') return undefined;
     const onKeyDown = (e) => {
       if (e.key !== 'Escape') return;
+      if (archiveModalOpenRef.current) {
+        setArchiveModalOpen(false);
+        return;
+      }
       if (initModalOpenRef.current) {
         setInitModalOpen(false);
         return;
@@ -633,7 +753,7 @@ function SlateStatusOverlay({
       onClose();
     };
     const onPointerDown = (e) => {
-      if (modalOpenRef.current || initModalOpenRef.current) return;
+      if (modalOpenRef.current || initModalOpenRef.current || archiveModalOpenRef.current) return;
       const target = e.target;
       if (target && !document.contains(target)) return;
       if (cardRef.current?.contains(target)) return;
@@ -671,6 +791,17 @@ function SlateStatusOverlay({
   const unsyncedBackfills = ovUnsyncedBackfills(scopedOverlay);
   const latestHandoff = ovLatestHandoff(scopedOverlay);
   const rules = Array.isArray(scopedOverlay?.rules) ? scopedOverlay.rules : [];
+  const mutedRules = Array.isArray(scopedOverlay?.mutedRules) ? scopedOverlay.mutedRules : [];
+  const recurringRules = Array.isArray(scopedOverlay?.recurringRules) ? scopedOverlay.recurringRules : [];
+  const promotedMem0Rules = scopedOverlay?.promotedMem0Rules && typeof scopedOverlay.promotedMem0Rules === 'object'
+    ? scopedOverlay.promotedMem0Rules
+    : {};
+  const trioStats = scopedOverlay?.trioStats && typeof scopedOverlay.trioStats === 'object'
+    ? scopedOverlay.trioStats
+    : { archiveLinksCount: 0, supersededSyncedCount: 0, promotedRulesCount: 0 };
+  const trioContracts = scopedOverlay?.trioContracts && typeof scopedOverlay.trioContracts === 'object'
+    ? scopedOverlay.trioContracts
+    : null;
   const injections = ovSortedInjections(scopedOverlay);
   const attentionCount = ovAttentionCount(scopedOverlay);
   const docCounts = ovDocCounts(scopedOverlay);
@@ -973,6 +1104,58 @@ function SlateStatusOverlay({
     setModalOpen(true);
   };
 
+  const handleOpenArchive = async (archiveRef) => {
+    if (!archiveRef || !api?.inspectStrataArchive) return;
+    const seq = ++archiveReqSeqRef.current;
+    const epoch = projectEpochRef.current;
+    setArchiveRefActive(archiveRef);
+    setArchiveResult(null);
+    setArchiveLoading(true);
+    setArchiveModalOpen(true);
+    try {
+      const res = await api.inspectStrataArchive({
+        ...(activePid ? { projectId: activePid } : {}),
+        archiveRef,
+      });
+      if (seq !== archiveReqSeqRef.current || epoch !== projectEpochRef.current) return;
+      setArchiveResult(res || { ok: false, status: 'error' });
+    } catch {
+      if (seq !== archiveReqSeqRef.current || epoch !== projectEpochRef.current) return;
+      setArchiveResult({ ok: false, status: 'error' });
+    } finally {
+      if (seq === archiveReqSeqRef.current && epoch === projectEpochRef.current) setArchiveLoading(false);
+    }
+  };
+
+  const handlePromoteRuleMem0 = async (ruleId, ownerProjectId = activePid) => {
+    if (!ruleId || !api?.promoteRuleToMem0) return;
+    const targetProjectId = ownerProjectId || activePid;
+    if (!targetProjectId) return;
+    const actionEpoch = projectEpochRef.current;
+    const res = await runAction(
+      `mem0:${ruleId}`,
+      () => api.promoteRuleToMem0({ projectId: targetProjectId, ruleId, confirmedByUser: true }),
+      null,
+      { customFailureNotice: false }
+    );
+    if (projectEpochRef.current !== actionEpoch || !res || res.ok !== true) return;
+    const ev = res.event === 'DEDUP'
+      ? 'overlay.notice.mem0PromotedDedup'
+      : res.event === 'QUEUED'
+        ? 'overlay.notice.mem0PromotedQueued'
+        : 'overlay.notice.mem0PromotedAdd';
+    notify('ok', t(ev));
+  };
+
+  const handleUnmutePolicy = async (m) => {
+    if (!m?.key || !api?.setMutePolicy) return;
+    await runAction(
+      `unmute-pol:${m.key}`,
+      (pid) => api.setMutePolicy({ projectId: pid, key: m.key, muted: false }),
+      t('overlay.notice.mutePolicyRemoved')
+    );
+  };
+
   const renderOverviewTab = () => {
     const blocks = [];
 
@@ -1145,7 +1328,19 @@ function SlateStatusOverlay({
                   h('span', { className: 'sl-ov-badge' }, it.sourceTag || it.section || 'note'),
                   h('span', { className: 'sl-ov-handoff-text' }, it.text || '')
                 )
-              )
+              ),
+              latestHandoff.archiveRef && api?.inspectStrataArchive
+                ? h(
+                    'div',
+                    { className: 'sl-ov-acts' },
+                    h('button', {
+                      type: 'button',
+                      className: 'sl-ov-link',
+                      'data-slate-open-archive': latestHandoff.archiveRef,
+                      onClick: () => handleOpenArchive(latestHandoff.archiveRef),
+                    }, t('overlay.action.openArchive'))
+                  )
+                : null
             )
           : h('div', { className: 'sl-ov-empty' }, t('overlay.overview.handoffEmpty'))
       )
@@ -1395,6 +1590,48 @@ function SlateStatusOverlay({
   };
 
   const renderRulesTab = () => [
+    recurringRules.length > 0
+      ? h(
+          'div',
+          { key: 'recurring', className: 'sl-ov-mod-card', 'data-slate-recurring-card': 'true' },
+          h(
+            'div',
+            { className: 'sl-ov-mod-head' },
+            h('span', { className: 'sl-ov-mod-title' }, h('i', { className: 'sl-ov-ico is-ok' }), t('overlay.rules.recurringTitle')),
+            h('span', { className: 'sl-ov-mod-stat' }, String(recurringRules.length))
+          ),
+          h('div', { className: 'sl-ov-row-sub' }, t('overlay.rules.recurringDesc')),
+          recurringRules.map((grp) => {
+            const ownerProj = grp.sourceProjects?.find((p) => p.projectId === activePid) || grp.sourceProjects?.[0];
+            const isSynced = Boolean(grp.promoted || (ownerProj?.ruleId && promotedMem0Rules[ownerProj.ruleId]));
+            return h(
+              'div',
+              { key: grp.ruleId || grp.text, className: 'sl-ov-rule-row', 'data-slate-recurring-row': grp.ruleId },
+              h(
+                'div',
+                { className: 'sl-ov-rule-main' },
+                h('div', { className: 'sl-ov-row-title' }, grp.text),
+                h(
+                  'div',
+                  { className: 'sl-ov-row-sub' },
+                  h('span', { className: 'sl-ov-badge' }, t('overlay.rules.recurringProjects', { n: grp.sourceProjects?.length || 2 }))
+                )
+              ),
+              isSynced
+                ? h('span', { className: 'sl-ov-badge is-ok' }, t('overlay.action.promotedMem0'))
+                : api?.promoteRuleToMem0
+                  ? h('button', {
+                      type: 'button',
+                      className: 'sl-ov-btn is-pri',
+                      disabled: actionDisabled,
+                      'data-slate-promote-mem0': grp.ruleId,
+                      onClick: () => handlePromoteRuleMem0(ownerProj?.ruleId || grp.ruleId, ownerProj?.projectId || activePid),
+                    }, t('overlay.action.promoteMem0'))
+                  : null
+            );
+          })
+        )
+      : null,
     h(
       'div',
       { key: 'inj', className: 'sl-ov-mod-card' },
@@ -1472,8 +1709,16 @@ function SlateStatusOverlay({
       ),
       rules.length === 0
         ? h('div', { className: 'sl-ov-empty' }, t('overlay.rules.noRules'))
-        : rules.map((r) =>
-            h(
+        : rules.map((r) => {
+            const isManual = r.source === 'manual' || r.source === 'promoted';
+            const isLearned = r.source === 'decision-learned' || r.source === 'fold-learned';
+            const srcLabel = isManual
+              ? t('overlay.rules.sourceManual')
+              : isLearned
+                ? t('overlay.rules.sourceLearned')
+                : t('overlay.rules.sourceAuto');
+            const syncedMem0 = Boolean(promotedMem0Rules[r.id]);
+            return h(
               'div',
               { key: r.id, className: `sl-ov-rule-row${r.active === false ? ' is-off' : ''}`, 'data-slate-rule-row': r.id },
               h(
@@ -1483,19 +1728,33 @@ function SlateStatusOverlay({
                 h(
                   'div',
                   { className: 'sl-ov-row-sub' },
-                  h('span', { className: 'sl-ov-badge' }, r.source === 'manual' ? t('overlay.rules.sourceManual') : t('overlay.rules.sourceAuto')),
-                  h('span', null, r.active === false ? t('overlay.rules.stateOff') : t('overlay.rules.stateOn'))
+                  h('span', { className: 'sl-ov-badge' }, srcLabel),
+                  h('span', null, r.active === false ? t('overlay.rules.stateOff') : t('overlay.rules.stateOn')),
+                  syncedMem0 ? h('span', { className: 'sl-ov-badge is-ok' }, t('overlay.action.promotedMem0')) : null
                 )
               ),
-              h('button', {
-                type: 'button',
-                className: 'sl-ov-btn',
-                disabled: actionDisabled,
-                'data-slate-toggle-rule': r.id,
-                onClick: () => handleToggleRule(r),
-              }, r.active === false ? t('overlay.action.enable') : t('overlay.action.disable'))
-            )
-          ),
+              h(
+                'div',
+                { className: 'sl-ov-acts' },
+                !syncedMem0 && r.active !== false && api?.promoteRuleToMem0 && trioContracts?.mem0Sync?.state === 'linked'
+                  ? h('button', {
+                      type: 'button',
+                      className: 'sl-ov-link',
+                      disabled: actionDisabled,
+                      'data-slate-promote-rule-mem0': r.id,
+                      onClick: () => handlePromoteRuleMem0(r.id, activePid),
+                    }, t('overlay.action.promoteMem0'))
+                  : null,
+                h('button', {
+                  type: 'button',
+                  className: 'sl-ov-btn',
+                  disabled: actionDisabled,
+                  'data-slate-toggle-rule': r.id,
+                  onClick: () => handleToggleRule(r),
+                }, r.active === false ? t('overlay.action.enable') : t('overlay.action.disable'))
+              )
+            );
+          }),
       h(
         'form',
         { className: 'sl-ov-add-rule', onSubmit: handleAddRule },
@@ -1511,12 +1770,71 @@ function SlateStatusOverlay({
         h('button', { type: 'submit', className: 'sl-ov-btn is-pri', disabled: actionDisabled || !ruleInput.trim(), 'data-slate-add-rule-btn': 'true' }, t('overlay.action.addRule'))
       )
     ),
+    mutedRules.length > 0
+      ? h(
+          'div',
+          { key: 'muted-pol', className: 'sl-ov-mod-card', 'data-slate-muted-policies': 'true' },
+          h(
+            'div',
+            { className: 'sl-ov-mod-head' },
+            h('span', { className: 'sl-ov-mod-title' }, h('i', { className: 'sl-ov-ico' }), t('overlay.rules.mutedTitle')),
+            h('span', { className: 'sl-ov-mod-stat' }, t('overlay.rules.mutedCount', { n: mutedRules.length }))
+          ),
+          mutedRules.map((m) =>
+            h(
+              'div',
+              { key: m.key, className: 'sl-ov-rule-row is-off', 'data-slate-muted-policy-row': m.key },
+              h(
+                'div',
+                { className: 'sl-ov-rule-main' },
+                h('div', { className: 'sl-ov-row-title' }, m.summary || m.reason || m.key)
+              ),
+              api?.setMutePolicy
+                ? h('button', {
+                    type: 'button',
+                    className: 'sl-ov-link',
+                    disabled: actionDisabled,
+                    'data-slate-unmute-policy': m.key,
+                    onClick: () => handleUnmutePolicy(m),
+                  }, t('overlay.action.unmute'))
+                : null
+            )
+          )
+        )
+      : null,
   ];
+
+  const renderContractBadge = (cState) => {
+    if (cState?.state === 'linked') {
+      return h('span', { className: 'sl-ov-badge is-ok' }, t('overlay.eco.contractLinked', { v: cState.detail || 'v1' }));
+    }
+    return h('span', { className: 'sl-ov-badge' }, t('overlay.eco.contractOff'));
+  };
 
   const renderEcoTab = () => {
     const strataInfo = ovFamilyRowInfo(snapshot?.capabilities, 'strata');
     const mem0Info = ovFamilyRowInfo(snapshot?.capabilities, 'mem0');
     return [
+      h(
+        'div',
+        { key: 'contracts', className: 'sl-ov-mod-card', 'data-slate-eco-contracts': 'true' },
+        h(
+          'div',
+          { className: 'sl-ov-mod-head' },
+          h('span', { className: 'sl-ov-mod-title' }, h('i', { className: 'sl-ov-ico is-ok' }), t('overlay.eco.contractsTitle'))
+        ),
+        h('div', { className: 'sl-ov-eco-row' }, h('span', { className: 'sl-ov-eco-k' }, 'strataBudget'), renderContractBadge(trioContracts?.strataBudget)),
+        h('div', { className: 'sl-ov-eco-row' }, h('span', { className: 'sl-ov-eco-k' }, 'strataArchive'), renderContractBadge(trioContracts?.strataArchive)),
+        h('div', { className: 'sl-ov-eco-row' }, h('span', { className: 'sl-ov-eco-k' }, 'mem0Context'), renderContractBadge(trioContracts?.mem0Context)),
+        h('div', { className: 'sl-ov-eco-row' }, h('span', { className: 'sl-ov-eco-k' }, 'mem0Sync'), renderContractBadge(trioContracts?.mem0Sync)),
+        h(
+          'div',
+          { className: 'sl-ov-stat-grid' },
+          h('div', { className: 'sl-ov-stat-cell' }, h('span', { className: 'sl-ov-stat-num', 'data-slate-stat-archives': 'true' }, String(trioStats.archiveLinksCount || 0)), h('span', { className: 'sl-ov-stat-lbl' }, t('overlay.eco.statsArchive'))),
+          h('div', { className: 'sl-ov-stat-cell' }, h('span', { className: 'sl-ov-stat-num', 'data-slate-stat-superseded': 'true' }, String(trioStats.supersededSyncedCount || 0)), h('span', { className: 'sl-ov-stat-lbl' }, t('overlay.eco.statsSuperseded'))),
+          h('div', { className: 'sl-ov-stat-cell' }, h('span', { className: 'sl-ov-stat-num', 'data-slate-stat-promoted': 'true' }, String(trioStats.promotedRulesCount || 0)), h('span', { className: 'sl-ov-stat-lbl' }, t('overlay.eco.statsPromoted')))
+        )
+      ),
       h(
         'div',
         { key: 'strata', className: 'sl-ov-mod-card' },
@@ -1690,7 +2008,17 @@ function SlateStatusOverlay({
       doc: scopedOverlay?.doc || null,
       activeSection: modalSec,
       onSelectSection: setModalSec,
+      onOpenArchive: api?.inspectStrataArchive ? handleOpenArchive : null,
       onClose: () => setModalOpen(false),
+      t,
+      locale,
+    }),
+    h(SlateArchiveModal, {
+      open: archiveModalOpen,
+      loading: archiveLoading,
+      archiveRef: archiveRefActive,
+      result: archiveResult,
+      onClose: () => setArchiveModalOpen(false),
       t,
       locale,
     }),

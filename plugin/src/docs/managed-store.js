@@ -133,6 +133,8 @@ function normalizeDocItem(raw) {
   if (typeof raw.quote === 'string' && raw.quote.trim()) item.quote = raw.quote.trim();
   if (typeof raw.userMessageId === 'string' && raw.userMessageId.trim()) item.userMessageId = raw.userMessageId.trim();
   if (typeof raw.sessionId === 'string' && raw.sessionId.trim()) item.sessionId = raw.sessionId.trim();
+  if (typeof raw.archiveRef === 'string' && raw.archiveRef.startsWith('strata://archive/')) item.archiveRef = raw.archiveRef.trim();
+  if (typeof raw.foldId === 'string' && raw.foldId.trim()) item.foldId = raw.foldId.trim();
   return item;
 }
 
@@ -278,6 +280,70 @@ function normalizeAdrRelById(raw) {
   return out;
 }
 
+function normalizeMutedRuleEntry(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const key = typeof raw.key === 'string' ? raw.key.trim() : '';
+  if (!key) return null;
+  return {
+    key,
+    ...(typeof raw.ruleId === 'string' && raw.ruleId.trim() ? { ruleId: raw.ruleId.trim() } : {}),
+    ...(typeof raw.reason === 'string' && raw.reason.trim() ? { reason: raw.reason.trim() } : {}),
+    ...(typeof raw.sourceInjectionId === 'string' && raw.sourceInjectionId.trim() ? { sourceInjectionId: raw.sourceInjectionId.trim() } : {}),
+    kind: raw.kind === 'handoff' ? 'handoff' : 'reminder',
+    summary: typeof raw.summary === 'string' ? raw.summary.trim().slice(0, 160) : '',
+    at: typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : 0,
+  };
+}
+
+function normalizeTrioStats(raw) {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const count = (v) => (Number.isInteger(v) && v >= 0 ? v : 0);
+  return {
+    archiveLinksCount: count(src.archiveLinksCount),
+    supersededSyncedCount: count(src.supersededSyncedCount),
+    promotedRulesCount: count(src.promotedRulesCount),
+  };
+}
+
+function normalizePromotedMem0Rules(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [rid, rec] of Object.entries(raw)) {
+    if (!rid || !rec || typeof rec !== 'object') continue;
+    out[rid] = {
+      event: typeof rec.event === 'string' ? rec.event : 'ADD',
+      ...(typeof rec.mem0Id === 'string' && rec.mem0Id ? { mem0Id: rec.mem0Id } : {}),
+      ...(typeof rec.eventId === 'string' && rec.eventId ? { eventId: rec.eventId } : {}),
+      sourceProjects: Array.isArray(rec.sourceProjects) ? rec.sourceProjects.filter((p) => typeof p === 'string' && p).slice(0, 20) : [],
+      at: typeof rec.at === 'number' && Number.isFinite(rec.at) ? rec.at : 0,
+    };
+  }
+  return out;
+}
+
+export function canonicalMuteKey({ key = '', ruleId = '', reason = '', summary = '', kind = 'reminder' } = {}) {
+  const k = typeof key === 'string' ? key.trim() : '';
+  if (k) return k;
+  const rid = typeof ruleId === 'string' ? ruleId.trim() : '';
+  if (rid) return `rule:${rid}`;
+  const rsn = typeof reason === 'string' ? reason.trim().toLowerCase() : '';
+  if (rsn && rsn !== 'project-rule-reminder') return `reason:${rsn}`;
+  const normSum = String(summary ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!normSum) return `${kind === 'handoff' ? 'handoff' : 'reminder'}:general`;
+  return `txt:${createHash('sha256').update(normSum).digest('hex').slice(0, 12)}`;
+}
+
+function candidateMuteKeys(criteria = {}) {
+  const out = new Set();
+  if (typeof criteria.key === 'string' && criteria.key.trim()) out.add(criteria.key.trim());
+  if (typeof criteria.ruleId === 'string' && criteria.ruleId.trim()) out.add(`rule:${criteria.ruleId.trim()}`);
+  const rsn = typeof criteria.reason === 'string' ? criteria.reason.trim().toLowerCase() : '';
+  if (rsn && (!criteria.ruleId || rsn !== 'project-rule-reminder')) out.add(`reason:${rsn}`);
+  const normSum = String(criteria.summary ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (normSum) out.add(`txt:${createHash('sha256').update(normSum).digest('hex').slice(0, 12)}`);
+  return [...out];
+}
+
 function normalizeMeta(raw, projectId, nowMs) {
   const src = raw && typeof raw === 'object' ? raw : {};
   const autonomy = src.autonomy === 'auto' || src.autonomy === 'confirm' || src.autonomy === 'default'
@@ -316,6 +382,9 @@ function normalizeMeta(raw, projectId, nowMs) {
     progressUpdatedAt,
     aliases: normalizeAliases(src.aliases, projectId),
     conflictDismissals: Array.isArray(src.conflictDismissals) ? src.conflictDismissals.slice(-50) : [],
+    mutedRules: (Array.isArray(src.mutedRules) ? src.mutedRules.map(normalizeMutedRuleEntry).filter(Boolean) : []).slice(-100),
+    trioStats: normalizeTrioStats(src.trioStats),
+    promotedMem0Rules: normalizePromotedMem0Rules(src.promotedMem0Rules),
     createdAt: typeof src.createdAt === 'number' && Number.isFinite(src.createdAt) ? src.createdAt : nowMs,
     updatedAt: typeof src.updatedAt === 'number' && Number.isFinite(src.updatedAt) ? src.updatedAt : nowMs,
   };
@@ -1961,15 +2030,229 @@ export function createManagedDocStore(options = {}) {
       const idx = state.injections.findIndex((inj) => inj && inj.id === injectionId);
       if (idx < 0) return { ok: false, reason: 'injection-not-found' };
       const t = now();
+      const targetInj = state.injections[idx];
       const nextInjections = state.injections.map((inj, i) => (i === idx ? { ...inj, muted: Boolean(muted), updatedAt: t } : inj));
-      const meta = { ...state.meta, updatedAt: t };
+      const mKey = canonicalMuteKey({
+        ruleId: targetInj.ruleId,
+        reason: targetInj.reason,
+        summary: targetInj.summary || targetInj.body,
+        kind: targetInj.kind,
+      });
+      const existingMuted = Array.isArray(state.meta.mutedRules) ? state.meta.mutedRules : [];
+      const nextMutedRules = muted
+        ? [
+            ...existingMuted.filter((m) => m && m.key !== mKey),
+            normalizeMutedRuleEntry({
+              key: mKey,
+              ruleId: targetInj.ruleId,
+              reason: targetInj.reason,
+              sourceInjectionId: targetInj.id,
+              kind: targetInj.kind,
+              summary: targetInj.summary || targetInj.body || '',
+              at: t,
+            }),
+          ].filter(Boolean).slice(-100)
+        : existingMuted.filter((m) => m && m.key !== mKey && m.sourceInjectionId !== targetInj.id);
+      const meta = { ...state.meta, mutedRules: nextMutedRules, updatedAt: t };
       await writeCommittedBundle(p, {
         injections: { version: DOCS_SCHEMA_VERSION, items: nextInjections },
         meta,
       });
       indexEntry(pid, p.dirName, meta, state.doc, state.rules);
-      return { ok: true, injection: nextInjections[idx] };
+      return { ok: true, injection: nextInjections[idx], muteKey: mKey, mutedRules: nextMutedRules };
     });
+  }
+
+  function isNoticeSuppressed(projectId, criteria = {}) {
+    const pid = resolveId(projectId) || projectId;
+    const entry = pid ? cache.get(pid) : null;
+    const list = entry?.meta?.mutedRules;
+    if (!Array.isArray(list) || list.length === 0) return false;
+    const keys = candidateMuteKeys(criteria);
+    if (keys.length === 0) return false;
+    return list.some((m) => m && keys.includes(m.key));
+  }
+
+  async function setRuleMutePolicy(projectId, { key = '', ruleId = '', reason = '', summary = '', kind = 'reminder', muted = true } = {}) {
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const t = now();
+      const mKey = canonicalMuteKey({ key, ruleId, reason, summary, kind });
+      const existing = Array.isArray(state.meta.mutedRules) ? state.meta.mutedRules : [];
+      const nextMutedRules = muted
+        ? [
+            ...existing.filter((m) => m && m.key !== mKey),
+            normalizeMutedRuleEntry({ key: mKey, ruleId, reason, kind, summary, at: t }),
+          ].filter(Boolean).slice(-100)
+        : existing.filter((m) => m && m.key !== mKey);
+      const nextInjections = state.injections.map((inj) => {
+        if (!inj) return inj;
+        const injKey = canonicalMuteKey({
+          ruleId: inj.ruleId,
+          reason: inj.reason,
+          summary: inj.summary || inj.body,
+          kind: inj.kind,
+        });
+        return injKey === mKey ? { ...inj, muted: Boolean(muted), updatedAt: t } : inj;
+      });
+      const meta = { ...state.meta, mutedRules: nextMutedRules, updatedAt: t };
+      await writeCommittedBundle(p, {
+        injections: { version: DOCS_SCHEMA_VERSION, items: nextInjections },
+        meta,
+      });
+      indexEntry(pid, p.dirName, meta, state.doc, state.rules);
+      return { ok: true, key: mKey, muted: Boolean(muted), mutedRules: nextMutedRules };
+    });
+  }
+
+  async function attachArchiveRef(projectId, { foldId, sessionId = '', topic = '', archiveRef, auto = true, createdAt = '' } = {}) {
+    if (typeof archiveRef !== 'string' || !archiveRef.startsWith('strata://archive/')) {
+      return { ok: false, reason: 'invalid-ref' };
+    }
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const t = now();
+      const cleanFoldId = typeof foldId === 'string' && foldId.trim() ? foldId.trim().slice(0, 80) : `fold_${t}`;
+      const cleanTopic = typeof topic === 'string' && topic.trim() ? topic.trim().slice(0, 120) : 'Conversation archive';
+      const alreadyInProgress = state.doc.progress.some((item) => item && (item.archiveRef === archiveRef || (cleanFoldId && item.foldId === cleanFoldId)));
+      const alreadyInHandoffs = state.handoffs.some((h) => h && (h.archiveRef === archiveRef || (cleanFoldId && h.foldId === cleanFoldId)));
+      if (alreadyInProgress || alreadyInHandoffs) {
+        return { ok: true, deduped: true, archiveRef };
+      }
+
+      let handoffsUpdated = false;
+      const nextHandoffs = state.handoffs.map((h) => ({ ...h }));
+      for (let i = nextHandoffs.length - 1; i >= 0; i -= 1) {
+        const h = nextHandoffs[i];
+        if (!h || h.archiveRef) continue;
+        if ((sessionId && h.sessionId === sessionId) || (!sessionId && i === nextHandoffs.length - 1)) {
+          nextHandoffs[i] = { ...h, archiveRef, foldId: cleanFoldId, archiveTopic: cleanTopic };
+          handoffsUpdated = true;
+          break;
+        }
+      }
+
+      const progressItemId = `prog_arc_${createHash('sha256').update(`${cleanFoldId}:${archiveRef}`).digest('hex').slice(0, 10)}`;
+      const progressItem = normalizeDocItem({
+        id: progressItemId,
+        text: cleanTopic,
+        source: auto ? 'strata-auto-fold' : 'strata-fold',
+        status: 'active',
+        sessionId: sessionId || undefined,
+        archiveRef,
+        foldId: cleanFoldId,
+        createdAt: t,
+        updatedAt: t,
+      });
+      const nextDoc = {
+        ...state.doc,
+        progress: progressItem ? [...state.doc.progress, progressItem].slice(-60) : state.doc.progress,
+      };
+      const prevStats = normalizeTrioStats(state.meta.trioStats);
+      const meta = {
+        ...state.meta,
+        trioStats: { ...prevStats, archiveLinksCount: prevStats.archiveLinksCount + 1 },
+        updatedAt: t,
+      };
+      const bundle = { doc: nextDoc, meta };
+      if (handoffsUpdated) {
+        bundle.handoffs = { version: DOCS_SCHEMA_VERSION, items: nextHandoffs };
+      }
+      await writeCommittedBundle(p, bundle);
+      indexEntry(pid, p.dirName, meta, nextDoc, state.rules, { handoffs: nextHandoffs });
+      return { ok: true, deduped: false, archiveRef, item: progressItem, trioStats: meta.trioStats };
+    });
+  }
+
+  async function recordTrioStat(projectId, field, delta = 1) {
+    if (!['archiveLinksCount', 'supersededSyncedCount', 'promotedRulesCount'].includes(field)) {
+      return { ok: false, reason: 'invalid-field' };
+    }
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const t = now();
+      const prev = normalizeTrioStats(state.meta.trioStats);
+      const next = { ...prev, [field]: Math.max(0, prev[field] + (Number.isInteger(delta) ? delta : 1)) };
+      const meta = { ...state.meta, trioStats: next, updatedAt: t };
+      await writeAtomicJson(p.meta, meta);
+      indexEntry(pid, p.dirName, meta, state.doc, state.rules);
+      return { ok: true, trioStats: next };
+    });
+  }
+
+  async function markRulePromotedToMem0(projectId, ruleId, mem0Res = {}, sourceProjects = []) {
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const t = now();
+      const prevMap = normalizePromotedMem0Rules(state.meta.promotedMem0Rules);
+      const alreadyCounted = Boolean(prevMap[ruleId]);
+      const nextMap = {
+        ...prevMap,
+        [ruleId]: {
+          event: typeof mem0Res.event === 'string' ? mem0Res.event : 'ADD',
+          ...(typeof mem0Res.id === 'string' && mem0Res.id ? { mem0Id: mem0Res.id } : {}),
+          ...(typeof mem0Res.eventId === 'string' && mem0Res.eventId ? { eventId: mem0Res.eventId } : {}),
+          sourceProjects: Array.isArray(sourceProjects) && sourceProjects.length > 0 ? sourceProjects : [pid],
+          at: t,
+        },
+      };
+      const prevStats = normalizeTrioStats(state.meta.trioStats);
+      const nextStats = alreadyCounted
+        ? prevStats
+        : { ...prevStats, promotedRulesCount: prevStats.promotedRulesCount + 1 };
+      const meta = {
+        ...state.meta,
+        promotedMem0Rules: nextMap,
+        trioStats: nextStats,
+        updatedAt: t,
+      };
+      await writeAtomicJson(p.meta, meta);
+      indexEntry(pid, p.dirName, meta, state.doc, state.rules);
+      return { ok: true, promotedMem0Rules: nextMap, trioStats: nextStats };
+    });
+  }
+
+  function findRecurringRules() {
+    const groups = new Map();
+    for (const [pid, entry] of cache.entries()) {
+      const rules = Array.isArray(entry?.rules) ? entry.rules : [];
+      const projName = entry?.meta?.name || pid;
+      const promotedMap = entry?.meta?.promotedMem0Rules || {};
+      const seenInProject = new Set();
+      for (const r of rules) {
+        if (!r || r.active === false || typeof r.text !== 'string') continue;
+        const normKey = r.text.replace(/\s+/g, ' ').trim().toLowerCase();
+        if (!normKey || seenInProject.has(normKey)) continue;
+        seenInProject.add(normKey);
+        let group = groups.get(normKey);
+        if (!group) {
+          group = {
+            normKey,
+            ruleId: r.id,
+            text: r.text.trim(),
+            sourceProjects: [],
+            promoted: null,
+          };
+          groups.set(normKey, group);
+        }
+        group.sourceProjects.push({
+          projectId: pid,
+          name: projName,
+          ruleId: r.id,
+        });
+        if (promotedMap[r.id] && !group.promoted) {
+          group.promoted = promotedMap[r.id];
+        }
+      }
+    }
+    const recurring = [];
+    for (const group of groups.values()) {
+      if (group.sourceProjects.length >= 2) {
+        recurring.push(group);
+      }
+    }
+    recurring.sort((a, b) => b.sourceProjects.length - a.sourceProjects.length || a.text.localeCompare(b.text));
+    return recurring;
   }
 
   async function promoteInjectionToRule(projectId, injectionId, explicitText = '') {
@@ -2777,6 +3060,12 @@ export function createManagedDocStore(options = {}) {
     toggleRule,
     appendInjection,
     muteInjection,
+    isNoticeSuppressed,
+    setRuleMutePolicy,
+    attachArchiveRef,
+    recordTrioStat,
+    markRulePromotedToMem0,
+    findRecurringRules,
     promoteInjectionToRule,
     syncBackfillHandoff,
     setAutonomy,

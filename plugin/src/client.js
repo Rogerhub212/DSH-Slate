@@ -513,6 +513,9 @@ function createSlateApi(callRpc) {
     previewRepoDocsInit: (payload) => callRpc('previewRepoDocsInit', payload),
     commitRepoDocsInit: (payload) => callRpc('commitRepoDocsInit', payload),
     acknowledgeExternalEdits: (payload) => callRpc('acknowledgeExternalEdits', payload),
+    inspectStrataArchive: (payload) => callRpc('inspectStrataArchive', payload),
+    promoteRuleToMem0: (payload) => callRpc('promoteRuleToMem0', payload),
+    setMutePolicy: (payload) => callRpc('setMutePolicy', payload),
   };
 }
 

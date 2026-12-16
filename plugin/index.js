@@ -3,7 +3,7 @@ import { effectiveRemind, resolveSettings } from './src/settings.js';
 import { createSlateStore, resolveStorageRoot } from './src/store.js';
 import { createColdLog } from './src/coldlog.js';
 import { createIdentityResolver, UNASSIGNED_ID } from './src/identity.js';
-import { interopCapabilities, mem0ProjectOf, mem0RecallCapabilities, readRelay, strataLines } from './src/interop.js';
+import { interopCapabilities, mem0ProjectOf, mem0RecallCapabilities, normalizeFoldLandedFull, readRelay, strataLines } from './src/interop.js';
 import { hostVersion } from './src/host-version.js';
 import { createPresence, createReconciler, createScheduler } from './src/reconcile.js';
 import { redactBlock, redactSecrets, stripHostTempPaths } from './src/redact.js';
@@ -28,7 +28,8 @@ import { createChecklistEndpoints } from './src/checklist-rpc.js';
 import { createUserMessageCache } from './src/docs/user-messages.js';
 import { createManagedDocStore } from './src/docs/managed-store.js';
 import { mountWriteTools } from './src/docs/write-tools.js';
-import { createExternalEditNoticePlanner, createHandoffPlanner, detectParallelFileConflicts, isConflictDismissed } from './src/handoff/brief.js';
+import { createExternalEditNoticePlanner, createHandoffPlanner, createRelayHandoffStager, createRuleNoticePlanner, detectParallelFileConflicts, isConflictDismissed } from './src/handoff/brief.js';
+import { extractProjectRulesFromText, looksLikeRuleCorrection } from './src/learn/project-rules.js';
 import { createSlateContext, SLATE_CONTEXT_SERVICE } from './src/slate-context.js';
 
 // The settings page's Config. Loaded apart so a schemastery failure leaves the
@@ -319,13 +320,121 @@ export function createSlateEngine(ctx, options) {
     onChange: () => hub?.markDirty(),
   });
 
+  const seenFoldIds = new Set();
+  const seenRuleTextHashes = new Set();
+  const relayStager = createRelayHandoffStager({
+    ctx,
+    managedStore,
+    identity,
+    index,
+    projects,
+    now,
+    onPrepared: () => hub?.markDirty(),
+  });
+
+  function resolveSessionManagedProjectId(sessionId, rec = null) {
+    const record = rec || (sessionId ? index.get(sessionId) : null);
+    let pid = record?.projectId && record.projectId !== UNASSIGNED_ID ? record.projectId : '';
+    if ((!pid || pid === UNASSIGNED_ID) && identity?.peekIdentity) {
+      const liveSession = get('sessions')?.get?.(sessionId);
+      const peeked = identity.peekIdentity({ session: liveSession, sessionId, cwd: record?.cwd || liveSession?.cwd || '' });
+      if (peeked?.projectId && peeked.projectId !== UNASSIGNED_ID) pid = peeked.projectId;
+    }
+    return pid && managedStore.isManaged(pid) ? pid : '';
+  }
+
+  async function handleFoldLandedM3(payload) {
+    try {
+      tracker.handleFoldLanded(payload);
+    } catch {
+      // Tracker stays fail-open.
+    }
+    try {
+      const norm = normalizeFoldLandedFull(payload, now());
+      if (!norm) return { ok: false, reason: 'invalid-payload' };
+      const foldKey = `${norm.sessionId}:${norm.foldId}`;
+      if (seenFoldIds.has(foldKey)) {
+        return { ok: true, deduped: true };
+      }
+      seenFoldIds.add(foldKey);
+      while (seenFoldIds.size > 500) seenFoldIds.delete(seenFoldIds.keys().next().value);
+
+      const pid = resolveSessionManagedProjectId(norm.sessionId);
+      if (pid && norm.archiveRef) {
+        await managedStore.attachArchiveRef(pid, {
+          foldId: norm.foldId,
+          sessionId: norm.sessionId,
+          topic: norm.topic,
+          archiveRef: norm.archiveRef,
+          auto: norm.auto,
+          createdAt: norm.createdAt,
+        });
+        hub?.markDirty();
+      }
+      // Hard guard: automatic folds NEVER trigger LLM calls.
+      if (norm.auto === true) {
+        return { ok: true, auto: true, archiveRef: norm.archiveRef || null };
+      }
+      const settings = getSettings();
+      if (pid && settings?.learnEnabled === true && norm.summary && looksLikeRuleCorrection(norm.summary)) {
+        const snap = managedStore.getSnapshot(pid);
+        await extractProjectRulesFromText({
+          ctx,
+          settings,
+          projectId: pid,
+          text: norm.summary,
+          existingRules: snap?.rules || [],
+          source: 'fold-learned',
+          managedStore,
+          seenHashes: seenRuleTextHashes,
+          now,
+        });
+        hub?.markDirty();
+      }
+      return { ok: true, auto: false, archiveRef: norm.archiveRef || null };
+    } catch {
+      return { ok: false, reason: 'error' };
+    }
+  }
+
   const tracker = createTracker(ctx, {
     index,
     outputs,
     now,
-    onEvent: (rec, event) => reminders.onEvent(rec, event),
+    onEvent: (rec, event) => {
+      reminders.onEvent(rec, event);
+      if (event?.type === 'turn/end' && rec?.id) {
+        const pid = resolveSessionManagedProjectId(rec.id, rec);
+        if (pid) {
+          const liveSession = get('sessions')?.get?.(rec.id) || { id: rec.id, cwd: rec.cwd };
+          relayStager(liveSession).catch(() => {});
+        }
+      }
+    },
     onTurnDiff: (rec, paths) => reminders.onTurnDiff(rec, paths),
-    onUserMessage: (sessionId, entry) => userMessageCache.record(sessionId, entry),
+    onUserMessage: (sessionId, entry) => {
+      userMessageCache.record(sessionId, entry);
+      const settings = getSettings();
+      if (settings?.learnEnabled === true && entry?.text && looksLikeRuleCorrection(entry.text)) {
+        const pid = resolveSessionManagedProjectId(sessionId);
+        if (pid) {
+          const snap = managedStore.getSnapshot(pid);
+          extractProjectRulesFromText({
+            ctx,
+            settings,
+            projectId: pid,
+            text: entry.text,
+            existingRules: snap?.rules || [],
+            source: 'decision-learned',
+            managedStore,
+            seenHashes: seenRuleTextHashes,
+            now,
+          }).then((r) => {
+            if (r?.added?.length) hub?.markDirty();
+          }, () => {});
+        }
+      }
+    },
     onUserAction: (at, rec) => {
       // Active-level waking: the user wrote to this session, so its wake count starts over.
       if (rec?.id) reminders.onUserAction(rec.id);
@@ -612,6 +721,8 @@ export function createSlateEngine(ctx, options) {
     userMessageCache,
     managedStore,
     slateContext,
+    handleFoldLandedM3,
+    relayStager,
     mountTools(toolCtx) {
       return mountWriteTools(toolCtx, {
         managedStore,
@@ -672,9 +783,31 @@ export function createSlateEngine(ctx, options) {
         index,
         now,
       });
+      const ruleNoticePlanner = createRuleNoticePlanner({
+        managedStore,
+        identity,
+        index,
+        now,
+        onRuleNotice: (info) => {
+          if (disposed) return;
+          managedStore.appendInjection(info.projectId, {
+            id: info.id,
+            sessionId: info.sessionId,
+            ruleId: info.ruleId,
+            kind: 'reminder',
+            summary: info.summary,
+            body: info.text,
+            reason: 'project-rule-reminder',
+            muted: false,
+            at: info.at,
+          }).then(() => hub?.markDirty(), () => {});
+          hub?.markDirty();
+        },
+      });
       const off = mountReminderHooks(hookCtx, reminders, deliverer, {
         handoffPlanner,
         externalEditPlanner,
+        ruleNoticePlanner,
         isReady: () => preloaded || managedStore.isPreloaded?.(),
         ensureReady: () => preloadPromise,
       });
@@ -777,7 +910,9 @@ export default class DshSlate {
         // Hot reload is optional; settings stay at their load-time values.
       }
       try {
-        connCtx.on?.('strata/fold-landed', (payload) => engine.tracker.handleFoldLanded(payload));
+        connCtx.on?.('strata/fold-landed', (payload) => {
+          engine.handleFoldLandedM3(payload).catch(() => {});
+        });
       } catch {
         // Strata is optional.
       }

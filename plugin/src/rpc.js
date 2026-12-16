@@ -27,6 +27,7 @@ import { isProjectId } from './store.js';
 import { sanitizeExternalEdits } from './docs/managed-store.js';
 import { resolveWorkspaceRepoRoot } from './docs/repo-docs.js';
 import { emitDecisionSuperseded, sanitizeExportText } from './slate-context.js';
+import { interopContracts, parseArchiveRef, promoteRuleToMem0, readStrataArchive } from './interop.js';
 import { detectParallelFileConflicts, isConflictDismissed } from './handoff/brief.js';
 import { TURN_NOTICE_MAX_CHARS } from './remind/deliver.js';
 
@@ -524,6 +525,8 @@ export function createEngineEndpoints(engine) {
       ...(item.sourceRef ? { sourceRef: cleanOverlayText(item.sourceRef, 120, privateNames) } : {}),
       ...(item.userMessageId ? { userMessageId: safeOverlayId(item.userMessageId, 80, privateNames) } : {}),
       ...(item.sessionId ? { sessionId: safeOverlayId(item.sessionId, 80, privateNames) } : {}),
+      ...(item.archiveRef && parseArchiveRef(item.archiveRef) ? { archiveRef: parseArchiveRef(item.archiveRef).ref } : {}),
+      ...(item.foldId ? { foldId: safeOverlayId(item.foldId, 80, privateNames) } : {}),
     };
     return out;
   }
@@ -624,6 +627,10 @@ export function createEngineEndpoints(engine) {
       backfillNote: cleanOverlayText(h.backfillNote ?? '', 160, privateNames),
       synced: Boolean(h.synced),
       ...(Number.isFinite(h.syncedAt) ? { syncedAt: h.syncedAt } : {}),
+      ...(h.relayPrepared ? { relayPrepared: true } : {}),
+      ...(h.archiveRef && parseArchiveRef(h.archiveRef) ? { archiveRef: parseArchiveRef(h.archiveRef).ref } : {}),
+      ...(h.foldId ? { foldId: safeOverlayId(h.foldId, 80, privateNames) } : {}),
+      ...(h.archiveTopic ? { archiveTopic: cleanOverlayText(h.archiveTopic, 120, privateNames) } : {}),
       items: Array.isArray(h.items)
         ? h.items.map((it) => ({
           section: cleanOverlayText(it?.section ?? '', 30, privateNames),
@@ -660,8 +667,57 @@ export function createEngineEndpoints(engine) {
       reason: cleanOverlayText(inj.reason ?? '', 80, privateNames),
       muted: Boolean(inj.muted),
       ...(Number.isFinite(inj.at) ? { at: inj.at } : {}),
+      ...(inj.ruleId ? { ruleId: safeOverlayId(inj.ruleId, 80, privateNames) } : {}),
       ...(inj.promotedRuleId ? { promotedRuleId: safeOverlayId(inj.promotedRuleId, 80, privateNames) } : {}),
     };
+  }
+
+  function sanitizeMutedRuleForOverlay(m, privateNames = []) {
+    if (!m || typeof m !== 'object') return null;
+    return {
+      key: cleanOverlayText(m.key ?? '', 120, privateNames),
+      ...(m.ruleId ? { ruleId: safeOverlayId(m.ruleId, 80, privateNames) } : {}),
+      ...(m.reason ? { reason: cleanOverlayText(m.reason, 80, privateNames) } : {}),
+      kind: m.kind === 'handoff' ? 'handoff' : 'reminder',
+      summary: cleanOverlayText(m.summary ?? '', 160, privateNames),
+      ...(Number.isFinite(m.at) ? { at: m.at } : {}),
+    };
+  }
+
+  function sanitizeRecurringRuleForOverlay(group, privateNames = []) {
+    if (!group || typeof group !== 'object') return null;
+    return {
+      ruleId: safeOverlayId(group.ruleId ?? '', 80, privateNames),
+      text: cleanOverlayText(group.text ?? '', 240, privateNames),
+      sourceProjects: Array.isArray(group.sourceProjects)
+        ? group.sourceProjects.map((p) => ({
+            projectId: p.projectId,
+            name: anonymousProjectLabel(p.projectId),
+            ruleId: safeOverlayId(p.ruleId ?? '', 80, privateNames),
+          }))
+        : [],
+      ...(group.promoted ? { promoted: { ...group.promoted } } : { promoted: null }),
+    };
+  }
+
+  function safeTrioContracts() {
+    try {
+      return engine.ctx
+        ? interopContracts(engine.ctx)
+        : {
+            strataBudget: { state: 'off', detail: 'old' },
+            strataArchive: { state: 'off', detail: 'old' },
+            mem0Context: { state: 'off', detail: 'old' },
+            mem0Sync: { state: 'off', detail: 'old' },
+          };
+    } catch {
+      return {
+        strataBudget: { state: 'off', detail: 'error' },
+        strataArchive: { state: 'off', detail: 'error' },
+        mem0Context: { state: 'off', detail: 'error' },
+        mem0Sync: { state: 'off', detail: 'error' },
+      };
+    }
   }
 
   function privateNamesForProject(projectId, meta = null) {
@@ -815,6 +871,10 @@ export function createEngineEndpoints(engine) {
       managed: engine.managedStore.isManaged(pid),
       autonomy: engine.managedStore.getAutonomy(pid, settings.autonomyLevel || 'default'),
     }));
+    const recurringRules = typeof engine.managedStore.findRecurringRules === 'function'
+      ? engine.managedStore.findRecurringRules().map((g) => sanitizeRecurringRuleForOverlay(g)).filter(Boolean)
+      : [];
+    const trioContracts = safeTrioContracts();
     if (!projectId) {
       return {
         projectId: null,
@@ -830,6 +890,11 @@ export function createEngineEndpoints(engine) {
         handoffs: [],
         rules: [],
         injections: [],
+        mutedRules: [],
+        recurringRules,
+        promotedMem0Rules: {},
+        trioStats: { archiveLinksCount: 0, supersededSyncedCount: 0, promotedRulesCount: 0 },
+        trioContracts,
         conflicts: [],
         projects: projectsList,
       };
@@ -872,6 +937,11 @@ export function createEngineEndpoints(engine) {
       handoffs: (state.handoffs || []).map((h) => sanitizeHandoffForOverlay(h, privateNames)),
       rules: (effectiveRules || []).map((r) => sanitizeRuleForOverlay(r, privateNames)),
       injections: (state.injections || []).map((inj) => sanitizeInjectionForOverlay(inj, privateNames)),
+      mutedRules: (state.meta?.mutedRules || []).map((m) => sanitizeMutedRuleForOverlay(m, privateNames)).filter(Boolean),
+      recurringRules,
+      promotedMem0Rules: state.meta?.promotedMem0Rules || {},
+      trioStats: state.meta?.trioStats || { archiveLinksCount: 0, supersededSyncedCount: 0, promotedRulesCount: 0 },
+      trioContracts,
       conflicts,
       projects: projectsList,
     };
@@ -1643,7 +1713,10 @@ export function createEngineEndpoints(engine) {
           ? { ...res.edit.supersededEvent, projectId, at: eventAt }
           : null;
         if (evPayload) {
-          emitDecisionSuperseded(engine.ctx, evPayload, eventAt);
+          const emitted = emitDecisionSuperseded(engine.ctx, evPayload, eventAt);
+          if (emitted === true && typeof engine.managedStore.recordTrioStat === 'function') {
+            await engine.managedStore.recordTrioStat(projectId, 'supersededSyncedCount', 1);
+          }
         }
       }
       engine.hub?.markDirty?.();
@@ -2028,6 +2101,89 @@ export function createEngineEndpoints(engine) {
         ackedRelPaths: res.ackedRelPaths || [],
         mismatchedRelPaths: res.mismatchedRelPaths || [],
         externalEdits: res.externalEdits || [],
+      };
+    },
+
+    async inspectStrataArchive(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      if (body.projectId !== undefined) {
+        requireM1Project(body.projectId);
+      }
+      const rawRef = requireNonEmptyString(body.archiveRef, 'archiveRef');
+      if (!parseArchiveRef(rawRef)) {
+        return { ok: false, status: 'invalid-ref' };
+      }
+      return readStrataArchive(engine.ctx, rawRef, { maxChars: 12_000 });
+    },
+
+    async promoteRuleToMem0(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const ruleId = requireNonEmptyString(body.ruleId, 'ruleId');
+      if (body.confirmedByUser !== true) {
+        return { ok: false, reason: 'unconfirmed' };
+      }
+      const state = await engine.managedStore.readProject(projectId);
+      const snap = engine.managedStore.getSnapshot(projectId);
+      const effectiveRules = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : (state.rules || []);
+      const rule = effectiveRules.find((r) => r && r.id === ruleId);
+      if (!rule || !rule.text) {
+        return { ok: false, reason: 'rule-not-found' };
+      }
+      const privateNames = privateNamesForProject(projectId, state.meta);
+      const cleanText = cleanOverlayText(rule.text, 500, privateNames);
+      const recurring = typeof engine.managedStore.findRecurringRules === 'function'
+        ? engine.managedStore.findRecurringRules().find((g) => g.ruleId === ruleId || g.sourceProjects?.some((p) => p.projectId === projectId && p.ruleId === ruleId))
+        : null;
+      const sourceProjects = recurring?.sourceProjects?.length
+        ? recurring.sourceProjects.map((p) => p.projectId)
+        : [projectId];
+
+      const res = await promoteRuleToMem0(engine.ctx, {
+        ruleId: rule.id,
+        text: cleanText,
+        sourceProjects,
+        confirmedByUser: true,
+        at: now(),
+      });
+      if (!res.ok) {
+        return res;
+      }
+      if (typeof engine.managedStore.markRulePromotedToMem0 === 'function') {
+        await engine.managedStore.markRulePromotedToMem0(projectId, rule.id, res, sourceProjects);
+      }
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ...res,
+        ruleId: rule.id,
+        sourceProjects,
+      };
+    },
+
+    async setMutePolicy(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const muted = body.muted !== false;
+      const res = await engine.managedStore.setRuleMutePolicy(projectId, {
+        key: optionalNonEmptyString(body.key, 'key') || '',
+        ruleId: optionalNonEmptyString(body.ruleId, 'ruleId') || '',
+        reason: optionalNonEmptyString(body.reason, 'reason') || '',
+        summary: optionalNonEmptyString(body.summary, 'summary') || '',
+        kind: body.kind === 'handoff' ? 'handoff' : 'reminder',
+        muted,
+      });
+      const privateNames = privateNamesForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: Boolean(res.ok),
+        key: res.key,
+        muted: Boolean(res.muted),
+        mutedRules: (res.mutedRules || []).map((m) => sanitizeMutedRuleForOverlay(m, privateNames)).filter(Boolean),
       };
     },
   };

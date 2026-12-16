@@ -1404,3 +1404,12 @@ export async function testDecisionEndpoint(config, opts = {}) {
     };
   }
 }
+
+/** Safe lookup for out-of-session LLM services on a Cordis context (gate X22). */
+export function resolveLlmServicesFromCtx(ctx) {
+  let llm = null;
+  let agentDefaultModel = null;
+  try { llm = ctx?.get?.('llm') ?? null; } catch { llm = null; }
+  try { agentDefaultModel = ctx?.get?.('agentDefaultModel') ?? null; } catch { agentDefaultModel = null; }
+  return { llm, agentDefaultModel };
+}
