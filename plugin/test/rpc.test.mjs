@@ -825,10 +825,13 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       });
       assert.equal(promoteCrossRes.ok, true, 'promoteRuleToMem0 digest must match getOverlayState even across inactive recurring peer names');
 
-      // R5 P1-1: path-like persisted names (/clients/ClientSecret, C:\clients\WinSecret) on inactive projects must also scrub extracted labels
+      // R5 P1-1 & R6 P1-1: path-like persisted names (/clients/ClientSecret, C:\clients\WinSecret, /clients/星河, C:\clients\星河, /clients/North  Star)
       for (const [idx, rawPathName, expectedLabel] of [
         ['4', '/clients/PathClientSecret', 'PathClientSecret'],
         ['5', 'C:\\clients\\PathWinSecret', 'PathWinSecret'],
+        ['6', '/clients/星河', '星河'],
+        ['7', 'C:\\clients\\星河', '星河'],
+        ['8', '/clients/North  Star', 'North Star'],
       ]) {
         const pidPathInactive = `p700000000000000${idx}`;
         writeFileSync(
@@ -853,6 +856,41 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       mem0Engine.dispose();
     } finally {
       rmSync(mem0Dir, { recursive: true, force: true });
+    }
+
+    // R6 P1-2: interleaved alias sessions A1(t=3, no docs) -> B1(t=2, has docs/.slate.json) -> A2(t=1, has docs/.slate.json) must pick B1, not A2
+    const aliasWtDir = mkdtempSync(join(tmpdir(), 'slate-rpc-alias-order-'));
+    try {
+      const a1 = join(aliasWtDir, 'A1');
+      const b1 = join(aliasWtDir, 'B1');
+      const a2 = join(aliasWtDir, 'A2');
+      for (const d of [a1, b1, a2]) mkdirSync(join(d, 'docs'), { recursive: true });
+      const makeSlateCfg = (name) => JSON.stringify({
+        version: 1,
+        paths: { spec: 'docs/SPEC.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/RULES.md' },
+        tag: name,
+      });
+      writeFileSync(join(b1, 'docs', '.slate.json'), makeSlateCfg('B1'));
+      writeFileSync(join(b1, 'AGENTS.md'), '# B1 marker\n');
+      writeFileSync(join(b1, 'docs', 'SPEC.md'), '<!-- slate:start -->\n- [confirmed] Spec in B1\n<!-- slate:end -->\n');
+      writeFileSync(join(a2, 'docs', '.slate.json'), makeSlateCfg('A2'));
+      writeFileSync(join(a2, 'docs', 'SPEC.md'), '<!-- slate:start -->\n- [confirmed] Spec in A2\n<!-- slate:end -->\n');
+      const pidA = 'p9000000000000001';
+      const pidB = 'p9000000000000002';
+      const aliasEngine = createSlateEngine({ get: () => undefined }, { dshHome: aliasWtDir, now: () => 1700000000000, setTimer: () => null });
+      await aliasEngine.managedStore.preloadAll();
+      await aliasEngine.managedStore.ensureProject(pidA, { name: 'alias-wt', aliases: [pidB] });
+      aliasEngine.projects.set(pidA, { name: 'alias-wt', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const rA1 = aliasEngine.index.ensure('sess-a1'); rA1.projectId = pidA; rA1.cwd = a1; rA1.updatedAt = 3000; rA1.hidden = false;
+      const rB1 = aliasEngine.index.ensure('sess-b1'); rB1.projectId = pidB; rB1.cwd = b1; rB1.updatedAt = 2000; rB1.hidden = false;
+      const rA2 = aliasEngine.index.ensure('sess-a2'); rA2.projectId = pidA; rA2.cwd = a2; rA2.updatedAt = 1000; rA2.hidden = false;
+
+      const prevAlias = await aliasEngine.endpoints.previewRepoDocsInit({ projectId: pidA, locale: 'en' });
+      assert.equal(prevAlias.ok, true);
+      assert.equal(prevAlias.scan.detectedFiles.includes('AGENTS.md'), true, 'previewRepoDocsInit must preserve global activity order across aliases and select B1 over A2');
+      aliasEngine.dispose();
+    } finally {
+      rmSync(aliasWtDir, { recursive: true, force: true });
     }
 
     // R3 P1-1: visible session vs newer hidden session worktrees must agree across getOverlayState, previewRepoDocsInit, and commitRepoDocsInit

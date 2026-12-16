@@ -761,22 +761,28 @@ export function createEngineEndpoints(engine) {
     }
     const storedProj = storedProjCache?.get?.(projectId) || null;
     const out = new Set();
+    const addNorm = (str) => {
+      if (!str) return;
+      out.add(str);
+      const collapsed = str.replace(/\s+/g, ' ').trim();
+      if (collapsed) out.add(collapsed);
+    };
     const push = (val) => {
       if (typeof val !== 'string' || !val.trim()) return;
       const trimmed = val.trim();
-      out.add(trimmed);
+      addNorm(trimmed);
       const label = ovSanitizeProjectLabel(trimmed);
-      if (label && label.length >= 3 && !GENERIC_PRIVATE_BASE_NAMES.has(label.toLowerCase())) {
-        out.add(label);
+      if (label && label.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(label.toLowerCase())) {
+        addNorm(label);
       }
     };
     const pushRoot = (rootPath) => {
       if (typeof rootPath !== 'string' || !rootPath.trim()) return;
       const clean = rootPath.trim();
-      out.add(clean);
+      addNorm(clean);
       const base = ovExtractFolderInfo(clean).folder || basename(clean.replace(/[\\/]+$/, ''));
       if (base && base.length >= 3 && !GENERIC_PRIVATE_BASE_NAMES.has(base.toLowerCase())) {
-        out.add(base);
+        addNorm(base);
       }
     };
     const projEntry = engine.projects?.get?.(projectId);
@@ -982,24 +988,22 @@ export function createEngineEndpoints(engine) {
     const { cwdsByPid = null, aliasCache = null, snapCache = null } = opts || {};
     const activeCwds = [];
     const resolvedTarget = engine.managedStore?.resolveId?.(projectId) || projectId;
-    if (cwdsByPid) {
-      const cacheCtx = { aliasCache, snapCache };
-      for (const [recPid, cwds] of cwdsByPid.entries()) {
-        if (recPid === projectId || (resolvedTarget && (engine.managedStore?.resolveId?.(recPid) || recPid) === resolvedTarget) || projectsShareIdentity(projectId, recPid, cacheCtx)) {
-          activeCwds.push(...cwds);
-        }
-      }
-    } else if (engine.index) {
-      const localCache = { aliasCache: aliasCache || new Map(), snapCache: snapCache || new Map() };
-      const sorted = [...engine.index.values()]
-        .filter((rec) => {
-          if (!rec || rec.hidden || !rec.cwd) return false;
-          if (rec.projectId === projectId) return true;
-          if (resolvedTarget && (engine.managedStore?.resolveId?.(rec.projectId) || rec.projectId) === resolvedTarget) return true;
-          return projectsShareIdentity(projectId, rec.projectId, localCache);
-        })
-        .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0));
-      for (const rec of sorted) {
+    const cacheCtx = { aliasCache: aliasCache || new Map(), snapCache: snapCache || new Map() };
+    const recs = cwdsByPid
+      ? (Array.isArray(cwdsByPid._sortedRecs)
+          ? cwdsByPid._sortedRecs
+          : [...cwdsByPid.entries()].flatMap(([recPid, cwds]) => cwds.map((cwd) => ({ projectId: recPid, cwd }))))
+      : (engine.index
+          ? [...engine.index.values()]
+              .filter((rec) => rec && !rec.hidden && rec.cwd)
+              .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0))
+          : []);
+    for (const rec of recs) {
+      if (
+        rec.projectId === projectId
+        || (resolvedTarget && (engine.managedStore?.resolveId?.(rec.projectId) || rec.projectId) === resolvedTarget)
+        || projectsShareIdentity(projectId, rec.projectId, cacheCtx)
+      ) {
         activeCwds.push(rec.cwd);
       }
     }
@@ -1090,7 +1094,10 @@ export function createEngineEndpoints(engine) {
 
   function buildVisibleCwdsByPid() {
     const out = new Map();
-    if (!engine.index) return out;
+    if (!engine.index) {
+      out._sortedRecs = [];
+      return out;
+    }
     const sorted = [...engine.index.values()]
       .filter((rec) => rec && !rec.hidden && rec.cwd && rec.projectId)
       .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0));
@@ -1099,6 +1106,7 @@ export function createEngineEndpoints(engine) {
       if (list) list.push(rec.cwd);
       else out.set(rec.projectId, [rec.cwd]);
     }
+    out._sortedRecs = sorted;
     return out;
   }
 
