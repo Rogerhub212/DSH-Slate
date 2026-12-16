@@ -652,3 +652,94 @@ test('Issue #62: getOverlayState projectsList resolves real names, root basename
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath, global disambiguation uniqueness, and O(N+M) scaling', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'slate-rpc-r2-'));
+  try {
+    const { createSlateEngine } = await import('../index.js');
+    const engine = createSlateEngine({ get: () => undefined }, { dshHome: dir, now: () => 1700000000000, setTimer: () => null });
+    await engine.managedStore.preloadAll();
+
+    const pidWinName = 'p2000000000000001';
+    const pidPosixName = 'p2000000000000002';
+    const pidUncName = 'p2000000000000003';
+    const pidDriveRoot = 'p2000000000000004';
+    const pidWinDocs = 'p2000000000000005';
+    const pidSame6A = 'p3000000001abcdef';
+    const pidSame6B = 'p3000000002abcdef';
+    const pidLiteralParent = 'p4000000000000001';
+    const pidPeerParent = 'p4000000000000002';
+    const pidPeerNoParent = 'p4000000000000003';
+
+    engine.projects.set(pidWinName, { name: 'C:\\Users\\bob\\win-app', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidPosixName, { name: '/Users/alice/posix-app', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidUncName, { name: '\\\\fileserver\\share\\unc-app', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidDriveRoot, { name: 'C:\\', kind: 'cwd', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidWinDocs, { kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidSame6A, { name: 'dup-6', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidSame6B, { name: 'dup-6', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidLiteralParent, { name: 'app (team)', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidPeerParent, { name: 'app', repoRoot: '/workspace/team/app', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidPeerNoParent, { name: 'app', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+
+    const origGetSnap = engine.managedStore.getSnapshot;
+    let snapCalls = 0;
+    engine.managedStore.getSnapshot = (pid) => {
+      snapCalls += 1;
+      if (pid === pidWinDocs) {
+        return { projectId: pidWinDocs, meta: { repoRoot: 'C:\\src\\web' }, docsPath: 'C:\\src\\web\\docs' };
+      }
+      return origGetSnap(pid);
+    };
+
+    const ov = await engine.endpoints.getOverlayState({ projectId: pidWinName });
+    const byId = new Map(ov.projects.map((p) => [p.projectId, p.name]));
+    assert.equal(byId.get(pidWinName), 'win-app');
+    assert.equal(byId.get(pidPosixName), 'posix-app');
+    assert.equal(byId.get(pidUncName), 'unc-app');
+    assert.equal(byId.get(pidDriveRoot), 'Project 000004');
+    assert.equal(byId.get(pidWinDocs), 'web', 'Windows docsPath must never resolve to host process CWD');
+    assert.equal(byId.get(pidLiteralParent), 'app (team)');
+    assert.notEqual(byId.get(pidPeerParent), 'app (team)', 'disambiguated name must not collide with literal project name');
+    assert.notEqual(byId.get(pidSame6A), byId.get(pidSame6B), 'projects sharing last-6-char ID must stay distinct');
+    assert.equal(new Set(ov.projects.map((p) => p.name)).size, ov.projects.length, 'all project display names are globally unique');
+    for (const p of ov.projects) {
+      assert.equal(p.name.includes('Users'), false, `name '${p.name}' must not leak OS user directory`);
+      assert.equal(p.name.includes('\\'), false, `name '${p.name}' must not contain backslash`);
+      assert.equal(p.name.includes('/'), false, `name '${p.name}' must not contain forward slash`);
+    }
+
+    // Performance regression test (P1-7): 50 named projects + 500 sessions must not scan O(N*M) getSnapshot
+    const perfEngine = createSlateEngine({ get: () => undefined }, { dshHome: dir, now: () => 1700000000000, setTimer: () => null });
+    await perfEngine.managedStore.preloadAll();
+    const origPerfSnap = perfEngine.managedStore.getSnapshot;
+    let perfSnapCalls = 0;
+    perfEngine.managedStore.getSnapshot = (pid) => {
+      perfSnapCalls += 1;
+      return origPerfSnap(pid);
+    };
+    for (let i = 0; i < 50; i += 1) {
+      const pid = `p500000000000${String(i).padStart(4, '0')}`;
+      perfEngine.projects.set(pid, { name: `proj-${i}`, kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    }
+    for (let s = 0; s < 500; s += 1) {
+      const pid = `p500000000000${String(s % 50).padStart(4, '0')}`;
+      const rec = perfEngine.index.ensure(`sess-${s}`);
+      rec.projectId = pid;
+      rec.cwd = `/tmp/proj-${s % 50}`;
+      rec.hidden = false;
+    }
+    perfSnapCalls = 0;
+    const perfOv = await perfEngine.endpoints.getOverlayState({ projectId: 'p5000000000000000' });
+    assert.equal(perfOv.projects.length, 50);
+    assert.ok(perfSnapCalls <= 60, `expected O(N) bounded getSnapshot calls (<=60, not O(N*M) 51k), got ${perfSnapCalls}`);
+
+    engine.dispose();
+    perfEngine.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

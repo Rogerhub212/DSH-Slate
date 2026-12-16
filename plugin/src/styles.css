@@ -2620,7 +2620,9 @@ body[data-ds-dark-theme] .sl-tab-icon-dark {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
+  min-width: 0;
 }
 
 .slate-learn-opt-title {
@@ -2650,7 +2652,8 @@ body[data-ds-dark-theme] .sl-tab-icon-dark {
   padding: 1px 6px;
   border-radius: 4px;
   font-weight: 500;
-  white-space: nowrap;
+  max-width: 100%;
+  white-space: normal;
   background: var(--dsw-alias-bg-layer-3, #ebebeb);
   color: var(--dsw-alias-label-secondary, #5c5c5c);
 }
@@ -2729,6 +2732,9 @@ body[data-ds-dark-theme] .sl-tab-icon-dark {
   border-radius: 7px;
   border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);
   background: var(--dsw-alias-bg-layer-1, #ffffff);
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
 }
 
 .slate-learn-manual-head {
@@ -2775,12 +2781,16 @@ body[data-ds-dark-theme] .sl-tab-icon-dark {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
+  min-width: 0;
 }
 
 .slate-learn-manual-btns {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .slate-learn-conf {
@@ -2793,12 +2803,21 @@ body[data-ds-dark-theme] .sl-tab-icon-dark {
 .slate-modal-bg {
   position: fixed;
   inset: 0;
+  box-sizing: border-box;
+  font-family: var(--dsw-font-family, -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif);
+  overflow-wrap: anywhere;
   background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.35));
   display: flex;
   align-items: center;
   justify-content: center;
   padding: 16px;
   z-index: 1200;
+}
+
+.slate-modal-bg *,
+.slate-modal-bg *::before,
+.slate-modal-bg *::after {
+  box-sizing: border-box;
 }
 
 .slate-modal {

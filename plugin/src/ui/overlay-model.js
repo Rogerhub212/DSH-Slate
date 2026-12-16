@@ -53,23 +53,61 @@ export function ovAnonymousProjectName(projectId, fallbackName = '') {
   return fallbackName || 'Project';
 }
 
+export function ovExtractFolderInfo(rawPath) {
+  if (typeof rawPath !== 'string') return { folder: '', parent: '' };
+  const trimmed = rawPath.trim();
+  if (!trimmed) return { folder: '', parent: '' };
+  const clean = trimmed.replace(/[\\/]+$/, '');
+  if (!clean || /^[A-Za-z]:$/.test(clean)) return { folder: '', parent: '' };
+  const isUnc = /^[\\/]{2}/.test(trimmed);
+  const parts = clean.split(/[\\/]+/).filter(Boolean);
+  const cleanParts = parts.filter((seg, idx) => {
+    if (idx === 0 && /^[A-Za-z]:$/.test(seg)) return false;
+    if (idx === 0 && seg === '~') return false;
+    return true;
+  });
+  if (isUnc && cleanParts.length <= 1) return { folder: '', parent: '' };
+  if (cleanParts.length === 0) return { folder: '', parent: '' };
+  const folder = cleanParts[cleanParts.length - 1] || '';
+  if (!folder || folder === '.' || folder === '..') return { folder: '', parent: '' };
+  const parentIdx = cleanParts.length - 2;
+  let parent = parentIdx >= 0 ? cleanParts[parentIdx] : '';
+  if (!parent || parent === '.' || parent === '..' || /^(?:users|home)$/i.test(parent)) {
+    parent = '';
+  } else if (isUnc && parentIdx === 0) {
+    parent = '';
+  } else if (parentIdx === 1 && /^(?:users|home)$/i.test(cleanParts[0])) {
+    parent = '';
+  }
+  return { folder, parent };
+}
+
+export function ovSanitizeProjectLabel(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/[\\/]/.test(trimmed) || /^[A-Za-z]:/.test(trimmed) || trimmed === '.' || trimmed === '..' || trimmed === '~') {
+    return ovExtractFolderInfo(trimmed).folder;
+  }
+  return trimmed;
+}
+
 export function ovProjectDisplayName({ projectId = null, snapshot = null, overlayState = null, fallbackName = '' } = {}) {
   const pid = projectId || overlayState?.projectId || null;
   if (pid && Array.isArray(overlayState?.projects)) {
     const op = overlayState.projects.find((p) => p && p.projectId === pid);
-    if (op && typeof op.name === 'string' && op.name.trim()) {
-      return op.name.trim();
-    }
+    const opName = ovSanitizeProjectLabel(op?.name);
+    if (opName) return opName;
   }
   const latest = snapshot?.latestHandoff;
-  if (pid && latest && latest.projectId === pid && typeof latest.projectLabel === 'string' && latest.projectLabel.trim()) {
-    return latest.projectLabel.trim();
+  if (pid && latest && latest.projectId === pid) {
+    const latestName = ovSanitizeProjectLabel(latest.projectLabel);
+    if (latestName) return latestName;
   }
   if (pid && pid !== 'unassigned' && Array.isArray(snapshot?.projects)) {
     const sp = snapshot.projects.find((p) => p && p.projectId === pid);
-    if (sp && typeof sp.name === 'string' && sp.name.trim()) {
-      return sp.name.trim();
-    }
+    const spName = ovSanitizeProjectLabel(sp?.name);
+    if (spName) return spName;
   }
   if (pid) {
     return ovAnonymousProjectName(pid, fallbackName);

@@ -615,6 +615,7 @@ function SlateStatusOverlay({
   const modalOpenRef = React.useRef(false);
   const archiveModalOpenRef = React.useRef(false);
   const initModalOpenRef = React.useRef(false);
+  const initWritingRef = React.useRef(false);
   const reqSeqRef = React.useRef(0);
   const initReqSeqRef = React.useRef(0);
   const archiveReqSeqRef = React.useRef(0);
@@ -626,6 +627,7 @@ function SlateStatusOverlay({
   modalOpenRef.current = modalOpen;
   archiveModalOpenRef.current = archiveModalOpen;
   initModalOpenRef.current = initModalOpen;
+  initWritingRef.current = initWriting;
 
   const resetProjectEphemeralState = React.useCallback((nextPid) => {
     projectEpochRef.current += 1;
@@ -751,7 +753,7 @@ function SlateStatusOverlay({
         return;
       }
       if (initModalOpenRef.current) {
-        setInitModalOpen(false);
+        if (!initWritingRef.current) setInitModalOpen(false);
         return;
       }
       if (modalOpenRef.current) {

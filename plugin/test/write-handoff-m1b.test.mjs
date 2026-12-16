@@ -808,6 +808,7 @@ test('review regressions P0-2/P1-8/P1-9/P1-10/P1-11: cross-project isolation, gi
     assert.equal(overlay.projects.find((p) => p.projectId === pidA)?.name, 'SecretClientRepo', 'Issue #62: overlay.projects displays real project name');
     const serialized = JSON.stringify(overlay);
     assert.equal(serialized.includes('/Users/alice'), false);
+    assert.equal(serialized.includes('C:\\\\Users\\\\bob'), false);
     assert.equal(serialized.includes('C:\\Users\\bob'), false);
     assert.equal(serialized.includes('sk-secret1234567890abcd'), false);
     const bodySerialized = JSON.stringify({

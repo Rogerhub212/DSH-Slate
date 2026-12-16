@@ -16,6 +16,7 @@ import { snapshotSettings } from './settings.js';
 import { RATIO_SHOW_MIN, RATIO_RED_MIN } from './interop.js';
 import { UNASSIGNED_ID } from './identity.js';
 import { stripHostTempPaths } from './redact.js';
+import { ovSanitizeProjectLabel } from './ui/overlay-model.js';
 
 export const SNAPSHOT_MAX_BYTES = 64 * 1024;
 export const PUSH_COALESCE_MS = 250;
@@ -210,7 +211,7 @@ export function buildSnapshotBody(input) {
     const effectiveMode = unassigned ? 'general' : (pMeta.effectiveMode === 'general' ? 'general' : (mode === 'general' ? 'general' : (mode === 'code' ? 'code' : detectedMode)));
     projects.push({
       projectId,
-      name: unassigned ? '' : String(meta.name || ''),
+      name: unassigned ? '' : ovSanitizeProjectLabel(String(meta.name || '')),
       kind: unassigned ? 'unassigned' : (meta.kind || 'cwd'),
       revision: unassigned ? 0 : (Number.isInteger(meta.revision) ? meta.revision : 0),
       background: null,
@@ -241,9 +242,9 @@ export function buildSnapshotBody(input) {
   };
   if (input.latestHandoff && typeof input.latestHandoff === 'object' && input.latestHandoff.id) {
     const pid = String(input.latestHandoff.projectId || '');
-    const explicitLabel = typeof input.latestHandoff.projectLabel === 'string' ? input.latestHandoff.projectLabel.trim() : '';
-    const projectEntry = pid && projects instanceof Map ? projects.get(pid) : null;
-    const projectName = typeof projectEntry?.name === 'string' ? projectEntry.name.trim() : '';
+    const explicitLabel = ovSanitizeProjectLabel(input.latestHandoff.projectLabel);
+    const projectEntry = pid && input.projects instanceof Map ? input.projects.get(pid) : null;
+    const projectName = ovSanitizeProjectLabel(projectEntry?.name);
     body.latestHandoff = {
       id: String(input.latestHandoff.id),
       projectId: pid,

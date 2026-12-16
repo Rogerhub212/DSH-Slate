@@ -642,4 +642,4 @@ function apply(ctx) {
   SLATE_M4.mountSlateSettings(ctx, { feed, callRpc, api, openSession, getLocale, subscribeLocale });
 }
 
-module.exports = { name, inject, apply };
+module.exports = { name, inject, apply, renderInBodyPortal };

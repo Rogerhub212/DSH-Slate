@@ -814,6 +814,7 @@ async function main() {
               ],
             };
           } else if (endpoint === 'commitRepoDocsInit') {
+            await new Promise((r) => setTimeout(r, 250));
             assert.equal(payload?.progressStrategy, 'migrate-to-docs', `${combo}: commitRepoDocsInit must submit normalized preview progressStrategy`);
             st.docsDetected = true;
             st.docsPaths = { spec: 'docs/SPEC.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/RULES.md' };
@@ -956,8 +957,33 @@ async function main() {
         const modal = page.locator('[data-slate-doc-modal]');
         await modal.waitFor({ state: 'visible', timeout: 3000 });
         await page.waitForTimeout(100);
-        const modalFocused = await page.evaluate(() => Boolean(document.querySelector('[data-slate-doc-modal]')?.contains(document.activeElement)));
-        assert.equal(modalFocused, true, `${combo}: modal moves focus inside on open`);
+        const modalCheck = await page.evaluate(() => {
+          const bd = document.querySelector('[data-slate-doc-modal]');
+          const r = bd?.getBoundingClientRect();
+          const modalBox = bd?.querySelector('.sl-ov-modal');
+          const bg = modalBox ? getComputedStyle(modalBox).backgroundColor : '';
+          return {
+            inBody: bd?.parentElement === document.body,
+            left: r?.left ?? -1,
+            top: r?.top ?? -1,
+            width: r?.width ?? 0,
+            height: r?.height ?? 0,
+            vw: window.innerWidth,
+            vh: window.innerHeight,
+            darkAttr: document.body.hasAttribute('data-ds-dark-theme'),
+            bg,
+            focused: Boolean(bd?.contains(document.activeElement)),
+          };
+        });
+        assert.equal(modalCheck.inBody, true, `${combo}: doc modal portaled to document.body`);
+        assert.ok(modalCheck.left <= 1 && modalCheck.top <= 1, `${combo}: backdrop starts at viewport origin`);
+        assert.ok(Math.abs(modalCheck.width - modalCheck.vw) <= 2 && Math.abs(modalCheck.height - modalCheck.vh) <= 2, `${combo}: backdrop covers full viewport`);
+        assert.equal(modalCheck.darkAttr, theme === 'dark', `${combo}: body dark theme attribute matches`);
+        assert.equal(modalCheck.focused, true, `${combo}: modal moves focus inside on open`);
+        await modal.locator('.sl-ov-modal-title').click();
+        await page.waitForTimeout(100);
+        assert.equal(await modal.count(), 1, `${combo}: inside-click keeps modal open`);
+        assert.equal(await ov.count(), 1, `${combo}: inside-click on portaled modal keeps overlay open`);
         await modal.locator('[data-slate-modal-sec="decision"]').click();
         await page.waitForTimeout(100);
         await page.keyboard.press('Escape');
@@ -995,6 +1021,8 @@ async function main() {
         const initModal = page.locator('[data-slate-init-modal]');
         await initModal.waitFor({ state: 'visible', timeout: 3000 });
         await initModal.locator('[data-slate-init-confirm]').click();
+        await page.keyboard.press('Escape');
+        assert.equal(await initModal.count(), 1, `${combo}: Escape does not close init modal while writing`);
         await initModal.waitFor({ state: 'detached', timeout: 3000 });
 
         await setTab('docs');
@@ -1094,6 +1122,53 @@ async function main() {
             await bar.locator('[data-slate-discard]').click();
             await bar.waitFor({ state: 'detached', timeout: 3000 });
           }
+          // Narrow container check simulating Timeline sidebar open (viewport 1280px, container 220px)
+          await page.setViewportSize({ width: 1280, height: 900 });
+          await page.waitForTimeout(200);
+          const activeStop = sp.locator('[data-slate-remind] .slate-step[data-level="active"]');
+          if ((await activeStop.count()) > 0 && !(await activeStop.isDisabled())) {
+            await activeStop.click();
+          }
+          const manualToggle = sp.locator('[data-slate-learn-manual-toggle]');
+          if ((await manualToggle.count()) > 0 && (await manualToggle.getAttribute('aria-expanded')) !== 'true') {
+            await manualToggle.click();
+          }
+          await seconds.first().click();
+          await bar.waitFor({ timeout: 3000 });
+          await sp.evaluate((el) => {
+            const parent = el.parentElement;
+            if (parent) {
+              parent.dataset.prevWidth = parent.style.width || '';
+              parent.dataset.prevMaxWidth = parent.style.maxWidth || '';
+              parent.style.width = '220px';
+              parent.style.maxWidth = '220px';
+            }
+          });
+          await page.waitForTimeout(200);
+          const narrowCheck = await sp.evaluate((el) => {
+            const pr = el.getBoundingClientRect();
+            const overflows = [];
+            for (const child of el.querySelectorAll('.slate-card, .slate-steps, .slate-step, .slate-savebar, .slate-learn-manual, .slate-learn-manual-btns, .slate-wake-row')) {
+              const cs = getComputedStyle(child);
+              if (cs.display === 'none' || cs.visibility === 'hidden') continue;
+              const cr = child.getBoundingClientRect();
+              if (cr.width > 0 && cr.right > pr.right + 1.5) {
+                overflows.push(`${child.className} (+${Math.round(cr.right - pr.right)}px)`);
+              }
+            }
+            return { scrollDiff: el.scrollWidth - el.clientWidth, overflows };
+          });
+          assert.ok(narrowCheck.scrollDiff <= 1, `[${combo}] narrow 220px settings scroll overflow: ${narrowCheck.scrollDiff}`);
+          assert.deepEqual(narrowCheck.overflows, [], `[${combo}] narrow 220px settings child overflows`);
+          await sp.evaluate((el) => {
+            const parent = el.parentElement;
+            if (parent) {
+              parent.style.width = parent.dataset.prevWidth || '';
+              parent.style.maxWidth = parent.dataset.prevMaxWidth || '';
+            }
+          });
+          await bar.locator('[data-slate-discard]').click();
+          await bar.waitFor({ state: 'detached', timeout: 3000 });
           pass(`${combo}: settings page save bar at 1600/800/400/360 px`);
         }
 

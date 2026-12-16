@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -217,6 +218,20 @@ test('snapshot.js attaches latestHandoff only when provided', () => {
     at: new Date(now).toISOString(),
     backfilled: true,
   });
+  const withRealName = buildSnapshotBody({
+    records: [],
+    extraProjectIds: ['p_win_987654'],
+    projects: new Map([['p_web_654321', { name: 'web', kind: 'git' }], ['p_win_987654', { name: 'C:\\Users\\bob\\win-repo', kind: 'git' }]]),
+    settings: { ...DEFAULT_SETTINGS },
+    capabilities: {},
+    now,
+    reconciledAt: now,
+    eventAt: now,
+    latestHandoff: { id: 'ho_web', projectId: 'p_web_654321', sessionId: 's2', at: now, backfilled: false },
+  });
+  assert.equal(withRealName.latestHandoff.projectLabel, 'web');
+  assert.equal(withRealName.projects.find((p) => p.projectId === 'p_win_987654')?.name, 'win-repo');
+
   assert.deepEqual(withHandoff.m1Attention, { pendingEdits: 2, conflicts: 1, unsyncedBackfills: 1, total: 4 });
   assert.equal(dockM1AttentionCount(withHandoff), 4);
   const withExternal = buildSnapshotBody({
@@ -333,10 +348,89 @@ test('Issue #62: overlay-model display names & client body portal fallback', asy
     'fallback-beta'
   );
 
-  // When ReactDOM.createPortal / document.body are absent (SSR/unit tests), renderInBodyPortal returns the node cleanly.
-  assert.ok(clientSrcForPortalTest(await readFile(join(root, 'src', 'client.js'), 'utf8')));
-});
+  const pathLikeSnap = {
+    projects: [
+      { projectId: 'p-win', name: 'C:\\Users\\bob\\win-app' },
+      { projectId: 'p-posix', name: '/Users/alice/posix-app' },
+      { projectId: 'p-unc', name: '\\\\fileserver\\share\\unc-app' },
+      { projectId: 'p_root_123456', name: 'C:\\' },
+    ],
+    latestHandoff: { projectId: 'p-posix', projectLabel: '/Users/alice/posix-handoff' },
+  };
+  assert.equal(ovProjectDisplayName({ projectId: 'p-win', snapshot: pathLikeSnap, overlayState: null }), 'win-app');
+  assert.equal(ovProjectDisplayName({ projectId: 'p-posix', snapshot: pathLikeSnap, overlayState: null }), 'posix-handoff');
+  assert.equal(ovProjectDisplayName({ projectId: 'p-unc', snapshot: pathLikeSnap, overlayState: null }), 'unc-app');
+  assert.equal(ovProjectDisplayName({ projectId: 'p_root_123456', snapshot: pathLikeSnap, overlayState: null }), 'Project 123456');
 
-function clientSrcForPortalTest(src) {
-  return src.includes('renderInBodyPortal') && src.includes('createPortal');
-}
+  // Execute the built lib/client.js factory directly and exercise all 5 renderInBodyPortal cases.
+  execFileSync(process.execPath, [join(root, 'scripts', 'build.mjs')], { stdio: 'pipe' });
+  const builtClient = await readFile(join(root, 'lib', 'client.js'), 'utf8');
+  let loadedModule = null;
+  new Function('window', builtClient)({
+    __ModuleLoader__: { load(def) { loadedModule = def; } },
+  });
+  assert.ok(loadedModule && typeof loadedModule.factory === 'function');
+
+  const reactStub = {
+    createElement: () => null,
+    useCallback: (fn) => fn,
+    useEffect: () => {},
+    useMemo: (fn) => fn(),
+    useRef: (v) => ({ current: v }),
+    useState: (v) => [v, () => {}],
+  };
+  const fakeNode = { $$typeof: 'node', kind: 'modal' };
+  const prevDoc = globalThis.document;
+  const prevReactDOM = globalThis.ReactDOM;
+  try {
+    // 1. require('react-dom') throws and no global ReactDOM -> returns node as-is
+    delete globalThis.ReactDOM;
+    globalThis.document = { body: { tagName: 'BODY' } };
+    const modThrow = loadedModule.factory((m) => {
+      if (m === 'react') return reactStub;
+      throw new Error(`missing ${m}`);
+    });
+    assert.strictEqual(modThrow.renderInBodyPortal(fakeNode), fakeNode);
+
+    // 2. react-dom has no createPortal -> returns node as-is
+    const modNoFn = loadedModule.factory((m) => (m === 'react' ? reactStub : {}));
+    assert.strictEqual(modNoFn.renderInBodyPortal(fakeNode), fakeNode);
+
+    // 3. document or document.body missing -> returns node as-is
+    const portalCalls = [];
+    const portalMarker = { portal: true };
+    const modValid = loadedModule.factory((m) => (
+      m === 'react'
+        ? reactStub
+        : { createPortal: (n, container) => { portalCalls.push([n, container]); return portalMarker; } }
+    ));
+    delete globalThis.document;
+    assert.strictEqual(modValid.renderInBodyPortal(fakeNode), fakeNode);
+    globalThis.document = {};
+    assert.strictEqual(modValid.renderInBodyPortal(fakeNode), fakeNode);
+
+    // 4. Valid document.body + react-dom createPortal -> portals to document.body
+    const fakeBody = { tagName: 'BODY' };
+    globalThis.document = { body: fakeBody };
+    assert.strictEqual(modValid.renderInBodyPortal(fakeNode), portalMarker);
+    assert.equal(portalCalls.length, 1);
+    assert.strictEqual(portalCalls[0][0], fakeNode);
+    assert.strictEqual(portalCalls[0][1], fakeBody);
+
+    // 5. Fallback to globalThis.ReactDOM.createPortal when require('react-dom') throws
+    const globalCalls = [];
+    const globalMarker = { globalPortal: true };
+    globalThis.ReactDOM = {
+      createPortal: (n, container) => { globalCalls.push([n, container]); return globalMarker; },
+    };
+    assert.strictEqual(modThrow.renderInBodyPortal(fakeNode), globalMarker);
+    assert.equal(globalCalls.length, 1);
+    assert.strictEqual(globalCalls[0][0], fakeNode);
+    assert.strictEqual(globalCalls[0][1], fakeBody);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+    if (prevReactDOM === undefined) delete globalThis.ReactDOM;
+    else globalThis.ReactDOM = prevReactDOM;
+  }
+});

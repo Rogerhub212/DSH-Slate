@@ -12,7 +12,7 @@
  * (`getState`, `updateGoal`, `createTask`, …), returns `slate/unknown-endpoint`.
  */
 
-import { basename, dirname } from 'node:path';
+import { basename, dirname, posix, win32 } from 'node:path';
 import { createSingleFlight } from './single-flight.js';
 import { DEFAULT_SETTINGS, snapshotSettings } from './settings.js';
 import { archivedSessionIds, getLiveSession, listHostSessions } from './discovery.js';
@@ -28,7 +28,7 @@ import { sanitizeExternalEdits } from './docs/managed-store.js';
 import { resolveWorkspaceRepoRoot } from './docs/repo-docs.js';
 import { emitDecisionSuperseded, sanitizeExportText } from './slate-context.js';
 import { interopContracts, parseArchiveRef, promoteRuleToMem0, readStrataArchive } from './interop.js';
-import { ovTextDigest } from './ui/overlay-model.js';
+import { ovExtractFolderInfo, ovSanitizeProjectLabel, ovTextDigest } from './ui/overlay-model.js';
 import { detectParallelFileConflicts, isConflictDismissed } from './handoff/brief.js';
 import { TURN_NOTICE_MAX_CHARS } from './remind/deliver.js';
 
@@ -742,8 +742,20 @@ export function createEngineEndpoints(engine) {
     'test', 'tests', 'dev', 'dist', 'build', 'lib', 'web', 'pkg', 'var', 'opt',
   ]);
 
-  function privateNamesForProject(projectId, meta = null) {
-    const storeMeta = meta || engine.managedStore?.getSnapshot?.(projectId)?.meta || null;
+  function privateNamesForProject(projectId, meta = null, snapCache = null) {
+    let storeMeta = meta;
+    if (!storeMeta) {
+      let snap;
+      if (snapCache) {
+        if (!snapCache.has(projectId)) {
+          snapCache.set(projectId, engine.managedStore?.getSnapshot?.(projectId) || null);
+        }
+        snap = snapCache.get(projectId);
+      } else {
+        snap = engine.managedStore?.getSnapshot?.(projectId);
+      }
+      storeMeta = snap?.meta || null;
+    }
     const out = new Set();
     const push = (val) => {
       if (typeof val === 'string' && val.trim()) out.add(val.trim());
@@ -797,24 +809,41 @@ export function createEngineEndpoints(engine) {
     return known;
   }
 
-  function aliasesSetOf(projectId) {
+  function aliasesSetOf(projectId, snapCache = null) {
     const out = new Set();
     if (!projectId) return out;
     out.add(projectId);
     const resolved = engine.managedStore?.resolveId?.(projectId);
     if (resolved) out.add(resolved);
     for (const a of engine.identity?.aliasesOf?.(projectId) || []) out.add(a);
-    const snap = engine.managedStore?.getSnapshot?.(projectId);
+    let snap;
+    if (snapCache) {
+      if (!snapCache.has(projectId)) {
+        snapCache.set(projectId, engine.managedStore?.getSnapshot?.(projectId) || null);
+      }
+      snap = snapCache.get(projectId);
+    } else {
+      snap = engine.managedStore?.getSnapshot?.(projectId);
+    }
     if (snap?.projectId) out.add(snap.projectId);
     for (const a of snap?.meta?.aliases || []) out.add(a);
     return out;
   }
 
-  function projectsShareIdentity(pidA, pidB) {
+  function projectsShareIdentity(pidA, pidB, cache = null) {
     if (!pidA || !pidB) return false;
     if (pidA === pidB) return true;
-    const setA = aliasesSetOf(pidA);
-    const setB = aliasesSetOf(pidB);
+    const getSet = (pid) => {
+      if (cache?.aliasCache) {
+        if (!cache.aliasCache.has(pid)) {
+          cache.aliasCache.set(pid, aliasesSetOf(pid, cache.snapCache || null));
+        }
+        return cache.aliasCache.get(pid);
+      }
+      return aliasesSetOf(pid, cache?.snapCache || null);
+    };
+    const setA = getSet(pidA);
+    const setB = getSet(pidB);
     for (const id of setA) if (setB.has(id)) return true;
     return false;
   }
@@ -827,8 +856,10 @@ export function createEngineEndpoints(engine) {
     const resolved = engine.managedStore?.resolveId?.(pid) || pid;
     if (engine.managedStore?.getSnapshot?.(resolved)) return resolved;
     const known = knownProjectIdsSet();
+    if (known.has(pid) || known.has(resolved)) return resolved;
+    const cache = { aliasCache: new Map(), snapCache: new Map() };
     for (const candidate of known) {
-      if (projectsShareIdentity(pid, candidate)) return resolved;
+      if (projectsShareIdentity(pid, candidate, cache)) return resolved;
     }
     throw rpcError('slate/invalid-project', 'Unknown project');
   }
@@ -861,11 +892,38 @@ export function createEngineEndpoints(engine) {
     return raw.length > 6 ? `Project ${raw.slice(-6)}` : 'Project';
   }
 
-  function resolveProjectRepoRoot(projectId, state = null, snap = null) {
+  function crossDirname(rawPath) {
+    if (typeof rawPath !== 'string') return '';
+    const trimmed = rawPath.trim();
+    if (!trimmed) return '';
+    if (/^[A-Za-z]:[\\/]?/.test(trimmed) || trimmed.startsWith('\\\\') || trimmed.includes('\\')) {
+      const d = win32.dirname(trimmed);
+      return d && d !== '.' && d !== '..' ? d : '';
+    }
+    const d = posix.dirname(trimmed);
+    return d && d !== '.' && d !== '..' ? d : '';
+  }
+
+  function resolveProjectRepoRoot(projectId, state = null, snap = null, opts = {}) {
+    const { cwdsByPid = null, aliasCache = null, snapCache = null } = opts || {};
     const activeCwds = [];
-    if (engine.index) {
+    const resolvedTarget = engine.managedStore?.resolveId?.(projectId) || projectId;
+    if (cwdsByPid) {
+      const cacheCtx = { aliasCache, snapCache };
+      for (const [recPid, cwds] of cwdsByPid.entries()) {
+        if (recPid === projectId || (resolvedTarget && (engine.managedStore?.resolveId?.(recPid) || recPid) === resolvedTarget) || projectsShareIdentity(projectId, recPid, cacheCtx)) {
+          activeCwds.push(...cwds);
+        }
+      }
+    } else if (engine.index) {
+      const localCache = { aliasCache: aliasCache || new Map(), snapCache: snapCache || new Map() };
       const sorted = [...engine.index.values()]
-        .filter((rec) => rec && rec.cwd && projectsShareIdentity(projectId, rec.projectId))
+        .filter((rec) => {
+          if (!rec || !rec.cwd) return false;
+          if (rec.projectId === projectId) return true;
+          if (resolvedTarget && (engine.managedStore?.resolveId?.(rec.projectId) || rec.projectId) === resolvedTarget) return true;
+          return projectsShareIdentity(projectId, rec.projectId, localCache);
+        })
         .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0));
       for (const rec of sorted) {
         activeCwds.push(rec.cwd);
@@ -878,7 +936,7 @@ export function createEngineEndpoints(engine) {
     const fromRoots = typeof engine.projectRootsOf === 'function' ? (engine.projectRootsOf(projectId) || []) : [];
     const preferred = typeof state?.meta?.repoRoot === 'string' && state.meta.repoRoot.trim()
       ? state.meta.repoRoot.trim()
-      : (typeof snap?.docsPath === 'string' && snap.docsPath.trim() ? dirname(snap.docsPath.trim()) : '');
+      : (typeof snap?.docsPath === 'string' && snap.docsPath.trim() ? crossDirname(snap.docsPath.trim()) : '');
     return resolveWorkspaceRepoRoot({
       cwd: primaryCwd,
       roots: idRoots,
@@ -887,82 +945,202 @@ export function createEngineEndpoints(engine) {
     });
   }
 
-  function safeFolderLabel(rootPath) {
-    if (typeof rootPath !== 'string') return { folder: '', parent: '' };
-    const clean = rootPath.trim().replace(/[\\/]+$/, '');
-    if (!clean || /^[A-Za-z]:$/.test(clean)) return { folder: '', parent: '' };
-    const parts = clean.split(/[\\/]+/).filter(Boolean);
-    const cleanParts = parts.filter((seg, idx) => !(idx === 0 && /^[A-Za-z]:$/.test(seg)));
-    if (cleanParts.length === 0) return { folder: '', parent: '' };
-    const folder = cleanParts[cleanParts.length - 1] || '';
-    const parentRaw = cleanParts.length >= 2 ? cleanParts[cleanParts.length - 2] : '';
-    const parent = parentRaw && !/^(?:users|home)$/i.test(parentRaw) ? parentRaw : '';
-    return { folder, parent };
-  }
-
   function disambiguateProjectEntries(entries) {
-    const counts = new Map();
+    const baseCounts = new Map();
     for (const item of entries) {
-      if (item.isFallback) continue;
-      counts.set(item.baseName, (counts.get(item.baseName) || 0) + 1);
+      baseCounts.set(item.baseName, (baseCounts.get(item.baseName) || 0) + 1);
     }
     const groups = new Map();
     for (const item of entries) {
-      if (!item.isFallback && (counts.get(item.baseName) || 0) > 1) {
+      if (!item.isFallback && (baseCounts.get(item.baseName) || 0) > 1) {
         if (!groups.has(item.baseName)) groups.set(item.baseName, []);
         groups.get(item.baseName).push(item);
       }
     }
-    return entries.map((item) => {
-      if (item.isFallback || (counts.get(item.baseName) || 0) <= 1) {
-        return { ...item, name: item.baseName };
+    const allBaseNames = new Set(entries.map((e) => e.baseName));
+    const claimed = new Set();
+    const provisional = new Array(entries.length);
+    for (let i = 0; i < entries.length; i += 1) {
+      const item = entries[i];
+      if ((baseCounts.get(item.baseName) || 0) === 1) {
+        provisional[i] = item.baseName;
+        claimed.add(item.baseName);
       }
-      const peers = groups.get(item.baseName) || [];
-      const parentUnique = Boolean(
-        item.parent
-        && peers.filter((p) => p.parent === item.parent).length === 1
-      );
-      if (parentUnique) {
-        return { ...item, name: `${item.baseName} (${item.parent})` };
+    }
+    for (let i = 0; i < entries.length; i += 1) {
+      if (provisional[i] !== undefined) continue;
+      const item = entries[i];
+      const peers = (!item.isFallback ? groups.get(item.baseName) : null) || [];
+      if (!item.isFallback && item.parent) {
+        const parentUnique = peers.filter((p) => p.parent === item.parent).length === 1;
+        const candidate = `${item.baseName} (${item.parent})`;
+        if (parentUnique && !allBaseNames.has(candidate) && !claimed.has(candidate)) {
+          provisional[i] = candidate;
+          claimed.add(candidate);
+          continue;
+        }
       }
-      const short4 = item.projectId.slice(-4);
-      const short4Unique = peers.filter((p) => p.projectId.slice(-4) === short4).length === 1;
-      const suffix = short4Unique ? short4 : item.projectId.slice(-6);
-      return { ...item, name: `${item.baseName} (${suffix})` };
-    });
+      const pid = String(item.projectId || '');
+      const lengths = [4, 6, 8, 12, pid.length].filter((n, idx, arr) => n > 0 && arr.indexOf(n) === idx);
+      let chosen = '';
+      for (const len of lengths) {
+        const suffix = pid.slice(-len);
+        const candidate = `${item.baseName} (${suffix})`;
+        const peerSharesSuffix = peers.some((p) => p !== item && String(p.projectId || '').slice(-len) === suffix);
+        if (!peerSharesSuffix && !allBaseNames.has(candidate) && !claimed.has(candidate)) {
+          chosen = candidate;
+          break;
+        }
+      }
+      if (!chosen) {
+        for (const len of lengths) {
+          const candidate = `${item.baseName} (${pid.slice(-len)})`;
+          if (!allBaseNames.has(candidate) && !claimed.has(candidate)) {
+            chosen = candidate;
+            break;
+          }
+        }
+      }
+      if (!chosen) {
+        let n = 2;
+        while (claimed.has(`${item.baseName} (#${n})`)) n += 1;
+        chosen = `${item.baseName} (#${n})`;
+      }
+      provisional[i] = chosen;
+      claimed.add(chosen);
+    }
+    return entries.map((item, i) => ({ projectId: item.projectId, name: provisional[i] }));
   }
 
-  async function resolveProjectDisplayEntries(projectIds) {
+  async function resolveProjectDisplayEntries(projectIds, opts = {}) {
     const raw = [];
+    const snapCache = opts.snapCache || new Map();
+    const aliasCache = opts.aliasCache || new Map();
+    const getCachedSnap = (pid) => {
+      if (!snapCache.has(pid)) {
+        snapCache.set(pid, engine.managedStore?.getSnapshot?.(pid) || null);
+      }
+      return snapCache.get(pid);
+    };
+
     for (const pid of projectIds) {
-      const snap = engine.managedStore?.getSnapshot?.(pid) || null;
       const projEntry = engine.projects?.get?.(pid) || null;
-      let explicitName = typeof projEntry?.name === 'string' ? projEntry.name.trim() : '';
+      const rawProjName = typeof projEntry?.name === 'string' ? projEntry.name.trim() : '';
+      let explicitName = ovSanitizeProjectLabel(rawProjName);
+      let explicitParent = rawProjName && explicitName !== rawProjName ? ovExtractFolderInfo(rawProjName).parent : '';
       let storedProj = null;
-      if (typeof engine.store?.readProject === 'function') {
-        storedProj = await engine.store.readProject(pid).catch(() => null);
+      let snap = null;
+
+      if (!explicitName) {
+        if (typeof engine.store?.readProject === 'function') {
+          storedProj = await engine.store.readProject(pid).catch(() => null);
+        }
+        const rawStoredName = typeof storedProj?.name === 'string' ? storedProj.name.trim() : '';
+        explicitName = ovSanitizeProjectLabel(rawStoredName);
+        if (rawStoredName && explicitName !== rawStoredName) {
+          explicitParent = ovExtractFolderInfo(rawStoredName).parent;
+        }
       }
-      if (!explicitName && typeof storedProj?.name === 'string' && storedProj.name.trim()) {
-        explicitName = storedProj.name.trim();
+      if (!explicitName) {
+        snap = getCachedSnap(pid);
+        const rawSnapName = typeof snap?.meta?.name === 'string' ? snap.meta.name.trim() : '';
+        explicitName = ovSanitizeProjectLabel(rawSnapName);
+        if (rawSnapName && explicitName !== rawSnapName) {
+          explicitParent = ovExtractFolderInfo(rawSnapName).parent;
+        }
       }
-      if (!explicitName && typeof snap?.meta?.name === 'string' && snap.meta.name.trim()) {
-        explicitName = snap.meta.name.trim();
-      }
-      const fallbackRoot = [
+
+      const quickRoot = [
         projEntry?.repoRoot,
         projEntry?.root,
         storedProj?.repoRoot,
         storedProj?.root,
         snap?.meta?.repoRoot,
         snap?.meta?.root,
-        typeof engine.projectRootsOf === 'function' ? (engine.projectRootsOf(pid) || [])[0] : '',
       ].find((v) => typeof v === 'string' && v.trim())?.trim() || '';
-      const resolvedRoot = resolveProjectRepoRoot(pid, null, snap) || fallbackRoot;
-      const { folder, parent } = safeFolderLabel(resolvedRoot);
-      const baseName = explicitName || folder || anonymousProjectLabel(pid);
-      const isFallback = !explicitName && !folder;
-      raw.push({ projectId: pid, baseName, parent, isFallback });
+      const quickInfo = ovExtractFolderInfo(quickRoot);
+      raw.push({
+        projectId: pid,
+        projEntry,
+        storedProj,
+        snap,
+        hasSnap: snap !== null,
+        baseName: explicitName || quickInfo.folder || '',
+        parent: explicitParent || quickInfo.parent || '',
+        isFallback: false,
+      });
     }
+
+    const countsBefore = new Map();
+    for (const item of raw) {
+      if (item.baseName) countsBefore.set(item.baseName, (countsBefore.get(item.baseName) || 0) + 1);
+    }
+    const needsLookup = raw.some((item) => !item.baseName || ((countsBefore.get(item.baseName) || 0) > 1 && !item.parent));
+
+    let cwdsByPid = null;
+    if (needsLookup && engine.index) {
+      cwdsByPid = new Map();
+      const sorted = [...engine.index.values()]
+        .filter((rec) => rec && rec.cwd && rec.projectId)
+        .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0));
+      for (const rec of sorted) {
+        const list = cwdsByPid.get(rec.projectId);
+        if (list) list.push(rec.cwd);
+        else cwdsByPid.set(rec.projectId, [rec.cwd]);
+      }
+    }
+
+    const hydrateRoot = (item) => {
+      const snap = item.hasSnap ? item.snap : getCachedSnap(item.projectId);
+      item.snap = snap;
+      item.hasSnap = true;
+      const fromRoots = typeof engine.projectRootsOf === 'function' ? (engine.projectRootsOf(item.projectId) || [])[0] : '';
+      const fallbackRoot = [
+        item.projEntry?.repoRoot,
+        item.projEntry?.root,
+        item.storedProj?.repoRoot,
+        item.storedProj?.root,
+        snap?.meta?.repoRoot,
+        snap?.meta?.root,
+        fromRoots,
+      ].find((v) => typeof v === 'string' && v.trim())?.trim() || '';
+      const resolvedRoot = resolveProjectRepoRoot(item.projectId, null, snap, { cwdsByPid, aliasCache, snapCache }) || fallbackRoot;
+      const { folder, parent } = ovExtractFolderInfo(resolvedRoot);
+      if (!item.baseName && folder) item.baseName = folder;
+      if (!item.parent && parent) item.parent = parent;
+    };
+
+    for (const item of raw) {
+      if (!item.baseName || ((countsBefore.get(item.baseName) || 0) > 1 && !item.parent)) {
+        hydrateRoot(item);
+      }
+    }
+
+    const countsAfter = new Map();
+    for (const item of raw) {
+      if (item.baseName) countsAfter.set(item.baseName, (countsAfter.get(item.baseName) || 0) + 1);
+    }
+    for (const item of raw) {
+      if (item.baseName && (countsAfter.get(item.baseName) || 0) > 1 && !item.parent && !item.hasSnap) {
+        if (!cwdsByPid && engine.index) {
+          cwdsByPid = new Map();
+          const sorted = [...engine.index.values()]
+            .filter((rec) => rec && rec.cwd && rec.projectId)
+            .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0));
+          for (const rec of sorted) {
+            const list = cwdsByPid.get(rec.projectId);
+            if (list) list.push(rec.cwd);
+            else cwdsByPid.set(rec.projectId, [rec.cwd]);
+          }
+        }
+        hydrateRoot(item);
+      }
+      if (!item.baseName) {
+        item.baseName = anonymousProjectLabel(item.projectId);
+        item.isFallback = true;
+      }
+    }
+
     return disambiguateProjectEntries(raw);
   }
 
@@ -984,7 +1162,9 @@ export function createEngineEndpoints(engine) {
       }
       if (!projectId) projectId = [...projectIds][0] || '';
     }
-    const displayEntries = await resolveProjectDisplayEntries([...projectIds]);
+    const snapCache = new Map();
+    const aliasCache = new Map();
+    const displayEntries = await resolveProjectDisplayEntries([...projectIds], { snapCache, aliasCache });
     const projectsList = displayEntries.map(({ projectId: pid, name }) => ({
       projectId: pid,
       name,
@@ -1018,18 +1198,20 @@ export function createEngineEndpoints(engine) {
     }
     const state = await engine.managedStore.readProject(projectId);
     let snap = engine.managedStore.getSnapshot(projectId);
+    snapCache.set(projectId, snap);
     const roots = typeof engine.projectRootsOf === 'function' ? engine.projectRootsOf(projectId) : [];
-    const preResolvedRoot = resolveProjectRepoRoot(projectId, state, snap);
+    const preResolvedRoot = resolveProjectRepoRoot(projectId, state, snap, { aliasCache, snapCache });
     const refreshRoots = [...new Set([...(preResolvedRoot ? [preResolvedRoot] : []), ...roots])];
     if (refreshRoots.length > 0 && typeof engine.managedStore.refreshDocsPresence === 'function') {
       await engine.managedStore.refreshDocsPresence(projectId, refreshRoots, { force: true }).catch(() => {});
       snap = engine.managedStore.getSnapshot(projectId);
+      snapCache.set(projectId, snap);
     }
-    const repoRoot = resolveProjectRepoRoot(projectId, state, snap);
+    const repoRoot = resolveProjectRepoRoot(projectId, state, snap, { aliasCache, snapCache });
     const externalEditsRaw = (snap?.docsDetected || state.meta?.mode === 'docs') && typeof engine.managedStore.getExternalEdits === 'function'
       ? await engine.managedStore.getExternalEdits(projectId, repoRoot || null).catch(() => snap?.externalEdits || [])
       : (snap?.externalEdits || []);
-    const privateNames = privateNamesForProject(projectId, state.meta);
+    const privateNames = privateNamesForProject(projectId, state.meta, snapCache);
     const dismissals = state.meta?.conflictDismissals || [];
     const conflicts = detectParallelFileConflicts(projectId, engine.index, now())
       .filter((c) => !isConflictDismissed(c, dismissals))
@@ -1038,7 +1220,7 @@ export function createEngineEndpoints(engine) {
     const effectiveRules = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : state.rules;
     const allRulePrivateNames = new Set(privateNames);
     for (const knownPid of projectIds) {
-      for (const n of privateNamesForProject(knownPid)) {
+      for (const n of privateNamesForProject(knownPid, null, snapCache)) {
         allRulePrivateNames.add(n);
       }
     }
@@ -1048,7 +1230,7 @@ export function createEngineEndpoints(engine) {
     for (const g of recurringGroups) {
       for (const sp of g.sourceProjects || []) {
         if (!sp?.projectId) continue;
-        for (const n of privateNamesForProject(sp.projectId)) {
+        for (const n of privateNamesForProject(sp.projectId, null, snapCache)) {
           allRulePrivateNames.add(n);
         }
       }
