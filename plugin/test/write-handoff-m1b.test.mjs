@@ -2182,6 +2182,48 @@ test('round-5 regressions P1-1/P1-2/P1-4/P1-5/P2-2/P2-4: preload lock resilience
     const supEdit = rBugOv.edits.find((e) => e.id === d2.editId);
     assert.ok(supEdit?.summary.includes('7 days → Retention 14 days'), `expected transition summary, got: ${supEdit?.summary}`);
 
+    // Round-2 R2-4 regression: re-superseding an already-superseded decision must be blocked without adding duplicate replacement or emitting event
+    const activeDec = (await rBugEng.managedStore.readProject(rBugId)).doc.decision.find((d) => d.status === 'active');
+    assert.ok(activeDec?.id);
+    const reSup = JSON.parse(await rBugTools.slate_propose.execute({
+      section: 'decision',
+      action: 'supersede',
+      id: d1.itemId,
+      text: 'Retention 7 days',
+      replacementSummary: 'Retention 30 days',
+      quote: 'Keep retry window 7 days then switch to 14 days',
+    }, rBugExec));
+    assert.equal(reSup.ok, false);
+    assert.equal(reSup.blocked, true);
+    assert.equal(reSup.reason, 'already-superseded');
+    assert.ok(reSup.message.includes(activeDec.id), `expected active decision hint, got: ${reSup.message}`);
+    const afterReSupDoc = (await rBugEng.managedStore.readProject(rBugId)).doc.decision;
+    assert.equal(afterReSupDoc.filter((d) => d.status === 'active').length, 1);
+    assert.equal(afterReSupDoc.some((d) => d.text === 'Retention 30 days'), false);
+
+    // Round-2 R2-2 regression: claimed test-count regression / failing claim in a fresh session (no host evidence yet) reports exact cause
+    rBugEng.index.ensure('s-r2-fresh').projectId = rBugId;
+    rBugEng.index.ensure('s-r2-fresh').cwd = rBugRepo;
+    rBugEng.index.ensure('s-r2-fresh').evidence = [];
+    const rBugFreshExec = { agent: { session: { id: 's-r2-fresh', cwd: rBugRepo } } };
+    const freshRegressed = JSON.parse(await rBugTools.slate_record.execute({
+      text: 'pass 1, fail 0 进展检查',
+      completed: true,
+    }, rBugFreshExec));
+    assert.equal(freshRegressed.ok, false);
+    assert.equal(freshRegressed.blocked, true);
+    assert.equal(freshRegressed.reason, 'test-count-regressed');
+    assert.equal(freshRegressed.expectedPassCount, 3);
+    assert.equal(freshRegressed.observedPassed, 1);
+
+    const freshFailing = JSON.parse(await rBugTools.slate_record.execute({
+      text: '3 passed, 1 failed',
+      completed: true,
+    }, rBugFreshExec));
+    assert.equal(freshFailing.ok, false);
+    assert.equal(freshFailing.blocked, true);
+    assert.equal(freshFailing.reason, 'tests-failing');
+
     // (4) addManualRule + deleteRule via store and RPC
     const addedR = await rBugEng.endpoints.addManualRule({ projectId: rBugId, text: 'Temporary rule to delete' });
     assert.equal(addedR.ok, true);
