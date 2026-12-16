@@ -1871,6 +1871,23 @@ export function createEngineEndpoints(engine) {
       };
     },
 
+    async deleteRule(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const ruleId = requireNonEmptyString(body.ruleId, 'ruleId');
+      const res = await engine.managedStore.deleteRule(projectId, ruleId);
+      const privateNames = privateNamesForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: Boolean(res.ok),
+        ...(res.reason ? { reason: res.reason } : {}),
+        ...(res.deletedRule ? { rule: sanitizeRuleForOverlay(res.deletedRule, privateNames) } : {}),
+        ...(Array.isArray(res.rules) ? { rules: res.rules.map((r) => sanitizeRuleForOverlay(r, privateNames)) } : {}),
+      };
+    },
+
     async muteInjection(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
       const body = requirePayloadObject(payload);

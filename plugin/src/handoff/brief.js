@@ -290,6 +290,7 @@ export function buildHandoffBrief({
   const needsBackfill = (docStale || newerCapture) && hasStageBackfill;
 
   const items = [];
+  let specUsedAsStage = false;
   // 1. Stage
   if (latestProg && !needsBackfill) {
     items.push({
@@ -328,6 +329,7 @@ export function buildHandoffBrief({
       });
     }
   } else if (activeSpecs.length > 0) {
+    specUsedAsStage = true;
     items.push({
       section: 'stage',
       text: sanitizeExportText(activeSpecs[activeSpecs.length - 1].text, 160),
@@ -336,7 +338,17 @@ export function buildHandoffBrief({
     });
   }
 
-  // 2. Agreed decisions & active rules ("red lines")
+  // 2. Project specs, agreed decisions & active rules ("red lines")
+  if (!specUsedAsStage && activeSpecs.length > 0) {
+    for (const sp of activeSpecs.slice(-2)) {
+      items.push({
+        section: 'redline',
+        text: sanitizeExportText(sp.text, 150),
+        sourceTag: 'doc.spec',
+        isBackfill: false,
+      });
+    }
+  }
   for (const dec of activeDecisions.slice(-2)) {
     items.push({
       section: 'redline',

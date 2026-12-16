@@ -236,6 +236,11 @@ test('snapshot.js attaches latestHandoff only when provided', () => {
   assert.equal(dv.tone, 'error');
   assert.equal(dv.state, 'm1Pending');
   assert.equal(dv.label, '4 pending');
+  assert.deepEqual(ovActionFailureSpec({ reason: 'evidence-mismatch', expectedPassCount: 3, observedPassed: 5 }), {
+    key: 'overlay.notice.evidenceMismatch',
+    params: { expected: 3, observed: 5 },
+    refresh: false,
+  });
 });
 
 test('PR-M1-C bundle & UI hygiene: retired right sidebar, 12 M1 RPCs, zero banned AI words, zero raw innerHTML', async () => {
@@ -253,6 +258,7 @@ test('PR-M1-C bundle & UI hygiene: retired right sidebar, 12 M1 RPCs, zero banne
   assert.ok(overlaySrc.includes('projectEpochRef'), 'overlay.js guards cross-project async races');
   assert.ok(overlaySrc.includes('lastAppliedInitialRef'), 'overlay.js applies initialProjectId once per open/change without overwriting manual switches');
   assert.ok(overlaySrc.includes('data-slate-retry'), 'overlay.js exposes retry UI when post-conflict refresh fails');
+  assert.ok(overlaySrc.includes('data-slate-delete-rule'), 'overlay.js exposes rule delete button');
   assert.ok(overlaySrc.includes('ovSafeErrorKey'), 'overlay.js avoids leaking raw err.message');
   assert.ok(overlaySrc.includes('initialProjectId'), 'overlay.js switches to toast projectId');
   assert.equal(zh['overlay.editStatus.conflict']?.length > 0, true);
@@ -266,6 +272,7 @@ test('PR-M1-C bundle & UI hygiene: retired right sidebar, 12 M1 RPCs, zero banne
     'syncBackfill',
     'addManualRule',
     'toggleRule',
+    'deleteRule',
     'muteInjection',
     'promoteInjectionToRule',
     'reinjectReminder',

@@ -505,6 +505,7 @@ function createSlateApi(callRpc) {
     syncBackfill: (payload) => callRpc('syncBackfill', payload),
     addManualRule: (payload) => callRpc('addManualRule', payload),
     toggleRule: (payload) => callRpc('toggleRule', payload),
+    deleteRule: (payload) => callRpc('deleteRule', payload),
     muteInjection: (payload) => callRpc('muteInjection', payload),
     promoteInjectionToRule: (payload) => callRpc('promoteInjectionToRule', payload),
     reinjectReminder: (payload) => callRpc('reinjectReminder', payload),

@@ -598,7 +598,7 @@ export function createManagedDocStore(options = {}) {
     return null;
   }
 
-  async function applyRepoSyncLocked({ projectId, meta, doc, rules, explicitRepoRoot = null, sections = ['spec', 'context', 'decision', 'progress', 'rules'], nowMs, onBeforeCommitRepoWrites = null, onAfterCleanRollback = null }) {
+  async function applyRepoSyncLocked({ projectId, meta, doc, rules, explicitRepoRoot = null, sections = ['spec', 'context', 'decision', 'progress', 'rules'], removePlainRuleTexts = [], nowMs, onBeforeCommitRepoWrites = null, onAfterCleanRollback = null }) {
     const candidateRoot = resolveRepoRootForSync(projectId, meta, explicitRepoRoot);
     if (!candidateRoot) {
       return { ok: true, meta, repoFilePatches: [], rollbackSnapshots: [], synced: false };
@@ -643,6 +643,7 @@ export function createManagedDocStore(options = {}) {
       rules,
       sections,
       openQuestions: meta.openQuestions || [],
+      removePlainRuleTexts,
       recordedHashes: existingHashes,
       adrRelById: baseAdrRelById,
       nowMs,
@@ -2028,6 +2029,51 @@ export function createManagedDocStore(options = {}) {
     });
   }
 
+  async function deleteRule(projectId, ruleId) {
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const idx = state.rules.findIndex((r) => r && r.id === ruleId);
+      if (idx < 0) return { ok: false, reason: 'rule-not-found' };
+      const t = now();
+      const deletedRule = state.rules[idx];
+      const nextRules = dedupeRulesById(state.rules.filter((r) => r && r.id !== ruleId));
+      const nextPromoted = state.meta.promotedMem0Rules && typeof state.meta.promotedMem0Rules === 'object'
+        ? { ...state.meta.promotedMem0Rules }
+        : undefined;
+      if (nextPromoted && Object.prototype.hasOwnProperty.call(nextPromoted, ruleId)) {
+        delete nextPromoted[ruleId];
+      }
+      const nextMeta = {
+        ...state.meta,
+        ...(nextPromoted ? { promotedMem0Rules: nextPromoted } : {}),
+        updatedAt: t,
+      };
+      const preRaw = await snapshotRawBundleState(p);
+      const repoSync = await applyRepoSyncLocked({
+        projectId: pid,
+        meta: nextMeta,
+        doc: state.doc,
+        rules: nextRules,
+        sections: ['rules'],
+        removePlainRuleTexts: deletedRule?.source === 'repo-file' && deletedRule?.text ? [deletedRule.text] : [],
+        nowMs: t,
+        onBeforeCommitRepoWrites: makePreCommitRepoJournal(p),
+        onAfterCleanRollback: makePostCleanRollbackJournal(p),
+      });
+      if (repoSync.ok === false) {
+        await removeStoragePath(root, p.tx).catch(() => {});
+        return { ok: false, reason: repoSync.reason || 'conflict', conflictRelPaths: repoSync.conflictRelPaths || [] };
+      }
+      const meta = repoSync.meta;
+      await commitBundleWithRepoRollback(p, {
+        rules: { version: DOCS_SCHEMA_VERSION, items: nextRules },
+        meta,
+      }, preRaw, repoSync);
+      indexEntry(pid, p.dirName, meta, state.doc, nextRules);
+      return { ok: true, deletedRule, rules: nextRules };
+    });
+  }
+
   async function muteInjection(projectId, injectionId, muted = true) {
     return withProjectLock(projectId, async (pid, p) => {
       const state = await readStateLocked(pid, p);
@@ -3144,6 +3190,7 @@ export function createManagedDocStore(options = {}) {
     appendHandoff,
     addRule,
     toggleRule,
+    deleteRule,
     appendInjection,
     muteInjection,
     isNoticeSuppressed,

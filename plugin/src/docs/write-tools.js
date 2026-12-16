@@ -51,6 +51,96 @@ function explicitFailCountFromSummary(summary) {
   return m ? Number(m[1]) : 0;
 }
 
+/**
+ * Parse explicit pass/fail counts claimed by an agent in `slate_record` text or evidence.
+ * Avoids false matches on version strings (`v1.2.3`), ordinal steps (`第 1 轮通过`), or dates.
+ * @param {string} text
+ * @returns {{ passed: number | null, failed: number | null }}
+ */
+function parseClaimedTestCounts(text) {
+  const src = typeof text === 'string' ? text : '';
+  if (!src) return { passed: null, failed: null };
+
+  const passMatches = [];
+  const failMatches = [];
+  const pushNum = (arr, raw) => {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 0) arr.push(n);
+  };
+
+  // Single left-to-right alternation prevents adjacent pairs (`3 passed 0 failed` or `pass 3 fail 0`) from consuming a neighbor's number.
+  const enOptUnit = String.raw`(?:(?:test\s+cases?|cases?|specs?|assertions?|checks?|tests?)\s*)?`;
+  const zhOptUnit = String.raw`(?:[项个条种]\s*)?(?:(?:测试\s*)?(?:用例|案例|断言|测试)\s*)?`;
+  const zhConn = String.raw`(?:为|是|[:：=]|\s)*`;
+  const tokenRe = new RegExp(
+    [
+      String.raw`(?<![.\d])(?<fracPass>\d+)\s*(?:\/|\bout\s+of\b|\bof\b)\s*\d+\s*${enOptUnit}(?:(?:have|has|were|are)\s+)?(?:passed|passing|pass(?![a-z])|${zhOptUnit}通过)`,
+      String.raw`(?<![.\d])(?<fracFail>\d+)\s*(?:\/|\bout\s+of\b|\bof\b)\s*\d+\s*${enOptUnit}(?:(?:have|has|were|are)\s+)?(?:failed|failing|failures?|fail(?![a-z])|${zhOptUnit}(?:未通过|没通过|失败))`,
+      String.raw`(?<![.\d-])(?<postPass>\d+)\s*(?:${enOptUnit}(?:(?:have|has|were|are)\s+)?(?:passed|passing|pass\b)|${zhOptUnit}通过)`,
+      String.raw`\b(?:passed|passing|pass)\s*[:：=]?\s*(?<prePassEn>\d+)(?!\.\d)(?!\d)`,
+      String.raw`(?:(?:测试)?通过数?|通过了|通过)${zhConn}(?<prePassZh>\d+)(?!\.\d)(?!\d)`,
+      String.raw`(?<![.\d-])(?<postFail>\d+)\s*(?:${enOptUnit}(?:(?:have|has|were|are)\s+)?(?:failed|failing|failures?|fail\b)|${zhOptUnit}(?:未通过|没通过|失败))`,
+      String.raw`\b(?:failed|failures?|fail)\s*[:：=]?\s*(?<preFailEn>\d+)(?!\.\d)(?!\d)`,
+      String.raw`(?:(?:测试)?(?:未通过数?|没通过数?|失败数?)|未通过|没通过|失败了|失败)${zhConn}(?<preFailZh>\d+)(?!\.\d)(?!\d)`,
+    ].join('|'),
+    'gi',
+  );
+
+  const historicalMarkerRe = /(?:上次|上轮|上一轮|之前|此前|原本|原先|previous(?:ly)?|earlier|prior\s+(?:run|check)|last\s+(?:run|time)|originally|formerly|down\s+from|dropped\s+from)/i;
+  for (const m of src.matchAll(tokenRe)) {
+    const g = m.groups || {};
+    const before = src.slice(Math.max(0, m.index - 16), m.index);
+    const shortBefore = before.slice(-4);
+    const clauseBefore = src.slice(Math.max(0, m.index - 80), m.index).replace(/^[\s\S]*[,;，；。\n]/, '');
+    const clauseAfter = src.slice(m.index + m[0].length, m.index + m[0].length + 40).split(/[,;，；。\n]/)[0];
+    const isHistoricalClause = historicalMarkerRe.test(clauseBefore) || /^\s*(?:previously|earlier|之前|此前|上次)/i.test(clauseAfter);
+    if (g.fracPass !== undefined) {
+      if (!isHistoricalClause) pushNum(passMatches, g.fracPass);
+    } else if (g.fracFail !== undefined) {
+      if (!isHistoricalClause) pushNum(failMatches, g.fracFail);
+    } else if (g.postPass !== undefined) {
+      if (!isHistoricalClause && !/(?:第\s*|v\s*|[.\d])$/i.test(shortBefore)) pushNum(passMatches, g.postPass);
+    } else if (g.prePassEn !== undefined) {
+      if (!isHistoricalClause) pushNum(passMatches, g.prePassEn);
+    } else if (g.prePassZh !== undefined) {
+      if (!isHistoricalClause) pushNum(passMatches, g.prePassZh);
+    } else if (g.postFail !== undefined) {
+      const isFailingFixProse = /(?:failing|failures?|fail)\b/i.test(m[0]) && /\b(?:fix(?:ed|ing)?|resolv(?:e|ed|ing)|repair(?:ed|ing)?)\s*$/i.test(before);
+      if (!isHistoricalClause && !isFailingFixProse && !/(?:第\s*|v\s*|[.\d])$/i.test(shortBefore)) pushNum(failMatches, g.postFail);
+    } else if (g.preFailEn !== undefined) {
+      if (!isHistoricalClause) pushNum(failMatches, g.preFailEn);
+    } else if (g.preFailZh !== undefined) {
+      if (!isHistoricalClause) pushNum(failMatches, g.preFailZh);
+    }
+  }
+
+  return {
+    passed: passMatches.length > 0 ? Math.max(...passMatches) : null,
+    failed: failMatches.length > 0 ? Math.max(...failMatches) : null,
+  };
+}
+
+function mergeClaimedTestCounts(...parts) {
+  let passed = null;
+  let failed = null;
+  const suiteSegRe = /(?:^|[;|,]\s*)\s*(?:test\s+suites?|suites?|test\s+files?|snapshots?)\s*(?::|\s{2,})(?:(?!(?:[;|]\s*|\s*,\s*(?:tests?|test\s+cases?|specs?)\s*(?::|\s{2,}))).)*/gi;
+  for (const part of parts) {
+    if (typeof part !== 'string' || !part) continue;
+    for (const rawLine of part.split(/\r?\n/)) {
+      // Preserve suite/snapshot failures while stripping suite/snapshot summary counts, stopping before same-line `Tests:` segments.
+      for (const seg of rawLine.matchAll(suiteSegRe)) {
+        const sc = parseClaimedTestCounts(seg[0]);
+        if (sc.failed !== null) failed = failed === null ? sc.failed : Math.max(failed, sc.failed);
+      }
+      const line = rawLine.replace(suiteSegRe, '');
+      const c = parseClaimedTestCounts(line);
+      if (c.passed !== null) passed = passed === null ? c.passed : Math.max(passed, c.passed);
+      if (c.failed !== null) failed = failed === null ? c.failed : Math.max(failed, c.failed);
+    }
+  }
+  return { passed, failed };
+}
+
 function hostTestEvidence(rec) {
   const list = Array.isArray(rec?.evidence) ? rec.evidence : [];
   for (let i = list.length - 1; i >= 0; i -= 1) {
@@ -376,7 +466,14 @@ export function createWriteTools(deps) {
           .map((a) => sanitizeExportText(a.text, 200));
       }
 
-      const summary = `${action} ${section}: ${sanitizeExportText(cleanText || supersededOldSummary, 100)}`;
+      const summary = action === 'supersede' && replacementSummary && supersededOldSummary && replacementSummary !== supersededOldSummary
+        ? sanitizeExportText(`${action} ${section}: ${sanitizeExportText(supersededOldSummary, 40)} → ${sanitizeExportText(replacementSummary, 55)}`, 110)
+        : `${action} ${section}: ${sanitizeExportText(
+          action === 'supersede'
+            ? (replacementSummary || supersededOldSummary || cleanText)
+            : (cleanText || supersededOldSummary),
+          100,
+        )}`;
       const fallbackAutonomy = getSettings?.()?.autonomyLevel || 'default';
       const autonomy = meta.autonomy || fallbackAutonomy;
       const editMeta = {
@@ -468,6 +565,7 @@ export function createWriteTools(deps) {
     const completed = args?.completed === true;
     const counts = hostTestEvidence(rec);
     const hasPassingEvidence = isCleanPassCounts(counts);
+    const claimed = mergeClaimedTestCounts(args?.text, args?.evidence);
 
     const tx = await managedStore.transactDocEdit(projectId, ({ doc, meta, expectedPassCount, now: t }) => {
       if (completed) {
@@ -510,6 +608,33 @@ export function createWriteTools(deps) {
             expectedPassCount,
             observedPassed: counts.passed,
             message: `Blocked completion record: observed ${counts.passed} passing tests, below expected count ${expectedPassCount}. Run full verification before marking complete.`,
+          };
+        }
+        if (claimed.failed !== null && claimed.failed > 0) {
+          return {
+            ok: false,
+            blocked: true,
+            reason: 'tests-failing',
+            ...(expectedPassCount !== null ? { expectedPassCount } : {}),
+            ...(Number.isInteger(counts.passed) ? { observedPassed: counts.passed } : {}),
+            message: `Blocked completion record: text/evidence claims ${claimed.failed} failing tests.`,
+          };
+        }
+      }
+
+      if (claimed.passed !== null && expectedPassCount !== null && expectedPassCount > 0 && claimed.passed < expectedPassCount) {
+        const isMatchingFailingWip = !completed
+          && counts?.status === 'failed'
+          && Number.isInteger(counts.passed)
+          && counts.passed === claimed.passed;
+        if (!isMatchingFailingWip) {
+          return {
+            ok: false,
+            blocked: true,
+            reason: 'test-count-regressed',
+            expectedPassCount,
+            observedPassed: claimed.passed,
+            message: `Blocked progress record: claimed ${claimed.passed} passing tests, below expected count ${expectedPassCount}. Run full verification before recording progress.`,
           };
         }
       }

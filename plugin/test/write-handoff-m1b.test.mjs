@@ -1870,5 +1870,329 @@ test('round-5 regressions P1-1/P1-2/P1-4/P1-5/P2-2/P2-4: preload lock resilience
       assert.equal(shellCheckTier(nonTest), '', `R7: shellCheckTier(${nonTest}) === ''`);
       assert.equal(classifyCheckKind(nonTest), '', `R6: ${nonTest} is not a test or check`);
     }
+
+    // Round-1 live-test bug regressions:
+    // (1) slate_record rejects lower claimed pass counts (with or without completed:true)
+    const rBugEng = createSlateEngine({ dshHome: join(dir, 'r1-bugs'), now: () => nowMs });
+    await rBugEng.managedStore.preloadAll();
+    const rBugRepo = join(dir, 'r1-bug-repo');
+    mkdirSync(rBugRepo, { recursive: true });
+    const rBugId = (await rBugEng.identity.resolveCwd(rBugRepo, { sessionId: 's-r1-1' })).projectId;
+    const rBugRec = rBugEng.index.ensure('s-r1-1');
+    rBugRec.projectId = rBugId;
+    rBugRec.cwd = rBugRepo;
+    rBugRec.evidence = [
+      { id: 'ev-r1-3', command: 'npm test', status: 'passed', exitCode: 0, counts: { passed: 3, total: 3 }, at: nowMs - 200 },
+    ];
+    rBugEng.userMessageCache.record('s-r1-1', {
+      id: 'm-r1-spec',
+      seq: 1,
+      at: nowMs - 300,
+      text: 'All calc outputs must stay integers with zero dependencies.',
+    });
+    const rBugExec = { agent: { session: { id: 's-r1-1', cwd: rBugRepo } } };
+    const rBugTools = {};
+    mountWriteTools(
+      {
+        emit: () => {},
+        tools: {
+          register(def) {
+            rBugTools[def.name] = def;
+            return () => {};
+          },
+        },
+      },
+      {
+        managedStore: rBugEng.managedStore,
+        userMessageCache: rBugEng.userMessageCache,
+        identity: rBugEng.identity,
+        index: rBugEng.index,
+        getSettings: () => ({ ...DEFAULT_SETTINGS, autonomyLevel: 'auto' }),
+        now: () => nowMs,
+      },
+    );
+    const specRes = JSON.parse(await rBugTools.slate_propose.execute({
+      section: 'spec',
+      text: 'All calc outputs must stay integers with zero dependencies.',
+      quote: 'All calc outputs must stay integers with zero dependencies.',
+    }, rBugExec));
+    assert.equal(specRes.status, 'applied');
+
+    const baseProg = JSON.parse(await rBugTools.slate_record.execute({ text: 'Verified test suite', completed: true }, rBugExec));
+    assert.equal(baseProg.status, 'applied');
+    assert.equal(baseProg.expectedPassCount, 3);
+
+    // Lower claimed count WITHOUT completed:true must still be blocked against expectedPassCount=3 and stale host evidence 3/3
+    const lowerClaimNoComplete = JSON.parse(await rBugTools.slate_record.execute({ text: 'pass 1, fail 0 progress check' }, rBugExec));
+    assert.equal(lowerClaimNoComplete.blocked, true);
+    assert.equal(lowerClaimNoComplete.reason, 'test-count-regressed');
+    assert.equal(lowerClaimNoComplete.observedPassed, 1);
+
+    // Lower claimed count in Chinese (`通过 1`) with completed:true while host evidence still holds 3/3 must also be blocked
+    const lowerClaimZh = JSON.parse(await rBugTools.slate_record.execute({ text: '通过 1、失败 0 的进展', completed: true }, rBugExec));
+    assert.equal(lowerClaimZh.blocked, true);
+    assert.equal(lowerClaimZh.reason, 'test-count-regressed');
+    assert.equal(lowerClaimZh.observedPassed, 1);
+
+    // Astra P1 #1/#2 regressions: Chinese postfix (`测试 1 通过`), sentence-ending period (`Tests passed: 1.`),
+    // and valid unpunctuated adjacent pairs (`3 passed 0 failed`, `pass 3 fail 0`)
+    const lowerZhSuffix = JSON.parse(await rBugTools.slate_record.execute({ text: '测试 1 通过，0 失败', completed: true }, rBugExec));
+    assert.equal(lowerZhSuffix.blocked, true);
+    assert.equal(lowerZhSuffix.reason, 'test-count-regressed');
+    assert.equal(lowerZhSuffix.observedPassed, 1);
+
+    const lowerPeriod = JSON.parse(await rBugTools.slate_record.execute({ text: 'Tests passed: 1.', completed: true }, rBugExec));
+    assert.equal(lowerPeriod.blocked, true);
+    assert.equal(lowerPeriod.reason, 'test-count-regressed');
+    assert.equal(lowerPeriod.observedPassed, 1);
+
+    const validAdjacent1 = JSON.parse(await rBugTools.slate_record.execute({ text: '3 passed 0 failed', completed: true }, rBugExec));
+    assert.equal(validAdjacent1.status, 'applied');
+
+    const validAdjacent2 = JSON.parse(await rBugTools.slate_record.execute({ text: 'pass 3 fail 0', completed: true }, rBugExec));
+    assert.equal(validAdjacent2.status, 'applied');
+
+    // Astra Round-2 P1 regressions: `1 of 3 tests passed`, `3 passing, 1 failing`, and cross-field `text:"Build passed"` + `evidence:"3 failed"`
+    const ofRatioBlocked = JSON.parse(await rBugTools.slate_record.execute({ text: '1 of 3 tests passed', completed: true }, rBugExec));
+    assert.equal(ofRatioBlocked.blocked, true);
+    assert.equal(ofRatioBlocked.reason, 'test-count-regressed');
+    assert.equal(ofRatioBlocked.observedPassed, 1);
+
+    const failingCommaBlocked = JSON.parse(await rBugTools.slate_record.execute({ text: '3 passing, 1 failing', completed: true }, rBugExec));
+    assert.equal(failingCommaBlocked.blocked, true);
+    assert.equal(failingCommaBlocked.reason, 'tests-failing');
+
+    const crossFieldBlocked = JSON.parse(await rBugTools.slate_record.execute({ text: 'Build passed', evidence: '3 failed', completed: true }, rBugExec));
+    assert.equal(crossFieldBlocked.blocked, true);
+    assert.equal(crossFieldBlocked.reason, 'tests-failing');
+
+    // Astra Round-3 P1 regressions: `1 out of 3 tests passed`, multiline `Build passed\n3 failed`, and `3 passed, 1 failure`
+    const outOfBlocked = JSON.parse(await rBugTools.slate_record.execute({ text: '1 out of 3 tests passed', completed: true }, rBugExec));
+    assert.equal(outOfBlocked.blocked, true);
+    assert.equal(outOfBlocked.reason, 'test-count-regressed');
+    assert.equal(outOfBlocked.observedPassed, 1);
+
+    const multilineFailBlocked = JSON.parse(await rBugTools.slate_record.execute({ text: 'Build passed\n3 failed', completed: true }, rBugExec));
+    assert.equal(multilineFailBlocked.blocked, true);
+    assert.equal(multilineFailBlocked.reason, 'tests-failing');
+
+    const singularFailureBlocked = JSON.parse(await rBugTools.slate_record.execute({ text: '3 passed, 1 failure', completed: true }, rBugExec));
+    assert.equal(singularFailureBlocked.blocked, true);
+    assert.equal(singularFailureBlocked.reason, 'tests-failing');
+
+    // Astra Round-4 P1 regressions: Jest suite summary (`Test Suites: 1 passed\nTests: 3 passed`),
+    // `1 个测试通过，2 个测试失败`, `1 of 3 tests have passed`, and `3/3 passed, fixed 1 failure`
+    const jestPassAllowed = JSON.parse(await rBugTools.slate_record.execute({
+      text: 'Test Suites: 1 passed, 1 total\nTests: 3 passed, 3 total',
+      completed: true,
+    }, rBugExec));
+    assert.equal(jestPassAllowed.status, 'applied');
+
+    const fixedFailureAllowed = JSON.parse(await rBugTools.slate_record.execute({
+      text: '3/3 passed, fixed 1 failure',
+      completed: true,
+    }, rBugExec));
+    assert.equal(fixedFailureAllowed.status, 'applied');
+
+    const zhUnitFailBlocked = JSON.parse(await rBugTools.slate_record.execute({
+      text: '1 个测试通过，2 个测试失败',
+      completed: true,
+    }, rBugExec));
+    assert.equal(zhUnitFailBlocked.blocked, true);
+    assert.equal(zhUnitFailBlocked.reason, 'tests-failing');
+
+    const havePassedBlocked = JSON.parse(await rBugTools.slate_record.execute({
+      text: '1 of 3 tests have passed',
+      completed: true,
+    }, rBugExec));
+    assert.equal(havePassedBlocked.blocked, true);
+    assert.equal(havePassedBlocked.reason, 'test-count-regressed');
+
+    // Astra Round-5 P1 regressions: same-line suite+test summary, Vitest `Test Files  1 passed`, `1 个测试用例通过，2 个测试用例失败`
+    const sameLineSuiteFail = JSON.parse(await rBugTools.slate_record.execute({
+      text: 'Test Suites: 1 passed, Tests: 1 passed, 2 failed',
+      completed: true,
+    }, rBugExec));
+    assert.equal(sameLineSuiteFail.blocked, true);
+    assert.equal(sameLineSuiteFail.reason, 'tests-failing');
+
+    const vitestPassAllowed = JSON.parse(await rBugTools.slate_record.execute({
+      text: 'Test Files  1 passed (1)\nTests  3 passed (3)',
+      completed: true,
+    }, rBugExec));
+    assert.equal(vitestPassAllowed.status, 'applied');
+
+    const zhCaseFailBlocked = JSON.parse(await rBugTools.slate_record.execute({
+      text: '1 个测试用例通过，2 个测试用例失败',
+      completed: true,
+    }, rBugExec));
+    assert.equal(zhCaseFailBlocked.blocked, true);
+    assert.equal(zhCaseFailBlocked.reason, 'tests-failing');
+
+    // Astra Round-6 P1 regressions: indented Vitest header, pipe-separated summary, and `未通过`
+    const indentedVitestPass = JSON.parse(await rBugTools.slate_record.execute({
+      text: ' Test Files  1 passed (1)\n      Tests  3 passed (3)',
+      completed: true,
+    }, rBugExec));
+    assert.equal(indentedVitestPass.status, 'applied');
+
+    const pipeSuiteRegression = JSON.parse(await rBugTools.slate_record.execute({
+      text: 'Test Suites: 1 passed | Tests: 1 passed, 3 total',
+      completed: true,
+    }, rBugExec));
+    assert.equal(pipeSuiteRegression.blocked, true);
+    assert.equal(pipeSuiteRegression.reason, 'test-count-regressed');
+
+    const zhNotPassedBlocked = JSON.parse(await rBugTools.slate_record.execute({
+      text: '3 项通过，1 项未通过',
+      completed: true,
+    }, rBugExec));
+    assert.equal(zhNotPassedBlocked.blocked, true);
+    assert.equal(zhNotPassedBlocked.reason, 'tests-failing');
+
+    // Astra Round-7 P1 regression: `Test Suites: 1 failed, 3 passed, 4 total\nTests: 3 passed, 3 total` must still block on suite failure
+    const suiteFailBlocked = JSON.parse(await rBugTools.slate_record.execute({
+      text: 'Test Suites: 1 failed, 3 passed, 4 total\nTests: 3 passed, 3 total',
+      completed: true,
+    }, rBugExec));
+    assert.equal(suiteFailBlocked.blocked, true);
+    assert.equal(suiteFailBlocked.reason, 'tests-failing');
+
+    // Astra Round-8 P1 regressions: `测试通过数为 1，失败数为 2`, `1 test case passed, 2 test cases failed`, `Test Suites: 1 skipped, 2 passed, 3 total\nTests: 5 passed`
+    const zhEqFailBlocked = JSON.parse(await rBugTools.slate_record.execute({
+      text: '测试通过数为 1，失败数为 2',
+      completed: true,
+    }, rBugExec));
+    assert.equal(zhEqFailBlocked.blocked, true);
+    assert.equal(zhEqFailBlocked.reason, 'tests-failing');
+
+    const testCasesBlocked = JSON.parse(await rBugTools.slate_record.execute({
+      text: '1 test case passed, 2 test cases failed',
+      completed: true,
+    }, rBugExec));
+    assert.equal(testCasesBlocked.blocked, true);
+    assert.equal(testCasesBlocked.reason, 'tests-failing');
+
+    const suitePassBeforeHigherTests = JSON.parse(await rBugTools.slate_record.execute({
+      text: 'Test Suites: 1 skipped, 2 passed, 3 total\nTests: 5 passed',
+      completed: true,
+    }, rBugExec));
+    assert.equal(suitePassBeforeHigherTests.status, 'applied');
+
+    // Completion claiming failures despite stale passing host run must also be blocked
+    const failingClaim = JSON.parse(await rBugTools.slate_record.execute({ text: 'All done except 1 failed check', completed: true }, rBugExec));
+    assert.equal(failingClaim.blocked, true);
+    assert.equal(failingClaim.reason, 'tests-failing');
+
+    // Astra Round-9 P1 regressions: multi-suite reports and Jest Snapshots summaries must not trigger false test-count-regressed
+    const multiSuiteProg = JSON.parse(await rBugTools.slate_record.execute({
+      text: 'trio-contract: 1/1 passed; full verify: 3/3 passed',
+      completed: false,
+    }, rBugExec));
+    assert.equal(multiSuiteProg.status, 'applied');
+
+    const multiSuiteComplete = JSON.parse(await rBugTools.slate_record.execute({
+      text: 'trio-contract: 1/1 passed; full verify: 3/3 passed',
+      completed: true,
+    }, rBugExec));
+    assert.equal(multiSuiteComplete.status, 'applied');
+
+    const snapshotPassComplete = JSON.parse(await rBugTools.slate_record.execute({
+      text: 'Done',
+      evidence: 'Test Suites: 2 passed, 2 total\nTests: 3 passed, 3 total\nSnapshots: 1 passed, 1 total',
+      completed: true,
+    }, rBugExec));
+    assert.equal(snapshotPassComplete.status, 'applied');
+
+    const snapshotFailBlocked = JSON.parse(await rBugTools.slate_record.execute({
+      text: 'Done',
+      evidence: 'Snapshots: 1 failed, 1 total\nTests: 3 passed, 3 total',
+      completed: true,
+    }, rBugExec));
+    assert.equal(snapshotFailBlocked.blocked, true);
+    assert.equal(snapshotFailBlocked.reason, 'tests-failing');
+
+    const subsetOnlyStillBlocked = JSON.parse(await rBugTools.slate_record.execute({
+      text: 'trio-contract: 1/1 passed',
+      completed: true,
+    }, rBugExec));
+    assert.equal(subsetOnlyStillBlocked.blocked, true);
+    assert.equal(subsetOnlyStillBlocked.reason, 'test-count-regressed');
+
+    // Astra Round-11 P1 regression: historical pass count (`上次 ... 3 passed，本次 ... 2 passed`) must not mask current regression
+    const historicalMaskedRegressed = JSON.parse(await rBugTools.slate_record.execute({
+      text: '上次 npm run verify 3 passed，本次 npm run verify 2 passed, 1 skipped',
+      completed: true,
+    }, rBugExec));
+    assert.equal(historicalMaskedRegressed.blocked, true);
+    assert.equal(historicalMaskedRegressed.reason, 'test-count-regressed');
+    assert.equal(historicalMaskedRegressed.observedPassed, 2);
+
+    const previouslyMaskedRegressed = JSON.parse(await rBugTools.slate_record.execute({
+      text: '3 passed previously; current verify 1 passed',
+      completed: true,
+    }, rBugExec));
+    assert.equal(previouslyMaskedRegressed.blocked, true);
+    assert.equal(previouslyMaskedRegressed.reason, 'test-count-regressed');
+    assert.equal(previouslyMaskedRegressed.observedPassed, 1);
+
+    // Non-count descriptive progress or matching 3/3 claim still succeeds
+    const validProg = JSON.parse(await rBugTools.slate_record.execute({ text: 'Completed refactor after v0.3.0 check (3/3 passed)' }, rBugExec));
+    assert.equal(validProg.status, 'applied');
+
+    // (2) buildHandoffBrief includes saved SPEC even when doc.progress already exists
+    const rBugNext = rBugEng.index.ensure('s-r1-2');
+    rBugNext.projectId = rBugId;
+    rBugNext.cwd = rBugRepo;
+    const handoffWithSpecAndProg = buildHandoffBrief({
+      sessionId: 's-r1-2',
+      managedStore: rBugEng.managedStore,
+      identity: rBugEng.identity,
+      index: rBugEng.index,
+      nowMs: nowMs + 1000,
+    });
+    assert.ok(handoffWithSpecAndProg);
+    assert.equal(handoffWithSpecAndProg.text.includes('doc.progress'), true, 'handoff preserves latest progress');
+    assert.equal(handoffWithSpecAndProg.text.includes('doc.spec'), true, 'handoff preserves active SPEC');
+    assert.equal(handoffWithSpecAndProg.text.includes('stay integers'), true, 'handoff contains saved SPEC content');
+
+    // (3) decision supersede summary shows old -> new transition
+    rBugEng.userMessageCache.record('s-r1-1', {
+      id: 'm-r1-dec1',
+      seq: 2,
+      at: nowMs - 100,
+      text: 'Keep retry window 7 days then switch to 14 days',
+    });
+    const d1 = JSON.parse(await rBugTools.slate_propose.execute({
+      section: 'decision',
+      text: 'Retention 7 days',
+      quote: 'Keep retry window 7 days then switch to 14 days',
+    }, rBugExec));
+    assert.equal(d1.status, 'applied');
+    const d2 = JSON.parse(await rBugTools.slate_propose.execute({
+      section: 'decision',
+      action: 'supersede',
+      id: d1.itemId,
+      text: 'Retention 7 days',
+      replacementSummary: 'Retention 14 days',
+      quote: 'Keep retry window 7 days then switch to 14 days',
+    }, rBugExec));
+    assert.equal(d2.status, 'applied');
+    const rBugOv = await rBugEng.endpoints.getOverlayState({ projectId: rBugId });
+    const supEdit = rBugOv.edits.find((e) => e.id === d2.editId);
+    assert.ok(supEdit?.summary.includes('7 days → Retention 14 days'), `expected transition summary, got: ${supEdit?.summary}`);
+
+    // (4) addManualRule + deleteRule via store and RPC
+    const addedR = await rBugEng.endpoints.addManualRule({ projectId: rBugId, text: 'Temporary rule to delete' });
+    assert.equal(addedR.ok, true);
+    const addedRule = addedR.rules.find((r) => r.text === 'Temporary rule to delete');
+    assert.ok(addedRule?.id);
+    const delR = await rBugEng.endpoints.deleteRule({ projectId: rBugId, ruleId: addedRule.id });
+    assert.equal(delR.ok, true);
+    assert.equal(delR.rules.some((r) => r.id === addedRule.id), false);
+    const delMissing = await rBugEng.endpoints.deleteRule({ projectId: rBugId, ruleId: addedRule.id });
+    assert.equal(delMissing.ok, false);
+    assert.equal(delMissing.reason, 'rule-not-found');
+    rBugEng.dispose();
   });
 });
