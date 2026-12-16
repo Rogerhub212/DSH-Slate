@@ -798,6 +798,33 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       });
       assert.equal(promoteRes.ok, true, 'promoteRuleToMem0 digest must match scrubbed rule from getOverlayState');
       assert.equal(promotedPayload?.text, 'Fix [project]');
+
+      // R4 P1-1 & P1-2: inactive project persisted name is scrubbed consistently in getOverlayState, addManualRule, and promoteRuleToMem0
+      // (including when another recurring group references an inactive project whose name appears in an independent rule)
+      const pidInactiveA = 'p7000000000000002';
+      const pidInactiveB = 'p7000000000000003';
+      writeFileSync(
+        join(mem0StateDir, `${pidInactiveB}.json`),
+        JSON.stringify({ schemaVersion: 3, projectId: pidInactiveB, name: 'InactiveSecretB', kind: 'git' }),
+      );
+      await mem0Engine.managedStore.addRule(pidInactiveB, { id: 'r_shared_b', text: 'Always run full checks', source: 'manual', active: true });
+      await mem0Engine.managedStore.addRule(pidInactiveA, { id: 'r_shared_a', text: 'Always run full checks', source: 'manual', active: true });
+      await mem0Engine.managedStore.addRule(pidInactiveA, { id: 'r_cross_name', text: 'Fix InactiveSecretB', source: 'manual', active: true });
+      // Do NOT add pidInactiveA or pidInactiveB to mem0Engine.projects -> inactive projects only in managedStore
+      const inactiveOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidInactiveA });
+      const inactiveRule = inactiveOv.rules.find((r) => r.id === 'r_cross_name');
+      assert.equal(inactiveRule?.text, 'Fix [project]', 'getOverlayState scrubs inactive recurring peer name from independent rule');
+      const addManualRes = await mem0Engine.endpoints.addManualRule({ projectId: pidInactiveA, text: 'Also check InactiveSecretB' });
+      assert.equal(addManualRes.ok, true);
+      assert.equal(addManualRes.rules.find((r) => r.text.includes('Also check'))?.text, 'Also check [project]');
+      const promoteCrossRes = await mem0Engine.endpoints.promoteRuleToMem0({
+        projectId: pidInactiveA,
+        ruleId: 'r_cross_name',
+        expectedTextDigest: ovTextDigest(inactiveRule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(promoteCrossRes.ok, true, 'promoteRuleToMem0 digest must match getOverlayState even across inactive recurring peer names');
+
       mem0Engine.dispose();
     } finally {
       rmSync(mem0Dir, { recursive: true, force: true });

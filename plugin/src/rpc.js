@@ -829,6 +829,38 @@ export function createEngineEndpoints(engine) {
     );
   }
 
+  async function collectRulePrivacyContext(projectId, stateMeta = null, opts = {}) {
+    const snapCache = opts.snapCache || new Map();
+    const storedProjCache = opts.storedProjCache || new Map();
+    const cwdsByPid = opts.cwdsByPid || buildVisibleCwdsByPid();
+    const knownPids = opts.knownPids || [...knownProjectIdsSet()];
+    const recurringGroups = opts.recurringGroups || (
+      typeof engine.managedStore?.findRecurringRules === 'function'
+        ? engine.managedStore.findRecurringRules(projectId)
+        : []
+    );
+    const recurringSourcePids = [];
+    for (const g of recurringGroups) {
+      for (const sp of g?.sourceProjects || []) {
+        if (sp?.projectId) recurringSourcePids.push(sp.projectId);
+      }
+    }
+    await ensureStoredProjects([projectId, ...knownPids, ...recurringSourcePids], storedProjCache);
+    const privateNames = privateNamesForProject(projectId, stateMeta, { snapCache, storedProjCache, cwdsByPid });
+    const allRulePrivateNames = new Set(privateNames);
+    for (const pid of [...knownPids, ...recurringSourcePids]) {
+      if (!pid) continue;
+      for (const n of privateNamesForProject(pid, null, { snapCache, storedProjCache, cwdsByPid })) {
+        allRulePrivateNames.add(n);
+      }
+    }
+    return {
+      privateNames,
+      allRulePrivateList: [...allRulePrivateNames],
+      recurringGroups,
+    };
+  }
+
   async function readPrivateNames(projectId, meta = null, extraPids = []) {
     const storedProjCache = new Map();
     const snapCache = new Map();
@@ -1255,34 +1287,22 @@ export function createEngineEndpoints(engine) {
     const externalEditsRaw = (snap?.docsDetected || state.meta?.mode === 'docs') && typeof engine.managedStore.getExternalEdits === 'function'
       ? await engine.managedStore.getExternalEdits(projectId, repoRoot || null).catch(() => snap?.externalEdits || [])
       : (snap?.externalEdits || []);
-    const privateNames = privateNamesForProject(projectId, state.meta, { snapCache, storedProjCache, cwdsByPid });
+    const {
+      privateNames,
+      allRulePrivateList,
+      recurringGroups,
+    } = await collectRulePrivacyContext(projectId, state.meta, {
+      snapCache,
+      storedProjCache,
+      cwdsByPid,
+      knownPids: [...projectIds],
+    });
     const dismissals = state.meta?.conflictDismissals || [];
     const conflicts = detectParallelFileConflicts(projectId, engine.index, now())
       .filter((c) => !isConflictDismissed(c, dismissals))
       .map((c) => sanitizeConflictForOverlay(c, privateNames));
     const effectiveDoc = snap?.docsDetected && snap?.doc ? snap.doc : state.doc;
     const effectiveRules = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : state.rules;
-    const allRulePrivateNames = new Set(privateNames);
-    for (const knownPid of projectIds) {
-      for (const n of privateNamesForProject(knownPid, null, { snapCache, storedProjCache, cwdsByPid })) {
-        allRulePrivateNames.add(n);
-      }
-    }
-    const recurringGroups = typeof engine.managedStore.findRecurringRules === 'function'
-      ? engine.managedStore.findRecurringRules(projectId)
-      : [];
-    for (const g of recurringGroups) {
-      for (const sp of g.sourceProjects || []) {
-        if (!sp?.projectId) continue;
-        if (!storedProjCache.has(sp.projectId) && typeof engine.store?.readProject === 'function') {
-          storedProjCache.set(sp.projectId, await engine.store.readProject(sp.projectId).catch(() => null));
-        }
-        for (const n of privateNamesForProject(sp.projectId, null, { snapCache, storedProjCache, cwdsByPid })) {
-          allRulePrivateNames.add(n);
-        }
-      }
-    }
-    const allRulePrivateList = [...allRulePrivateNames];
     const recurringRules = recurringGroups
       .map((g) => sanitizeRecurringRuleForOverlay(g, projectId, allRulePrivateList))
       .filter(Boolean);
@@ -2148,7 +2168,7 @@ export function createEngineEndpoints(engine) {
       if (!text) throw rpcError('slate/invalid-params', 'text is required');
       try {
         const rules = await engine.managedStore.addRule(projectId, { text, source: 'manual', active: true });
-        const privateNames = await readPrivateNames(projectId, null, [...knownProjectIdsSet()]);
+        const { allRulePrivateList: privateNames } = await collectRulePrivacyContext(projectId);
         engine.hub?.markDirty?.();
         engine.hub?.flushNow?.();
         return { ok: true, rules: rules.map((r) => sanitizeRuleForOverlay(r, privateNames)) };
@@ -2169,7 +2189,7 @@ export function createEngineEndpoints(engine) {
         throw rpcError('slate/invalid-params', 'ruleId and boolean active are required');
       }
       const res = await engine.managedStore.toggleRule(projectId, ruleId, body.active);
-      const privateNames = await readPrivateNames(projectId, null, [...knownProjectIdsSet()]);
+      const { allRulePrivateList: privateNames } = await collectRulePrivacyContext(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -2186,7 +2206,7 @@ export function createEngineEndpoints(engine) {
       const projectId = requireM1Project(body.projectId);
       const ruleId = requireNonEmptyString(body.ruleId, 'ruleId');
       const res = await engine.managedStore.deleteRule(projectId, ruleId);
-      const privateNames = await readPrivateNames(projectId, null, [...knownProjectIdsSet()]);
+      const { allRulePrivateList: privateNames } = await collectRulePrivacyContext(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -2207,7 +2227,7 @@ export function createEngineEndpoints(engine) {
       }
       const muted = body.muted === undefined ? true : body.muted;
       const res = await engine.managedStore.muteInjection(projectId, injectionId, muted);
-      const privateNames = await readPrivateNames(projectId, null, [...knownProjectIdsSet()]);
+      const { allRulePrivateList: privateNames } = await collectRulePrivacyContext(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -2227,7 +2247,7 @@ export function createEngineEndpoints(engine) {
       }
       const text = typeof body.text === 'string' ? sanitizeExportText(body.text, 240) : '';
       const res = await engine.managedStore.promoteInjectionToRule(projectId, injectionId, text);
-      const privateNames = await readPrivateNames(projectId, null, [...knownProjectIdsSet()]);
+      const { allRulePrivateList: privateNames } = await collectRulePrivacyContext(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -2584,26 +2604,18 @@ export function createEngineEndpoints(engine) {
         if (rule.active === false) {
           return { ok: false, reason: 'rule-inactive' };
         }
-        const recurring = typeof engine.managedStore.findRecurringRules === 'function'
-          ? engine.managedStore.findRecurringRules(projectId).find((g) => g.sourceProjects?.some((p) => p.projectId === projectId && p.ruleId === ruleId))
-          : null;
-        const knownPids = [...knownProjectIdsSet()];
-        const recurringSourcePids = (recurring?.sourceProjects || []).map((p) => p?.projectId).filter(Boolean);
-        const storedProjCache = new Map();
+        const recurringGroups = typeof engine.managedStore.findRecurringRules === 'function'
+          ? engine.managedStore.findRecurringRules(projectId)
+          : [];
+        const recurring = recurringGroups.find((g) => g.sourceProjects?.some((p) => p.projectId === projectId && p.ruleId === ruleId)) || null;
         const snapCache = new Map();
         snapCache.set(projectId, snap);
-        await ensureStoredProjects([projectId, ...knownPids, ...recurringSourcePids], storedProjCache);
-        const cwdsByPid = buildVisibleCwdsByPid();
-        const privateNames = privateNamesForProject(projectId, state.meta, { snapCache, storedProjCache, cwdsByPid });
-        const recurringNames = new Set(privateNames);
-        for (const knownPid of knownPids) {
-          for (const n of privateNamesForProject(knownPid, null, { snapCache, storedProjCache, cwdsByPid })) recurringNames.add(n);
-        }
-        for (const spPid of recurringSourcePids) {
-          for (const n of privateNamesForProject(spPid, null, { snapCache, storedProjCache, cwdsByPid })) recurringNames.add(n);
-        }
+        const { privateNames, allRulePrivateList: recurringNames } = await collectRulePrivacyContext(projectId, state.meta, {
+          snapCache,
+          recurringGroups,
+        });
         const cleanText = cleanOverlayText(rule.text, 500, privateNames);
-        const cleanRecurringText = cleanOverlayText(rule.text, 500, [...recurringNames]);
+        const cleanRecurringText = cleanOverlayText(rule.text, 500, recurringNames);
         if (ovTextDigest(cleanText) !== expectedTextDigest && ovTextDigest(cleanRecurringText) !== expectedTextDigest) {
           return { ok: false, reason: 'rule-text-mismatch' };
         }
