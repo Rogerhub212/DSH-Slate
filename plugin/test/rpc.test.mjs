@@ -740,6 +740,115 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
     assert.equal(storedOv.projects.find((p) => p.projectId === pidStored)?.name, 'ClientSecret');
     assert.equal(storedOv.doc.spec[0]?.text, 'Fix [project]', 'stored project name must be scrubbed from overlay doc body');
 
+    // R3 P1-3: when in-memory name differs from persisted v3/state/projects/<id>.json name, persisted takes display priority and BOTH are scrubbed
+    const pidConflictName = 'p6000000000000002';
+    writeFileSync(
+      join(stateDir, `${pidConflictName}.json`),
+      JSON.stringify({ schemaVersion: 3, projectId: pidConflictName, name: 'PersistedSecret', kind: 'git' }),
+    );
+    await engine.managedStore.mutateDoc(pidConflictName, (doc) => {
+      doc.spec.push({ id: 'sp-conflict-1', text: 'Fix PersistedSecret and OtherName', status: 'confirmed', at: 1700000000000 });
+    });
+    engine.projects.set(pidConflictName, { name: 'OtherName', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    const conflictNameOv = await engine.endpoints.getOverlayState({ projectId: pidConflictName });
+    assert.equal(conflictNameOv.projects.find((p) => p.projectId === pidConflictName)?.name, 'PersistedSecret');
+    assert.equal(conflictNameOv.doc.spec[0]?.text, 'Fix [project] and [project]');
+
+    // R3 P1-2: promoteRuleToMem0 uses the exact same stored-name scrubbing & digest as getOverlayState
+    const { ovTextDigest } = await import('../src/ui/overlay-model.js');
+    const mem0Dir = mkdtempSync(join(tmpdir(), 'slate-rpc-mem0-r3-'));
+    try {
+      const mem0StateDir = join(mem0Dir, 'storages', 'dsh-slate', 'v3', 'state', 'projects');
+      mkdirSync(mem0StateDir, { recursive: true });
+      const pidMem0 = 'p7000000000000001';
+      writeFileSync(
+        join(mem0StateDir, `${pidMem0}.json`),
+        JSON.stringify({ schemaVersion: 3, projectId: pidMem0, name: 'ClientSecret', kind: 'git' }),
+      );
+      let promotedPayload = null;
+      const mem0Engine = createSlateEngine(
+        {
+          get(name) {
+            if (name === 'mem0Sync') {
+              return {
+                version: 1,
+                available: () => true,
+                async promoteRule(p) {
+                  promotedPayload = p;
+                  return { ok: true, event: 'ADD', id: 'mem_r3_1' };
+                },
+              };
+            }
+            return undefined;
+          },
+        },
+        { dshHome: mem0Dir, now: () => 1700000000000, setTimer: () => null },
+      );
+      await mem0Engine.managedStore.preloadAll();
+      await mem0Engine.managedStore.addRule(pidMem0, { id: 'r_secret_1', text: 'Fix ClientSecret', source: 'manual', active: true });
+      mem0Engine.projects.set(pidMem0, { kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const mem0Ov = await mem0Engine.endpoints.getOverlayState({ projectId: pidMem0 });
+      const ovRule = mem0Ov.rules.find((r) => r.id === 'r_secret_1');
+      assert.equal(ovRule?.text, 'Fix [project]');
+      const promoteRes = await mem0Engine.endpoints.promoteRuleToMem0({
+        projectId: pidMem0,
+        ruleId: 'r_secret_1',
+        expectedTextDigest: ovTextDigest(ovRule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(promoteRes.ok, true, 'promoteRuleToMem0 digest must match scrubbed rule from getOverlayState');
+      assert.equal(promotedPayload?.text, 'Fix [project]');
+      mem0Engine.dispose();
+    } finally {
+      rmSync(mem0Dir, { recursive: true, force: true });
+    }
+
+    // R3 P1-1: visible session vs newer hidden session worktrees must agree across getOverlayState, previewRepoDocsInit, and commitRepoDocsInit
+    const wtDir = mkdtempSync(join(tmpdir(), 'slate-rpc-wt-r3-'));
+    try {
+      const visibleWt = join(wtDir, 'Visible');
+      const hiddenWt = join(wtDir, 'Hidden');
+      mkdirSync(visibleWt, { recursive: true });
+      mkdirSync(hiddenWt, { recursive: true });
+      writeFileSync(join(visibleWt, 'package.json'), JSON.stringify({ name: 'visible-wt', scripts: { test: 'node -e 1' } }));
+      writeFileSync(join(hiddenWt, 'package.json'), JSON.stringify({ name: 'hidden-wt', scripts: { test: 'node -e 2' } }));
+      const wtEngine = createSlateEngine({ get: () => undefined }, { dshHome: wtDir, now: () => 1700000000000, setTimer: () => null });
+      await wtEngine.managedStore.preloadAll();
+      const pidWt = 'p8000000000000001';
+      wtEngine.projects.set(pidWt, { name: 'wt-proj', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const sVis = wtEngine.index.ensure('sess-wt-vis');
+      sVis.projectId = pidWt;
+      sVis.cwd = visibleWt;
+      sVis.updatedAt = 1000;
+      sVis.hidden = false;
+      const sHid = wtEngine.index.ensure('sess-wt-hid');
+      sHid.projectId = pidWt;
+      sHid.cwd = hiddenWt;
+      sHid.updatedAt = 5000;
+      sHid.hidden = true;
+      const wtOv = await wtEngine.endpoints.getOverlayState({ projectId: pidWt });
+      assert.equal(wtOv.canInitDocs, true);
+      const prevRes = await wtEngine.endpoints.previewRepoDocsInit({ projectId: pidWt, locale: 'en' });
+      assert.equal(prevRes.ok, true);
+      assert.equal(prevRes.scan.detectedVerifyCmd, 'npm test');
+      const commitRes = await wtEngine.endpoints.commitRepoDocsInit({
+        projectId: pidWt,
+        initToken: prevRes.initToken,
+        draftDigest: prevRes.draftDigest,
+        progressStrategy: prevRes.conflicts.progressStrategy,
+        agentsPolicy: prevRes.conflicts.agentsPolicy,
+        existingDocsPolicy: prevRes.conflicts.existingDocsPolicy,
+        locale: 'en',
+      });
+      assert.equal(commitRes.ok, true);
+      const { existsSync } = await import('node:fs');
+      assert.equal(existsSync(join(visibleWt, 'docs', '.slate.json')), true, 'commitRepoDocsInit must write to visible worktree');
+      assert.equal(existsSync(join(hiddenWt, 'docs', '.slate.json')), false, 'commitRepoDocsInit must not write to hidden worktree');
+      wtEngine.dispose();
+    } finally {
+      rmSync(wtDir, { recursive: true, force: true });
+    }
+
     // Performance regression test (P1-7 / R2 P1-2): 50 distinct-named AND 50 same-named projects × 500 sessions
     for (const mode of ['distinct', 'duplicate']) {
       const perfDir = mkdtempSync(join(tmpdir(), `slate-rpc-perf-${mode}-`));
