@@ -762,15 +762,21 @@ export function createEngineEndpoints(engine) {
     const storedProj = storedProjCache?.get?.(projectId) || null;
     const out = new Set();
     const push = (val) => {
-      if (typeof val === 'string' && val.trim()) out.add(val.trim());
+      if (typeof val !== 'string' || !val.trim()) return;
+      const trimmed = val.trim();
+      out.add(trimmed);
+      const label = ovSanitizeProjectLabel(trimmed);
+      if (label && label.length >= 3 && !GENERIC_PRIVATE_BASE_NAMES.has(label.toLowerCase())) {
+        out.add(label);
+      }
     };
     const pushRoot = (rootPath) => {
       if (typeof rootPath !== 'string' || !rootPath.trim()) return;
       const clean = rootPath.trim();
-      push(clean);
-      const base = basename(clean.replace(/[\\/]+$/, ''));
+      out.add(clean);
+      const base = ovExtractFolderInfo(clean).folder || basename(clean.replace(/[\\/]+$/, ''));
       if (base && base.length >= 3 && !GENERIC_PRIVATE_BASE_NAMES.has(base.toLowerCase())) {
-        push(base);
+        out.add(base);
       }
     };
     const projEntry = engine.projects?.get?.(projectId);

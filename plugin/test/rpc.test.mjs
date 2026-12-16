@@ -825,6 +825,31 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       });
       assert.equal(promoteCrossRes.ok, true, 'promoteRuleToMem0 digest must match getOverlayState even across inactive recurring peer names');
 
+      // R5 P1-1: path-like persisted names (/clients/ClientSecret, C:\clients\WinSecret) on inactive projects must also scrub extracted labels
+      for (const [idx, rawPathName, expectedLabel] of [
+        ['4', '/clients/PathClientSecret', 'PathClientSecret'],
+        ['5', 'C:\\clients\\PathWinSecret', 'PathWinSecret'],
+      ]) {
+        const pidPathInactive = `p700000000000000${idx}`;
+        writeFileSync(
+          join(mem0StateDir, `${pidPathInactive}.json`),
+          JSON.stringify({ schemaVersion: 3, projectId: pidPathInactive, name: rawPathName, kind: 'git' }),
+        );
+        const rid = `r_path_${idx}`;
+        await mem0Engine.managedStore.addRule(pidPathInactive, { id: rid, text: `Fix ${expectedLabel}`, source: 'manual', active: true });
+        const pathOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidPathInactive });
+        const pathRule = pathOv.rules.find((r) => r.id === rid);
+        assert.equal(pathRule?.text, 'Fix [project]', `${rawPathName} must be scrubbed from overlay rule`);
+        const pathPromoteRes = await mem0Engine.endpoints.promoteRuleToMem0({
+          projectId: pidPathInactive,
+          ruleId: rid,
+          expectedTextDigest: ovTextDigest(pathRule.text),
+          confirmedByUser: true,
+        });
+        assert.equal(pathPromoteRes.ok, true, `promoteRuleToMem0 succeeds for ${rawPathName}`);
+        assert.equal(promotedPayload?.text, 'Fix [project]', `Mem0 receives scrubbed text for ${rawPathName}`);
+      }
+
       mem0Engine.dispose();
     } finally {
       rmSync(mem0Dir, { recursive: true, force: true });
