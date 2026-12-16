@@ -34,17 +34,17 @@ const GENERIC_PLATITUDE_RE = /^(?:write clean code|be careful|test your code|fol
 export function looksLikeRuleCorrection(text) {
   const raw = typeof text === 'string' ? text.trim() : '';
   if (raw.length < 6) return false;
-  // Strip fenced code blocks, markdown blockquotes (> ...), inline code, and paired quoted examples/citations.
+  // Strip fenced code blocks, markdown blockquotes (> ...), inline code (single/multi backticks), and paired quoted examples/citations.
   const withoutQuoted = raw
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/^\s*>.*$/gm, ' ')
-    .replace(/`[^`\n]*`/g, ' ')
-    .replace(/「[^」\n]*」/g, ' ')
-    .replace(/『[^』\n]*』/g, ' ')
-    .replace(/“[^”\n]*”/g, ' ')
-    .replace(/‘[^’\n]*’/g, ' ')
-    .replace(/"[^"\n]*"/g, ' ')
-    .replace(/(?:^|[\s([{:：，。；、])'(?:\\'|(?<=\w)'(?=\w)|[^'\n])*?'(?=$|[\s)\]}:：，。；、,.!?;])/g, ' ')
+    .replace(/(`+)[\s\S]*?\1/g, ' ')
+    .replace(/「[\s\S]*?」/g, ' ')
+    .replace(/『[\s\S]*?』/g, ' ')
+    .replace(/“[\s\S]*?”/g, ' ')
+    .replace(/‘[\s\S]*?’/g, ' ')
+    .replace(/"[\s\S]*?"/g, ' ')
+    .replace(/(?<![A-Za-z0-9_])'(?:\\'|(?<=[A-Za-z0-9])'(?=[A-Za-z0-9])|[^'])*?'(?![A-Za-z0-9_])/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
   if (withoutQuoted.length < 4) return false;

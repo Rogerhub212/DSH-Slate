@@ -956,20 +956,27 @@ export function createEngineEndpoints(engine) {
       .map((c) => sanitizeConflictForOverlay(c, privateNames));
     const effectiveDoc = snap?.docsDetected && snap?.doc ? snap.doc : state.doc;
     const effectiveRules = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : state.rules;
-    const recurringRules = typeof engine.managedStore.findRecurringRules === 'function'
+    const allRulePrivateNames = new Set(privateNames);
+    for (const knownPid of projectIds) {
+      for (const n of privateNamesForProject(knownPid)) {
+        allRulePrivateNames.add(n);
+      }
+    }
+    const recurringGroups = typeof engine.managedStore.findRecurringRules === 'function'
       ? engine.managedStore.findRecurringRules(projectId)
-          .map((g) => {
-            const groupPrivateNames = new Set(privateNames);
-            for (const sp of g.sourceProjects || []) {
-              if (!sp?.projectId) continue;
-              for (const n of privateNamesForProject(sp.projectId)) {
-                groupPrivateNames.add(n);
-              }
-            }
-            return sanitizeRecurringRuleForOverlay(g, projectId, [...groupPrivateNames]);
-          })
-          .filter(Boolean)
       : [];
+    for (const g of recurringGroups) {
+      for (const sp of g.sourceProjects || []) {
+        if (!sp?.projectId) continue;
+        for (const n of privateNamesForProject(sp.projectId)) {
+          allRulePrivateNames.add(n);
+        }
+      }
+    }
+    const allRulePrivateList = [...allRulePrivateNames];
+    const recurringRules = recurringGroups
+      .map((g) => sanitizeRecurringRuleForOverlay(g, projectId, allRulePrivateList))
+      .filter(Boolean);
     const sanitizedPromotedMem0Rules = {};
     for (const [rid, rec] of Object.entries(state.meta?.promotedMem0Rules || {})) {
       const cleanRec = sanitizePromotedRecord(rec);
@@ -991,9 +998,9 @@ export function createEngineEndpoints(engine) {
       doc: sanitizeDocForOverlay(effectiveDoc, privateNames),
       edits: (state.edits || []).map((e) => sanitizeEditForOverlay(e, privateNames)),
       handoffs: (state.handoffs || []).map((h) => sanitizeHandoffForOverlay(h, privateNames)),
-      rules: (effectiveRules || []).map((r) => sanitizeRuleForOverlay(r, privateNames)),
-      injections: (state.injections || []).map((inj) => sanitizeInjectionForOverlay(inj, privateNames)),
-      mutedRules: (state.meta?.mutedRules || []).map((m) => sanitizeMutedRuleForOverlay(m, privateNames)).filter(Boolean),
+      rules: (effectiveRules || []).map((r) => sanitizeRuleForOverlay(r, allRulePrivateList)),
+      injections: (state.injections || []).map((inj) => sanitizeInjectionForOverlay(inj, allRulePrivateList)),
+      mutedRules: (state.meta?.mutedRules || []).map((m) => sanitizeMutedRuleForOverlay(m, allRulePrivateList)).filter(Boolean),
       recurringRules,
       promotedMem0Rules: sanitizedPromotedMem0Rules,
       trioStats: state.meta?.trioStats || { archiveLinksCount: 0, supersededSyncedCount: 0, promotedRulesCount: 0 },
@@ -2253,6 +2260,9 @@ export function createEngineEndpoints(engine) {
           : null;
         const privateNames = privateNamesForProject(projectId, state.meta);
         const recurringNames = new Set(privateNames);
+        for (const knownPid of knownProjectIdsSet()) {
+          for (const n of privateNamesForProject(knownPid)) recurringNames.add(n);
+        }
         for (const sp of recurring?.sourceProjects || []) {
           if (!sp?.projectId) continue;
           for (const n of privateNamesForProject(sp.projectId)) recurringNames.add(n);

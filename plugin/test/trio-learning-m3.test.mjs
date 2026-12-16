@@ -122,6 +122,12 @@ test('decision-model rule learning: 0 LLM when disabled or without correction cu
   assert.equal(looksLikeRuleCorrection('文档里写着「不要这样做」供参考'), false);
   assert.equal(looksLikeRuleCorrection('Logs say "don\'t use offset" and \'never run rm -rf\' in docs'), false);
   assert.equal(looksLikeRuleCorrection('他提到 ‘以后都别改这个表’ 作为示例'), false);
+  // Round-3 Item 2: reject double-backtick inline code, multi-line quotes, and CJK-adjacent single-quoted examples.
+  assert.equal(looksLikeRuleCorrection('文档里写着 ``不要用 eval`` 仅作示例'), false);
+  assert.equal(looksLikeRuleCorrection('引文示例：\n「以后\n不要默认使用 offset」'), false);
+  assert.equal(looksLikeRuleCorrection("他说'不要这样做'仅作举例"), false);
+  assert.equal(looksLikeRuleCorrection("We don't use offset anymore, switch to cursor"), true);
+  assert.equal(looksLikeRuleCorrection('请记住以后不要使用 ``eval`` 函数'), true);
   assert.equal(looksLikeRuleCorrection('以后都别用 "offset" 分页，改用 cursor'), true);
   assert.equal(looksLikeRuleCorrection('> 引用背景\n请记住以后始终先跑 verify'), true);
   assert.equal(looksLikeRuleCorrection('以后不要默认使用 offset 分页'), true);
@@ -1009,6 +1015,10 @@ test('M3 Round-2 regressions: crafted PROGRESS archive forbidden, multi-session 
   assert.equal(recItem.text.includes('BetaPrivateName'), false, 'sibling name must be scrubbed from recurring rule text');
   assert.equal(recItem.text.includes('beta-private-dir'), false, 'sibling root basename must be scrubbed from recurring rule text');
   assert.ok(recItem.text.includes('[project]'));
+  const plainRuleItem = ovA.rules.find((r) => r.id === 'r_cross_a');
+  assert.ok(plainRuleItem);
+  assert.equal(plainRuleItem.text.includes('BetaPrivateName'), false, 'sibling name must also be scrubbed from overlay.rules');
+  assert.equal(plainRuleItem.text.includes('beta-private-dir'), false, 'sibling root basename must also be scrubbed from overlay.rules');
   const promoteCross = await engine.endpoints.promoteRuleToMem0({
     projectId: pidA,
     ruleId: 'r_cross_a',
