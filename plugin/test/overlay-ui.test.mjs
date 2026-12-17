@@ -273,10 +273,13 @@ test('0.3.2 bundle & UI hygiene: retired right sidebar, v3 single-layer ledger &
   assert.equal(overlaySrc.includes('SlateInitWizardModal'), false, '5-step init wizard retired from overlay.js');
   assert.ok(overlaySrc.includes('projectEpochRef'), 'overlay.js guards cross-project async races');
   assert.ok(overlaySrc.includes('data-slate-v3-sec'), 'overlay.js renders v3 3-section ledger');
-  assert.ok(overlaySrc.includes('data-slate-strata-drawer'), 'overlay.js mounts Strata drawer');
+  assert.ok(overlaySrc.includes('data-slate-fold-detail'), 'overlay.js renders inline Strata fold detail view');
+  assert.equal(overlaySrc.includes('data-slate-strata-drawer'), false, 'right-edge Strata side drawer removed');
+  assert.ok(overlaySrc.includes('ovIsImeEvent'), 'overlay.js guards IME composition Enter');
+  assert.ok(overlaySrc.includes('data-slate-empty-guide'), 'overlay.js renders mild empty-state guide');
   assert.ok(overlaySrc.includes('data-slate-export-modal'), 'overlay.js mounts Export & MCP modal');
   assert.ok(overlaySrc.includes('data-slate-recap-capsule'), 'overlay.js mounts Recap capsule');
-  assert.ok(overlaySrc.includes('renderInBodyPortal'), 'overlay.js mounts popovers/drawers/modals in document.body');
+  assert.ok(overlaySrc.includes('renderInBodyPortal'), 'overlay.js mounts popovers/modals in document.body');
 
   const requiredEndpoints = [
     'getOverlayState',

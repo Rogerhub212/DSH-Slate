@@ -12,6 +12,7 @@
  * (`getState`, `updateGoal`, `createTask`, …), returns `slate/unknown-endpoint`.
  */
 
+import { createHash } from 'node:crypto';
 import { basename, dirname, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createSingleFlight } from './single-flight.js';
@@ -33,6 +34,11 @@ import { redactSecrets } from './redact.js';
 import { ovDisambiguateProjectEntries, ovExtractFolderInfo, ovResolveSafeLabelParts, ovSanitizeProjectLabel, ovTextDigest } from './ui/overlay-model.js';
 import { detectParallelFileConflicts, isConflictDismissed } from './handoff/brief.js';
 import { TURN_NOTICE_MAX_CHARS } from './remind/deliver.js';
+
+function ledgerMemoryId(text) {
+  const norm = String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return `u.${createHash('sha256').update(norm).digest('hex').slice(0, 12)}`;
+}
 
 export const RPC_PATH = '/api/dsh-slate/rpc';
 export const SSE_PATH = '/api/dsh-slate/events';
@@ -1233,6 +1239,16 @@ export function createEngineEndpoints(engine) {
     return disambiguateProjectEntries(raw);
   }
 
+  function resolveFoldSessionTitle(sessionId, privateNames = [], providedSessions = null) {
+    const sid = safeOverlayId(sessionId, 120);
+    if (!sid) return '';
+    const rec = engine.index?.get?.(sid)
+      || (Array.isArray(providedSessions) ? providedSessions.find((s) => s && s.id === sid) : null)
+      || null;
+    if (!rec) return '';
+    return cleanOverlayText(rec.eventTitle || rec.listTitle || rec.firstUserText || '', 80, privateNames);
+  }
+
   function buildV3Ledger({
     projectId,
     projectName,
@@ -1252,19 +1268,23 @@ export function createEngineEndpoints(engine) {
       : (Array.isArray(snap?.folds) ? snap.folds : []);
     const strataFolds = foldsRaw
       .filter(Boolean)
-      .map((f) => ({
-        foldId: safeOverlayId(f.foldId, 80) || 'fold',
-        sessionId: safeOverlayId(f.sessionId, 120) || '',
-        tier: Number.isInteger(f.tier) && f.tier > 0 ? f.tier : 1,
-        topic: cleanOverlayText(f.topic || '', 120, privateNames),
-        summary: cleanOverlayText(f.summary || '', 500, privateNames),
-        bullets: Array.isArray(f.bullets)
-          ? f.bullets.map((b) => cleanOverlayText(b, 200, privateNames)).filter(Boolean).slice(0, 6)
-          : [],
-        archiveRef: typeof f.archiveRef === 'string' && parseArchiveRef(f.archiveRef) ? f.archiveRef : null,
-        createdAt: typeof f.createdAt === 'string' ? f.createdAt : '',
-        at: typeof f.at === 'number' && Number.isFinite(f.at) ? f.at : 0,
-      }))
+      .map((f) => {
+        const sid = safeOverlayId(f.sessionId, 120) || '';
+        return {
+          foldId: safeOverlayId(f.foldId, 80) || 'fold',
+          sessionId: sid,
+          sessionTitle: resolveFoldSessionTitle(sid, privateNames, providedProjSessions),
+          tier: Number.isInteger(f.tier) && f.tier > 0 ? f.tier : 1,
+          topic: cleanOverlayText(f.topic || '', 120, privateNames),
+          summary: cleanOverlayText(f.summary || '', 500, privateNames),
+          bullets: Array.isArray(f.bullets)
+            ? f.bullets.map((b) => cleanOverlayText(b, 200, privateNames)).filter(Boolean).slice(0, 6)
+            : [],
+          archiveRef: typeof f.archiveRef === 'string' && parseArchiveRef(f.archiveRef) ? f.archiveRef : null,
+          createdAt: typeof f.createdAt === 'string' ? f.createdAt : '',
+          at: typeof f.at === 'number' && Number.isFinite(f.at) ? f.at : 0,
+        };
+      })
       .sort((a, b) => (b.at || 0) - (a.at || 0));
     const latestFold = strataFolds[0] || null;
     const foldById = new Map(strataFolds.map((f) => [f.foldId, f]));
@@ -3049,7 +3069,7 @@ export function createEngineEndpoints(engine) {
       const state = await engine.managedStore.readProject(projectId);
       const latestFold = Array.isArray(state.folds) && state.folds.length > 0 ? state.folds[state.folds.length - 1] : null;
       const veto = typeof body.veto === 'boolean' ? body.veto : detectVetoText(cleanText);
-      const id = userRuleId(cleanText);
+      const id = ledgerMemoryId(cleanText);
       await engine.managedStore.addRule(projectId, {
         id,
         text: cleanText,
@@ -3100,7 +3120,8 @@ export function createEngineEndpoints(engine) {
         || (contracts.mem0Context?.state && contracts.mem0Context.state !== 'off')
       );
       let mem0Superseded = false;
-      if (mem0Available && oldSummary) {
+      const shouldNotifyMem0 = wasPromoted || (sourceKind === 'doc' && docSection === 'decision');
+      if (mem0Available && oldSummary && shouldNotifyMem0) {
         mem0Superseded = emitDecisionSuperseded(engine.ctx, {
           projectId,
           decisionId: memoryId,
@@ -3182,7 +3203,7 @@ export function createEngineEndpoints(engine) {
           .find((it) => it && it.id === memoryId);
         if (!docItem?.text) return { ok: false, reason: 'memory-not-found' };
         const cleanDocText = sanitizeExportText(docItem.text, 300);
-        const rid = userRuleId(cleanDocText);
+        const rid = ledgerMemoryId(cleanDocText);
         await engine.managedStore.addRule(projectId, { id: rid, text: cleanDocText, active: true, source: 'manual' });
         rule = { id: rid, text: cleanDocText, active: true };
       }
@@ -3337,13 +3358,15 @@ export function createEngineEndpoints(engine) {
       const bullets = fold?.bullets?.length
         ? fold.bullets.map((b) => cleanOverlayText(b, 200, privateNames)).filter(Boolean)
         : (fold?.summary ? [cleanOverlayText(fold.summary, 280, privateNames)].filter(Boolean) : []);
+      const foldSid = safeOverlayId(fold?.sessionId, 120) || '';
       return {
         ok: true,
         found: true,
         fold: fold
           ? {
               foldId: safeOverlayId(fold.foldId, 80) || 'fold',
-              sessionId: safeOverlayId(fold.sessionId, 120) || '',
+              sessionId: foldSid,
+              sessionTitle: resolveFoldSessionTitle(foldSid, privateNames),
               tier: fold.tier || 1,
               topic: cleanOverlayText(fold.topic || '', 120, privateNames),
               summary: cleanOverlayText(fold.summary || '', 500, privateNames),

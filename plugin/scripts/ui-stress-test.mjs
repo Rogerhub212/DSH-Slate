@@ -327,6 +327,7 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
     {
       foldId: 'fold_101',
       sessionId: currentId,
+      sessionTitle: isZh ? '实现订单列表 cursor 分页' : 'Add cursor pagination for orders',
       tier: 2,
       topic: isZh ? '完成 cursor 分页主链路与兼容策略' : 'Core cursor paging & compatibility rollout',
       summary: isZh
@@ -715,36 +716,53 @@ async function main() {
         // 4. Deterministic host multi-session attention strip present (`approval`)
         assert.equal(await ov.locator('[data-slate-session-jump]').count(), 1, `${combo}: deterministic approval strip visible`);
 
-        // 5. Strata Drawer (`includeRaw: false` -> bullets first, then `includeRaw: true` -> raw excerpt)
+        // 5. Inline Strata Fold Detail View inside [data-slate-overlay] (no right side drawer, no internal ses_ ID)
+        assert.equal(await page.locator('[data-slate-strata-drawer]').count(), 0, `${combo}: side drawer retired`);
         await ov.locator('[data-slate-recap-strata]').click();
-        const drawer = page.locator('[data-slate-strata-drawer]');
-        await drawer.waitFor({ state: 'visible', timeout: 4000 });
+        await ov.locator('[data-slate-fold-back]').waitFor({ state: 'visible', timeout: 4000 });
         await page.waitForTimeout(150);
-        const drawerCheck = await page.evaluate(() => {
-          const bd = document.querySelector('[data-slate-strata-drawer]');
-          const panel = bd?.querySelector('.sl-v3-drawer-panel');
+        const foldCheck = await page.evaluate(() => {
+          const pop = document.querySelector('[data-slate-overlay]');
+          const metaEl = pop?.querySelector('[data-slate-fold-meta]');
           return {
-            inBody: bd?.parentElement === document.body,
-            darkAttr: document.body.hasAttribute('data-ds-dark-theme'),
-            bg: panel ? getComputedStyle(panel).backgroundColor : '',
-            hasRawAlready: Boolean(document.querySelector('[data-slate-drawer-raw-text]')),
+            isInlineFold: pop?.getAttribute('data-slate-fold-detail') === 'true',
+            hasSideDrawer: Boolean(document.querySelector('[data-slate-strata-drawer]')),
+            metaText: metaEl?.textContent || '',
+            hasRawAlready: Boolean(document.querySelector('[data-slate-fold-raw-text]')),
           };
         });
-        assert.equal(drawerCheck.inBody, true, `${combo}: strata drawer portaled to document.body`);
-        assert.equal(drawerCheck.darkAttr, theme === 'dark');
-        assert.equal(drawerCheck.hasRawAlready, false, `${combo}: raw archive must stay lazy before clicking expand`);
-        await drawer.locator('[data-slate-drawer-toggle-raw]').click();
-        await drawer.locator('[data-slate-drawer-raw-text]').waitFor({ state: 'visible', timeout: 3000 });
+        assert.equal(foldCheck.isInlineFold, true, `${combo}: inline fold detail rendered inside overlay`);
+        assert.equal(foldCheck.hasSideDrawer, false, `${combo}: no slide-over drawer`);
+        assert.equal(foldCheck.metaText.includes('ses_'), false, `${combo}: must not expose internal session id`);
+        assert.equal(foldCheck.metaText.includes(t('实现订单列表 cursor 分页', 'Add cursor pagination for orders')), true, `${combo}: shows real session title`);
+        assert.equal(foldCheck.hasRawAlready, false, `${combo}: raw excerpt stays collapsed before click`);
+        await ov.locator('[data-slate-fold-toggle-raw]').click();
+        await ov.locator('[data-slate-fold-raw-text]').waitFor({ state: 'visible', timeout: 3000 });
         if (keepShotsDir || readmeDir) {
           await page.waitForTimeout(150);
-          await drawer.locator('.sl-v3-drawer-panel').screenshot({ path: join(shotsDir, `v3-drawer-${combo}.png`) });
+          await ov.screenshot({ path: join(shotsDir, `v3-fold-${combo}.png`) });
         }
         await page.keyboard.press('Escape');
-        await drawer.waitFor({ state: 'detached', timeout: 3000 });
-        pass(`${combo}: lazy Strata Drawer`);
+        await ov.locator('[data-slate-fold-back]').waitFor({ state: 'detached', timeout: 3000 });
+        assert.equal(await ov.isVisible(), true, `${combo}: Escape from inline fold returns to main ledger view`);
+        pass(`${combo}: inline Strata fold view`);
 
-        // 6. Project Memory: add, promote, delete -> Bottom Undo restore
-        await ov.locator('[data-slate-memory-input]').fill(t('禁止跳过 MCP 路径校验', 'Never bypass MCP path checks'));
+        // 6. Project Memory: IME guard + add, promote, unpromoted delete (no Mem0 supersede text) -> Bottom Undo restore
+        const memInput = ov.locator('[data-slate-memory-input]');
+        await memInput.click();
+        await memInput.evaluate((el) => {
+          el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+          el.value = 'zhongwen';
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(120);
+        assert.equal(rpcCalls.some((c) => c.endpoint === 'addLedgerMemory'), false, `${combo}: IME composition Enter must not prematurely submit`);
+        await memInput.evaluate((el) => {
+          el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '中文' }));
+        });
+        await memInput.fill(t('禁止跳过 MCP 路径校验', 'Never bypass MCP path checks'));
+        await page.waitForTimeout(80);
         await page.keyboard.press('Enter');
         await page.waitForTimeout(150);
         await ov.locator('[data-slate-memory-row="mem_1"]').hover();
@@ -756,7 +774,7 @@ async function main() {
         await undoBar.waitFor({ state: 'visible', timeout: 3000 });
         await undoBar.locator('[data-slate-undo-btn]').click();
         await undoBar.waitFor({ state: 'detached', timeout: 3000 });
-        pass(`${combo}: memory add / promote / delete / bottom undo`);
+        pass(`${combo}: memory IME / add / promote / delete / bottom undo`);
 
         // 7. Todos CRUD
         await ov.locator('[data-slate-todo-add]').click();
@@ -804,11 +822,16 @@ async function main() {
         await modal.waitFor({ state: 'detached', timeout: 3000 });
         pass(`${combo}: Export & MCP modal + brief toggle`);
 
-        // 9. Project selector switching (0-session project) & stale snapshot revision resistance
+        // 9. Project selector switching (0-session empty project: hides fold button + shows mild empty guide) & stale snapshot revision resistance
         const projSelect = ov.locator('[data-slate-project-select]');
         await projSelect.selectOption('p_sample_other');
-        await page.waitForTimeout(150);
+        await page.waitForTimeout(180);
         assert.equal(await projSelect.inputValue(), 'p_sample_other');
+        assert.equal(await ov.locator('[data-slate-recap-strata]').count(), 0, `${combo}: hide fold summary button when project has no folds`);
+        assert.equal(await ov.locator('[data-slate-empty-guide]').count(), 1, `${combo}: show mild empty-state guide when all 3 sections empty`);
+        if (keepShotsDir || readmeDir) {
+          await ov.screenshot({ path: join(shotsDir, `v3-empty-${combo}.png`) });
+        }
         const revSnap = structuredClone(fx.snapshot);
         revSnap.revision += 1;
         await pushSnap(revSnap);
