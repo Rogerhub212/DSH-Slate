@@ -300,7 +300,7 @@ export function buildHandoffBrief({
   if (
     latestFold
     && (latestFold.summary || latestFold.topic)
-    && (latestProg ? latestFoldAt >= progressUpdatedAt : latestFoldAt >= newestBackfillAt)
+    && latestFoldAt >= Math.max(latestProg ? progressUpdatedAt : 0, newestBackfillAt)
   ) {
     const foldText = sanitizeExportText(latestFold.summary || latestFold.topic, 180);
     if (foldText) {

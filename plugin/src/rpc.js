@@ -3176,8 +3176,9 @@ export function createEngineEndpoints(engine) {
       const effectiveRules = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : (state.rules || []);
       let rule = effectiveRules.find((r) => r && r.id === memoryId);
       if (!rule) {
+        const effectiveDoc = snap?.docsDetected && snap?.doc ? snap.doc : state.doc;
         const docItem = ['spec', 'decision', 'context']
-          .flatMap((sec) => (state.doc?.[sec] || []))
+          .flatMap((sec) => (effectiveDoc?.[sec] || []))
           .find((it) => it && it.id === memoryId);
         if (!docItem?.text) return { ok: false, reason: 'memory-not-found' };
         const cleanDocText = sanitizeExportText(docItem.text, 300);
@@ -3218,7 +3219,11 @@ export function createEngineEndpoints(engine) {
           overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
         };
       }
-      const ruleObj = (stateBefore.rules || []).find((r) => r && r.id === memoryId);
+      const snapBefore = engine.managedStore.getSnapshot(projectId);
+      const effectiveRules = snapBefore?.docsDetected && Array.isArray(snapBefore?.rules)
+        ? snapBefore.rules
+        : (stateBefore.rules || []);
+      const ruleObj = effectiveRules.find((r) => r && r.id === memoryId);
       const contracts = safeTrioContracts();
       const mem0Available = Boolean(
         (contracts.mem0Sync?.state && contracts.mem0Sync.state !== 'off')
