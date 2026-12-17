@@ -790,15 +790,74 @@ function settingsAssistDialogState({ ctx, prepared, models, locale, fallbackWork
   };
 }
 
-function SlateAssistDialog({ t, dialog, on }) {
+function SlateAssistDialog({ t, locale, dialog, on }) {
+  const isOpen = Boolean(dialog);
+  const modalRef = React.useRef(null);
+  const returnFocusRef = React.useRef(null);
+  const openingRef = React.useRef(false);
+  const onRef = React.useRef(on);
+  openingRef.current = Boolean(dialog && dialog.phase === 'opening');
+  onRef.current = on;
+
   React.useEffect(() => {
-    if (!dialog || typeof document === 'undefined') return undefined;
+    if (!isOpen || typeof document === 'undefined') return undefined;
+    returnFocusRef.current = document.activeElement;
+    const focusTimer = setTimeout(() => {
+      const root = modalRef.current;
+      if (!root) return;
+      if (!root.contains(document.activeElement) || document.activeElement === root) {
+        const target = root.querySelector('[data-slate-assist-start], button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+        (target || root).focus?.();
+      }
+    }, 0);
     const onKey = (event) => {
-      if (event.key === 'Escape') on.close();
+      if (event.key === 'Escape') {
+        if (!openingRef.current) onRef.current?.close?.();
+        return;
+      }
+      if (event.key !== 'Tab' || !modalRef.current) return;
+      const focusables = [...modalRef.current.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+      if (focusables.length === 0) {
+        event.preventDefault();
+        modalRef.current.focus?.();
+        return;
+      }
+      const first = focusables[0];
+      const last = focusables[focusables.length - 1];
+      if (event.shiftKey) {
+        if (document.activeElement === first || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (document.activeElement === last || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
+        event.preventDefault();
+        first.focus();
+      }
     };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [dialog]);
+    document.addEventListener('keydown', onKey, true);
+    return () => {
+      clearTimeout(focusTimer);
+      document.removeEventListener('keydown', onKey, true);
+      const prev = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (prev && typeof prev.focus === 'function' && document.contains(prev)) {
+        setTimeout(() => prev.focus(), 0);
+      }
+    };
+  }, [isOpen]);
+
+  React.useEffect(() => {
+    if (!isOpen || dialog?.view !== 'form' || typeof document === 'undefined') return undefined;
+    const tmr = setTimeout(() => {
+      const root = modalRef.current;
+      if (!root) return;
+      if (document.activeElement === root || !root.contains(document.activeElement)) {
+        const target = root.querySelector('[data-slate-assist-start], button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
+        target?.focus?.();
+      }
+    }, 0);
+    return () => clearTimeout(tmr);
+  }, [isOpen, dialog?.view]);
 
   if (!dialog) return null;
   const opening = dialog.phase === 'opening';
@@ -934,11 +993,12 @@ function SlateAssistDialog({ t, dialog, on }) {
     ];
   }
 
-  return h(
+  const modalNode = h(
     'div',
     {
       className: 'slate-modal-bg',
       'data-slate-assist-backdrop': 'true',
+      lang: locale,
       onClick: (event) => {
         if (event.target === event.currentTarget && !opening) on.close();
       },
@@ -946,17 +1006,20 @@ function SlateAssistDialog({ t, dialog, on }) {
     h(
       'div',
       {
+        ref: modalRef,
         className: 'slate-modal',
         role: 'dialog',
         'aria-modal': 'true',
         'aria-labelledby': 'slate-assist-title',
         'data-slate-assist-dialog': 'true',
+        tabIndex: -1,
       },
       h('h3', { id: 'slate-assist-title', className: 'slate-modal-title' }, t('settings.learn.assist.title')),
       h('p', { className: 'slate-modal-intro' }, t('settings.learn.assist.intro')),
       ...body
     )
   );
+  return typeof renderInBodyPortal === 'function' ? renderInBodyPortal(modalNode) : modalNode;
 }
 
 function SlateLearnCard({ t, locale, ctx, ldraft, setL, writable, hostSettings, caps, learnSummary, callRpc, api, openSession }) {
@@ -1674,7 +1737,7 @@ function SlateLearnCard({ t, locale, ctx, ldraft, setL, writable, hostSettings, 
             manualFormNode
           )
     ),
-    h(SlateAssistDialog, { t, dialog: assistDialog, on: assistDialogHandlers }),
+    h(SlateAssistDialog, { t, locale, dialog: assistDialog, on: assistDialogHandlers }),
     h(SlateSegments, {
       label: t('settings.learn.frequency'),
       value: ldraft.learnFrequency,
@@ -1960,9 +2023,14 @@ function SlateBoardCard({ t, rdraft, setR, writable, projects, callRpc }) {
               h(
                 'span',
                 null,
-                project.checklist.section
-                  ? t('settings.checklistRow', { project: project.name || t('sidebar.project.unassigned'), file: project.checklist.file, section: project.checklist.section })
-                  : t('settings.checklistRowFile', { project: project.name || t('sidebar.project.unassigned'), file: project.checklist.file })
+                (() => {
+                  const projectLabel = project.projectId === 'unassigned'
+                    ? t('sidebar.project.unassigned')
+                    : (project.name || ovAnonymousProjectName(project.projectId, t('sidebar.project.unassigned')));
+                  return project.checklist.section
+                    ? t('settings.checklistRow', { project: projectLabel, file: project.checklist.file, section: project.checklist.section })
+                    : t('settings.checklistRowFile', { project: projectLabel, file: project.checklist.file });
+                })()
               ),
               status[project.projectId] === 'failed' ? h('span', { className: 'slate-error' }, t('settings.checklistFailed')) : null,
               h('button', { type: 'button', className: 'slate-secondary', disabled: status[project.projectId] === 'cleared', onClick: () => void clear(project) }, t('settings.checklistClear'))

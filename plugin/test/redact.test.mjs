@@ -34,6 +34,68 @@ test('§5.6 patterns are all redacted', () => {
   }
 });
 
+test('underscore-prefixed vendor tokens are redacted', () => {
+  for (const sample of [
+    'demo_ghp_0123456789abcdef',
+    'team_github_pat_11ABCDEFG0123456789_abcdefghij',
+    'svc_sk-proj-abcdefghijklmnop1234',
+    'ci_npm_0123456789abcdef0123456789abcdef',
+    'app_gho_0123456789abcdef0123',
+    'demo_sk_live_0123456789abcdefghijklmno_backup',
+    'demo_AKIAABCDEFGHIJKLMNOP_backup',
+    'AKIAABCDEFGHIJKLMNOP_backup',
+    'demo_AIza' + 'A'.repeat(35) + '_backup',
+    'redis://:fakepass@host',
+    'https://:my_secret@internal.example/api',
+    'demo_redis://:fakepass@host',
+    'demo_https://user:fakepass@host',
+    '--token="abc/def123"',
+    "--password='abc/def123'",
+    '--token="abc\\"secretSuffix"',
+    "--password='abc\\'secretSuffix'",
+    '_API_TOKEN=ExampleSecret',
+    '_API_TOKEN=abc/def123',
+    "GH_TOKEN='ExampleSecret\\'",
+    'API_TOKEN="sk-1234567890+SecretSuffix"',
+    '--token="sk-1234567890+SecretSuffix"',
+    'https://private-token@github.com',
+    'https://private-token:@github.com',
+    'https://git.example.com/team?token=supersecret',
+    'https://example.com/?token=one&key=two',
+    'https://example.com/?token=sk-1234567890+SecretSuffix',
+    "GH_TOKEN='ExampleSecret\\' OTHER_TOKEN='AnotherSecret'",
+    "GH_TOKEN='abc\\';OTHER_TOKEN='AnotherSecret'",
+    '--token="abc"SecretSuffix',
+    'API_TOKEN="abc"SecretSuffix',
+    'https://first@host/?next=https://SecondSecret@other',
+    "https://h/?token=foo'SecretSuffix",
+    "https://h/?key='SecretSuffix'",
+    '_TOKEN=demoSecret',
+    '--token=abc,SecretSuffix',
+    'GH_TOKEN=abc]SecretSuffix',
+    'GH_TOKEN=,SecretSuffix',
+    '--password=abc"SecretSuffix"',
+    'API_SECRET=abc"SecretSuffix"',
+    'GH_TOKEN=sk-1234567890+SecretSuffix',
+    '--token=abc\\;SecretSuffix',
+    'GH_TOKEN=abc\\;SecretSuffix',
+    'API_TOKEN=abc\\ SecretSuffix',
+    '--password=abc\\ SecretSuffix',
+    'API_SECRET=abc\\ SecretSuffix',
+    'GH_TOKEN="abc\\\nSecretSuffix" npm test',
+    'https://h/?key="SecretSuffix"',
+    'tool "--token=abc" --password="my SecretSuffix"',
+    'https://h/?key="abc SecretSuffix"',
+  ]) {
+    const out = redactSecrets(sample);
+    assert.notEqual(out, sample, `must redact ${sample}`);
+    assert.ok(out.includes('[REDACTED]'), `must include [REDACTED] for ${sample}`);
+    for (const secret of ['SecretSuffix', 'ExampleSecret', 'AnotherSecret', 'SecondSecret', 'demoSecret', 'supersecret', 'private-token', 'fakepass', 'def123', '=one', '=two']) {
+      assert.equal(out.includes(secret), false, `must not retain ${secret} in ${out}`);
+    }
+  }
+});
+
 test('plain text is left alone', () => {
   for (const text of ['npm test', 'the bearer of this letter', '密码是什么', 'git status', 'TOKEN_COUNT is 5']) {
     assert.equal(redactSecrets(text), text);

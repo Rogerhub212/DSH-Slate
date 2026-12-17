@@ -606,3 +606,764 @@ test('SSE: one global snapshot stream per window; an open stream counts as a vis
     for (const dispose of ctx.disposers) dispose();
   });
 });
+
+test('Issue #62: getOverlayState projectsList resolves real names, root basename (never raw OS path), and disambiguates duplicates', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'slate-rpc-names-'));
+  try {
+    const pidNamed = 'p1000000000000001';
+    const pidDupA = 'p1000000000000002';
+    const pidDupB = 'p1000000000000003';
+    const pidRootOnly = 'p1000000000000004';
+    const pidAnon = 'p1000000000000005';
+    const stateDir = join(dir, 'storages', 'dsh-slate', 'v3', 'state', 'projects');
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      join(stateDir, `${pidNamed}.json`),
+      JSON.stringify({ schemaVersion: 3, projectId: pidNamed, name: 'Slate-Workbench', kind: 'git' }),
+    );
+
+    const { createSlateEngine } = await import('../index.js');
+    const engine = createSlateEngine({ get: () => undefined }, { dshHome: dir, now: () => 1700000000000, setTimer: () => null });
+    await engine.managedStore.preloadAll();
+
+    // Known project without live name: resolved from v3/state/projects/<id>.json
+    engine.projects.set(pidNamed, { kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    // Two projects sharing basename with distinct parent folders: disambiguated cleanly without full OS path
+    engine.projects.set(pidDupA, { name: 'web-app', kind: 'git', mode: 'auto', repoRoot: '/workspace/team-one/web-app', goal: null, revision: 0 });
+    engine.projects.set(pidDupB, { name: 'web-app', kind: 'git', mode: 'auto', repoRoot: '/workspace/team-two/web-app', goal: null, revision: 0 });
+    // Root-only project without explicit name: uses folder basename, never raw path
+    engine.projects.set(pidRootOnly, { kind: 'git', mode: 'auto', repoRoot: '/workspace/clients/billing-api', goal: null, revision: 0 });
+    // Nameless project without root: falls back cleanly to anonymous label
+    engine.projects.set(pidAnon, { kind: 'cwd', mode: 'auto', goal: null, revision: 0 });
+
+    const ov = await engine.endpoints.getOverlayState({ projectId: pidNamed });
+    const byId = new Map(ov.projects.map((p) => [p.projectId, p.name]));
+    assert.equal(byId.get(pidNamed), 'Slate-Workbench');
+    assert.equal(byId.get(pidRootOnly), 'billing-api');
+    assert.equal(byId.get(pidDupA), 'web-app (team-one)');
+    assert.equal(byId.get(pidDupB), 'web-app (team-two)');
+    assert.equal(byId.get(pidAnon), 'Project 000005');
+    assert.equal(JSON.stringify(ov.projects).includes('/workspace/'), false, 'never leak full OS paths in overlay projects');
+    engine.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath, global disambiguation uniqueness, and O(N+M) scaling', async () => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'slate-rpc-r2-'));
+  try {
+    const { createSlateEngine } = await import('../index.js');
+    const engine = createSlateEngine({ get: () => undefined }, { dshHome: dir, now: () => 1700000000000, setTimer: () => null });
+    await engine.managedStore.preloadAll();
+
+    const pidWinName = 'p2000000000000001';
+    const pidPosixName = 'p2000000000000002';
+    const pidUncName = 'p2000000000000003';
+    const pidDriveRoot = 'p2000000000000004';
+    const pidWinDocs = 'p2000000000000005';
+    const pidWinDriveRel = 'p2000000000000006';
+    const pidHiddenOnly = 'p2000000000000007';
+    const pidSame6A = 'p3000000001abcdef';
+    const pidSame6B = 'p3000000002abcdef';
+    const pidLiteralParent = 'p4000000000000001';
+    const pidPeerParent = 'p4000000000000002';
+    const pidPeerNoParent = 'p4000000000000003';
+
+    engine.projects.set(pidWinName, { name: 'C:\\Users\\bob\\win-app', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidPosixName, { name: '/Users/alice/posix-app', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidUncName, { name: '\\\\fileserver\\share\\unc-app', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidDriveRoot, { name: 'C:\\', kind: 'cwd', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidWinDocs, { kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidWinDriveRel, { name: 'C:secret', kind: 'cwd', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidHiddenOnly, { kind: 'cwd', mode: 'auto', goal: null, revision: 0 });
+    const hidRec = engine.index.ensure('sess-hidden-only');
+    hidRec.projectId = pidHiddenOnly;
+    hidRec.cwd = '/tmp/HiddenFolder';
+    hidRec.hidden = true;
+    engine.projects.set(pidSame6A, { name: 'dup-6', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidSame6B, { name: 'dup-6', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidLiteralParent, { name: 'app (team)', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidPeerParent, { name: 'app', repoRoot: '/workspace/team/app', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    engine.projects.set(pidPeerNoParent, { name: 'app', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+
+    const origGetSnap = engine.managedStore.getSnapshot;
+    let snapCalls = 0;
+    engine.managedStore.getSnapshot = (pid) => {
+      snapCalls += 1;
+      if (pid === pidWinDocs) {
+        return { projectId: pidWinDocs, meta: { repoRoot: 'C:\\src\\web' }, docsPath: 'C:\\src\\web\\docs' };
+      }
+      return origGetSnap(pid);
+    };
+
+    const ov = await engine.endpoints.getOverlayState({ projectId: pidWinName });
+    const byId = new Map(ov.projects.map((p) => [p.projectId, p.name]));
+    assert.equal(byId.get(pidWinName), 'win-app');
+    assert.equal(byId.get(pidPosixName), 'posix-app');
+    assert.equal(byId.get(pidUncName), 'unc-app');
+    assert.equal(byId.get(pidDriveRoot), 'Project 000004');
+    assert.equal(byId.get(pidWinDocs), 'web', 'Windows docsPath must never resolve to host process CWD');
+    assert.equal(byId.get(pidWinDriveRel), 'secret', 'Windows drive-relative path strips drive prefix');
+    assert.equal(byId.get(pidHiddenOnly), 'Project 000007', 'Hidden session cwd must not become project display name');
+    assert.equal(byId.get(pidLiteralParent), 'app (team)');
+    assert.notEqual(byId.get(pidPeerParent), 'app (team)', 'disambiguated name must not collide with literal project name');
+    assert.notEqual(byId.get(pidSame6A), byId.get(pidSame6B), 'projects sharing last-6-char ID must stay distinct');
+    assert.equal(new Set(ov.projects.map((p) => p.name)).size, ov.projects.length, 'all project display names are globally unique');
+    for (const p of ov.projects) {
+      assert.equal(p.name.includes('Users'), false, `name '${p.name}' must not leak OS user directory`);
+      assert.equal(p.name.includes('\\'), false, `name '${p.name}' must not contain backslash`);
+      assert.equal(p.name.includes('/'), false, `name '${p.name}' must not contain forward slash`);
+      assert.equal(p.name.includes(':'), false, `name '${p.name}' must not contain drive colon`);
+    }
+
+    // P1-1 (R2): stored project name from v3/state/projects/<id>.json must also be scrubbed from overlay body
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    const pidStored = 'p6000000000000001';
+    const stateDir = join(dir, 'storages', 'dsh-slate', 'v3', 'state', 'projects');
+    mkdirSync(stateDir, { recursive: true });
+    writeFileSync(
+      join(stateDir, `${pidStored}.json`),
+      JSON.stringify({ schemaVersion: 3, projectId: pidStored, name: 'ClientSecret', kind: 'git' }),
+    );
+    await engine.managedStore.mutateDoc(pidStored, (doc) => {
+      doc.spec.push({ id: 'sp-stored-1', text: 'Fix ClientSecret', status: 'confirmed', at: 1700000000000 });
+    });
+    engine.projects.set(pidStored, { kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    const storedOv = await engine.endpoints.getOverlayState({ projectId: pidStored });
+    assert.equal(storedOv.projects.find((p) => p.projectId === pidStored)?.name, 'ClientSecret');
+    assert.equal(storedOv.doc.spec[0]?.text, 'Fix [project]', 'stored project name must be scrubbed from overlay doc body');
+
+    // R3 P1-3: when in-memory name differs from persisted v3/state/projects/<id>.json name, persisted takes display priority and BOTH are scrubbed
+    const pidConflictName = 'p6000000000000002';
+    writeFileSync(
+      join(stateDir, `${pidConflictName}.json`),
+      JSON.stringify({ schemaVersion: 3, projectId: pidConflictName, name: 'PersistedSecret', kind: 'git' }),
+    );
+    await engine.managedStore.mutateDoc(pidConflictName, (doc) => {
+      doc.spec.push({ id: 'sp-conflict-1', text: 'Fix PersistedSecret and OtherName', status: 'confirmed', at: 1700000000000 });
+    });
+    engine.projects.set(pidConflictName, { name: 'OtherName', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+    const conflictNameOv = await engine.endpoints.getOverlayState({ projectId: pidConflictName });
+    assert.equal(conflictNameOv.projects.find((p) => p.projectId === pidConflictName)?.name, 'PersistedSecret');
+    assert.equal(conflictNameOv.doc.spec[0]?.text, 'Fix [project] and [project]');
+
+    // R3 P1-2: promoteRuleToMem0 uses the exact same stored-name scrubbing & digest as getOverlayState
+    const { ovTextDigest } = await import('../src/ui/overlay-model.js');
+    const mem0Dir = mkdtempSync(join(tmpdir(), 'slate-rpc-mem0-r3-'));
+    try {
+      const mem0StateDir = join(mem0Dir, 'storages', 'dsh-slate', 'v3', 'state', 'projects');
+      mkdirSync(mem0StateDir, { recursive: true });
+      const pidMem0 = 'p7000000000000001';
+      writeFileSync(
+        join(mem0StateDir, `${pidMem0}.json`),
+        JSON.stringify({ schemaVersion: 3, projectId: pidMem0, name: 'ClientSecret', kind: 'git' }),
+      );
+      let promotedPayload = null;
+      const mem0Engine = createSlateEngine(
+        {
+          get(name) {
+            if (name === 'mem0Sync') {
+              return {
+                version: 1,
+                available: () => true,
+                async promoteRule(p) {
+                  promotedPayload = p;
+                  return { ok: true, event: 'ADD', id: 'mem_r3_1' };
+                },
+              };
+            }
+            return undefined;
+          },
+        },
+        { dshHome: mem0Dir, now: () => 1700000000000, setTimer: () => null },
+      );
+      await mem0Engine.managedStore.preloadAll();
+      await mem0Engine.managedStore.addRule(pidMem0, { id: 'r_secret_1', text: 'Fix ClientSecret', source: 'manual', active: true });
+      mem0Engine.projects.set(pidMem0, { kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const mem0Ov = await mem0Engine.endpoints.getOverlayState({ projectId: pidMem0 });
+      const ovRule = mem0Ov.rules.find((r) => r.id === 'r_secret_1');
+      assert.equal(ovRule?.text, 'Fix [project]');
+      const promoteRes = await mem0Engine.endpoints.promoteRuleToMem0({
+        projectId: pidMem0,
+        ruleId: 'r_secret_1',
+        expectedTextDigest: ovTextDigest(ovRule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(promoteRes.ok, true, 'promoteRuleToMem0 digest must match scrubbed rule from getOverlayState');
+      assert.equal(promotedPayload?.text, 'Fix [project]');
+
+      // R4 P1-1 & P1-2: inactive project persisted name is scrubbed consistently in getOverlayState, addManualRule, and promoteRuleToMem0
+      // (including when another recurring group references an inactive project whose name appears in an independent rule)
+      const pidInactiveA = 'p7000000000000002';
+      const pidInactiveB = 'p7000000000000003';
+      writeFileSync(
+        join(mem0StateDir, `${pidInactiveB}.json`),
+        JSON.stringify({ schemaVersion: 3, projectId: pidInactiveB, name: 'InactiveSecretB', kind: 'git' }),
+      );
+      await mem0Engine.managedStore.addRule(pidInactiveB, { id: 'r_shared_b', text: 'Always run full checks', source: 'manual', active: true });
+      await mem0Engine.managedStore.addRule(pidInactiveA, { id: 'r_shared_a', text: 'Always run full checks', source: 'manual', active: true });
+      await mem0Engine.managedStore.addRule(pidInactiveA, { id: 'r_cross_name', text: 'Fix InactiveSecretB', source: 'manual', active: true });
+      // Do NOT add pidInactiveA or pidInactiveB to mem0Engine.projects -> inactive projects only in managedStore
+      const inactiveOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidInactiveA });
+      const inactiveRule = inactiveOv.rules.find((r) => r.id === 'r_cross_name');
+      assert.equal(inactiveRule?.text, 'Fix [project]', 'getOverlayState scrubs inactive recurring peer name from independent rule');
+      const addManualRes = await mem0Engine.endpoints.addManualRule({ projectId: pidInactiveA, text: 'Also check InactiveSecretB' });
+      assert.equal(addManualRes.ok, true);
+      assert.equal(addManualRes.rules.find((r) => r.text.includes('Also check'))?.text, 'Also check [project]');
+      const promoteCrossRes = await mem0Engine.endpoints.promoteRuleToMem0({
+        projectId: pidInactiveA,
+        ruleId: 'r_cross_name',
+        expectedTextDigest: ovTextDigest(inactiveRule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(promoteCrossRes.ok, true, 'promoteRuleToMem0 digest must match getOverlayState even across inactive recurring peer names');
+
+      // R5 P1-1 & R6 P1-1: path-like persisted names (/clients/ClientSecret, C:\clients\WinSecret, /clients/星河, C:\clients\星河, /clients/North  Star)
+      for (const [idx, rawPathName, expectedLabel] of [
+        ['4', '/clients/PathClientSecret', 'PathClientSecret'],
+        ['5', 'C:\\clients\\PathWinSecret', 'PathWinSecret'],
+        ['6', '/clients/星河', '星河'],
+        ['7', 'C:\\clients\\星河', '星河'],
+        ['8', '/clients/North  Star', 'North Star'],
+      ]) {
+        const pidPathInactive = `p700000000000000${idx}`;
+        writeFileSync(
+          join(mem0StateDir, `${pidPathInactive}.json`),
+          JSON.stringify({ schemaVersion: 3, projectId: pidPathInactive, name: rawPathName, kind: 'git' }),
+        );
+        const rid = `r_path_${idx}`;
+        await mem0Engine.managedStore.addRule(pidPathInactive, { id: rid, text: `Fix ${expectedLabel}`, source: 'manual', active: true });
+        const pathOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidPathInactive });
+        const pathRule = pathOv.rules.find((r) => r.id === rid);
+        assert.equal(pathRule?.text, 'Fix [project]', `${rawPathName} must be scrubbed from overlay rule`);
+        const pathPromoteRes = await mem0Engine.endpoints.promoteRuleToMem0({
+          projectId: pidPathInactive,
+          ruleId: rid,
+          expectedTextDigest: ovTextDigest(pathRule.text),
+          confirmedByUser: true,
+        });
+        assert.equal(pathPromoteRes.ok, true, `promoteRuleToMem0 succeeds for ${rawPathName}`);
+        assert.equal(promotedPayload?.text, 'Fix [project]', `Mem0 receives scrubbed text for ${rawPathName}`);
+      }
+
+      // R7 P1-1: root-only project with 2-char CJK repoRoot ('/clients/星河') must also scrub '星河' in overlay & Mem0
+      const pidRoot2Char = 'p7000000000000009';
+      mem0Engine.projects.set(pidRoot2Char, { kind: 'git', mode: 'auto', repoRoot: '/clients/星河', goal: null, revision: 0 });
+      await mem0Engine.managedStore.addRule(pidRoot2Char, { id: 'r_root_2char', text: 'Fix 星河', source: 'manual', active: true });
+      const root2CharOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidRoot2Char });
+      assert.equal(root2CharOv.projects.find((p) => p.projectId === pidRoot2Char)?.name, '星河');
+      const root2CharRule = root2CharOv.rules.find((r) => r.id === 'r_root_2char');
+      assert.equal(root2CharRule?.text, 'Fix [project]', 'root-only 2-char folder name must be scrubbed from rules');
+      const root2CharProm = await mem0Engine.endpoints.promoteRuleToMem0({
+        projectId: pidRoot2Char,
+        ruleId: 'r_root_2char',
+        expectedTextDigest: ovTextDigest(root2CharRule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(root2CharProm.ok, true);
+      assert.equal(promotedPayload?.text, 'Fix [project]');
+
+      // R7 P1-2: parent folder containing credentials (e.g. ghp_abcdefghijklm) must not be used in disambiguation
+      const pidCredA = 'p7000000000000010';
+      const pidCredB = 'p7000000000000011';
+      mem0Engine.projects.set(pidCredA, { name: 'app', kind: 'git', mode: 'auto', repoRoot: '/workspace/ghp_abcdefghijklm/app', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidCredB, { name: 'app', kind: 'git', mode: 'auto', repoRoot: '/workspace/team/app', goal: null, revision: 0 });
+      const credOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidCredA });
+      const credNameA = credOv.projects.find((p) => p.projectId === pidCredA)?.name || '';
+      const credNameB = credOv.projects.find((p) => p.projectId === pidCredB)?.name || '';
+      assert.equal(credNameA.includes('ghp_'), false, 'disambiguation must never expose parent directory secret');
+      assert.equal(credNameB, 'app (team)');
+      assert.notEqual(credNameA, credNameB);
+
+      // R8 P1-2 & P1-3: underscore-prefixed token paths + disambiguating parent dir scrubbing before Mem0 promotion
+      const pidR8SecBase = 'p8000000000000001';
+      const pidR8SecPar = 'p8000000000000002';
+      const pidR8Beta = 'p8000000000000003';
+      const pidR8Alpha = 'p8000000000000004';
+      mem0Engine.projects.set(pidR8SecBase, { name: '/a/demo_ghp_0123456789abcdef', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR8SecPar, { name: '/team_ghp_0123456789abcdef/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR8Alpha, { name: '/Alpha/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR8Beta, { name: '/Beta/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      await mem0Engine.managedStore.addRule(pidR8Beta, { id: 'r_r8_1', text: 'Fix api (Beta) and Beta', source: 'manual', active: true });
+      const r8Ov = await mem0Engine.endpoints.getOverlayState({ projectId: pidR8Beta });
+      const r8SecBaseName = r8Ov.projects.find((p) => p.projectId === pidR8SecBase)?.name || '';
+      const r8SecParName = r8Ov.projects.find((p) => p.projectId === pidR8SecPar)?.name || '';
+      const r8BetaName = r8Ov.projects.find((p) => p.projectId === pidR8Beta)?.name || '';
+      assert.equal(r8SecBaseName.includes('ghp_'), false, 'underscore-prefixed secret basename must fall back cleanly');
+      assert.equal(r8SecParName.includes('ghp_'), false, 'underscore-prefixed secret parent must not be used in disambiguation');
+      assert.equal(r8BetaName, 'api (Beta)');
+      const r8Rule = r8Ov.rules.find((r) => r.id === 'r_r8_1');
+      assert.equal(r8Rule?.text, 'Fix [project] and [project]', 'disambiguated display name and parent dir must be scrubbed');
+      promotedPayload = null;
+      const r8Prom = await mem0Engine.endpoints.promoteRuleToMem0({
+        projectId: pidR8Beta,
+        ruleId: 'r_r8_1',
+        expectedTextDigest: ovTextDigest(r8Rule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(r8Prom.ok, true);
+      assert.equal(promotedPayload?.text, 'Fix [project] and [project]', 'Mem0 must not receive disambiguated parent directory Beta');
+
+      // R9 P1-1/P1-2/P1-3 & P2-4: URL credentials, trailing-underscore tokens, collapsed double-space parents, and opaque rule_ext_* ID preservation
+      const pidR9Url = 'p9000000000000001';
+      const pidR9Trail = 'p9000000000000002';
+      const pidR9North = 'p9000000000000003';
+      const pidR9Ext = 'p9000000000000004';
+      mem0Engine.projects.set(pidR9Url, { name: 'https://alice:fakepass@internal.example/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR9Trail, { name: 'demo_sk_live_0123456789abcdefghijklmno_backup', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR9North, { name: '/North  Star/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR9Ext, { name: '/ext/api', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      await mem0Engine.managedStore.addRule(pidR9North, { id: 'rule_ext_12345678', text: 'Fix api (North  Star) and North  Star', source: 'manual', active: true });
+      await mem0Engine.managedStore.addRule(pidR9Ext, { id: 'rule_ext_87654321', text: 'Check', source: 'manual', active: true });
+      const r9NorthOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidR9North });
+      const r9UrlLabel = r9NorthOv.projects.find((p) => p.projectId === pidR9Url)?.name || '';
+      const r9TrailLabel = r9NorthOv.projects.find((p) => p.projectId === pidR9Trail)?.name || '';
+      const r9NorthLabel = r9NorthOv.projects.find((p) => p.projectId === pidR9North)?.name || '';
+      assert.equal(r9UrlLabel.includes('fakepass'), false, 'credential-bearing URL must never leak password');
+      assert.equal(r9TrailLabel.includes('sk_live_'), false, 'underscore-suffixed secret token must not appear in project label');
+      assert.equal(r9NorthLabel, 'api (North  Star)');
+      const r9NorthRule = r9NorthOv.rules.find((r) => r.id === 'rule_ext_12345678');
+      assert.equal(r9NorthRule?.text, 'Fix [project] and [project]', 'double-space parent dir must be scrubbed after whitespace collapse');
+      promotedPayload = null;
+      const r9NorthProm = await mem0Engine.endpoints.promoteRuleToMem0({
+        projectId: pidR9North,
+        ruleId: 'rule_ext_12345678',
+        expectedTextDigest: ovTextDigest(r9NorthRule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(r9NorthProm.ok, true);
+      assert.equal(promotedPayload?.text, 'Fix [project] and [project]');
+      const r9ExtOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidR9Ext });
+      const r9ExtRule = r9ExtOv.rules.find((r) => r.id === 'rule_ext_87654321');
+      assert.ok(r9ExtRule, 'rule_ext_87654321 must not be corrupted by disambiguating parent dir ext');
+      const r9ExtProm = await mem0Engine.endpoints.promoteRuleToMem0({
+        projectId: pidR9Ext,
+        ruleId: r9ExtRule.id,
+        expectedTextDigest: ovTextDigest(r9ExtRule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(r9ExtProm.ok, true);
+
+      // R10 P1-1/P1-2/P1-3/P1-4: slash credential, empty-username URL, AIza*_backup, and docsPath-derived project name privacy
+      const pidR10Slash = 'p9000000000000005';
+      const pidR10Redis = 'p9000000000000006';
+      const pidR10Aiza = 'p9000000000000007';
+      mem0Engine.projects.set(pidR10Slash, { name: 'password=abc/def123', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR10Redis, { name: 'redis://:fakepass@host', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR10Aiza, { name: `demo_AIza${'A'.repeat(35)}_backup`, kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const r10Ov = await mem0Engine.endpoints.getOverlayState({ projectId: pidR10Slash });
+      assert.equal(r10Ov.projects.find((p) => p.projectId === pidR10Slash)?.name, `Project ${pidR10Slash.slice(-6)}`);
+      assert.equal(r10Ov.projects.find((p) => p.projectId === pidR10Redis)?.name, `Project ${pidR10Redis.slice(-6)}`);
+      assert.equal(r10Ov.projects.find((p) => p.projectId === pidR10Aiza)?.name, `Project ${pidR10Aiza.slice(-6)}`);
+
+      const pidR10Docs = 'p9000000000000008';
+      let docsPromotedText = '';
+      const docsSnapMeta = { docsPath: '/work/ClientFalcon/docs' };
+      const { createEngineEndpoints } = await import('../src/rpc.js');
+      const docsRpc = createEngineEndpoints({
+        ctx: {
+          get: (n) => (n === 'mem0Sync'
+            ? {
+                version: 1,
+                available: () => true,
+                async promoteRule(p) {
+                  docsPromotedText = p.text;
+                  return { ok: true, event: 'ADD', id: 'mem_docs_1' };
+                },
+              }
+            : undefined),
+        },
+        projects: new Map([[pidR10Docs, {}]]),
+        index: new Map(),
+        managedStore: {
+          isManaged: () => true,
+          getAutonomy: () => 'default',
+          getSnapshot: () => ({ meta: docsSnapMeta, docsPath: docsSnapMeta.docsPath }),
+          readProject: async () => ({ meta: docsSnapMeta, rules: [{ id: 'rule_docs_1', text: 'Deploy ClientFalcon', active: true }] }),
+        },
+      });
+      const r10DocsOv = await docsRpc.getOverlayState({ projectId: pidR10Docs });
+      assert.equal(r10DocsOv.projects.find((p) => p.projectId === pidR10Docs)?.name, 'ClientFalcon');
+      const r10DocsRule = r10DocsOv.rules.find((r) => r.id === 'rule_docs_1');
+      assert.equal(r10DocsRule?.text, 'Deploy [project]', 'docsPath-derived project name must be scrubbed in overlay');
+      const r10DocsProm = await docsRpc.promoteRuleToMem0({
+        projectId: pidR10Docs,
+        ruleId: 'rule_docs_1',
+        expectedTextDigest: ovTextDigest(r10DocsRule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(r10DocsProm.ok, true);
+      assert.equal(docsPromotedText, 'Deploy [project]', 'docsPath-derived project name must be scrubbed before Mem0');
+
+      // R11 P1-1/P1-2 & P2-3/P2-4: underscore-prefixed URL credentials, quoted CLI flag credentials, uncorrupted mutedRules.key, and recurring peer disambiguation parity
+      const pidR11DemoUrl = 'p9100000000110001';
+      const pidR11Flag = 'p9100000000110002';
+      const pidR11Alpha = 'p9100000000000003';
+      const pidR11Beta = 'p9100000000000004';
+      mem0Engine.projects.set(pidR11DemoUrl, { name: 'demo_redis://:fakepass@host', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR11Flag, { name: '--token="abc/def123"', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const r11CheckOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidR11DemoUrl });
+      assert.equal(r11CheckOv.projects.find((p) => p.projectId === pidR11DemoUrl)?.name, `Project ${pidR11DemoUrl.slice(-6)}`);
+      assert.equal(r11CheckOv.projects.find((p) => p.projectId === pidR11Flag)?.name, `Project ${pidR11Flag.slice(-6)}`);
+
+      let r11PromotedText = '';
+      const r11State = {
+        meta: { mutedRules: [{ key: 'rule:rule_ext_12345678', ruleId: 'rule_ext_12345678' }] },
+        rules: [{ id: 'rule_ext_12345678', text: 'Verify Alpha' }],
+      };
+      const pidR11Ext = 'p9100000000000005';
+      const r11Rpc = createEngineEndpoints({
+        index: new Map(),
+        projects: new Map([[pidR11Alpha, { name: '/work/Alpha/Repo' }], [pidR11Ext, { name: 'ext' }]]),
+        store: { readProject: async (pid) => (pid === pidR11Beta ? { name: '/work/Beta/Repo' } : null) },
+        ctx: {
+          get: (n) => (n === 'mem0Sync'
+            ? {
+                version: 1,
+                available: () => true,
+                async promoteRule(p) {
+                  r11PromotedText = p.text;
+                  return { ok: true, event: 'ADD', id: 'mem_r11_1' };
+                },
+              }
+            : undefined),
+        },
+        managedStore: {
+          getSnapshot: () => r11State,
+          isManaged: () => true,
+          getAutonomy: () => 'default',
+          readProject: async () => r11State,
+          findRecurringRules: () => [{
+            text: 'Verify Alpha',
+            sourceProjects: [pidR11Alpha, pidR11Beta].map((projectId) => ({ projectId, ruleId: 'rule_ext_12345678' })),
+          }],
+        },
+      });
+      const r11Ov = await r11Rpc.getOverlayState({ projectId: pidR11Alpha });
+      assert.equal(r11Ov.mutedRules[0]?.key, 'rule:rule_ext_12345678', 'mutedRules.key must not be corrupted by ext project name');
+      const r11Rule = r11Ov.rules.find((r) => r.id === 'rule_ext_12345678');
+      assert.equal(r11Rule?.text, 'Verify [project]', 'recurring source peer Beta/Repo must disambiguate Alpha/Repo in getOverlayState too');
+      const r11Prom = await r11Rpc.promoteRuleToMem0({
+        projectId: pidR11Alpha,
+        ruleId: 'rule_ext_12345678',
+        expectedTextDigest: ovTextDigest(r11Rule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(r11Prom.ok, true);
+      assert.equal(r11PromotedText, 'Verify [project]');
+
+      // R12 P1-1/P1-2/P1-3: escaped quote CLI secret, underscore-leading env var, and visible dropdown parent retention with extra recurring peer
+      const pidR12Esc = 'p9200000000120001';
+      const pidR12Env = 'p9200000000120002';
+      const pidR12Alpha = 'p9200000000000003';
+      const pidR12Beta = 'p9200000000000004';
+      const pidR12Extra = 'p9200000000000005';
+      mem0Engine.projects.set(pidR12Esc, { name: '--token="abc\\"secretSuffix"', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR12Env, { name: '_API_TOKEN=abc/def123', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const r12CheckOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidR12Esc });
+      assert.equal(r12CheckOv.projects.find((p) => p.projectId === pidR12Esc)?.name, `Project ${pidR12Esc.slice(-6)}`);
+      assert.equal(r12CheckOv.projects.find((p) => p.projectId === pidR12Env)?.name, `Project ${pidR12Env.slice(-6)}`);
+
+      let r12PromotedText = '';
+      const r12State = { rules: [{ id: 'rule_r12_1', text: 'Verify Alpha' }] };
+      const r12Rpc = createEngineEndpoints({
+        index: new Map(),
+        projects: new Map([
+          [pidR12Alpha, { name: '/work/Alpha/Repo' }],
+          [pidR12Beta, { name: '/work/Beta/Repo' }],
+        ]),
+        store: { readProject: async (pid) => (pid === pidR12Extra ? { name: '/other/Alpha/Repo' } : null) },
+        ctx: {
+          get: (n) => (n === 'mem0Sync'
+            ? {
+                version: 1,
+                available: () => true,
+                async promoteRule(p) {
+                  r12PromotedText = p.text;
+                  return { ok: true, event: 'ADD', id: 'mem_r12_1' };
+                },
+              }
+            : undefined),
+        },
+        managedStore: {
+          getSnapshot: () => r12State,
+          isManaged: () => true,
+          getAutonomy: () => 'default',
+          readProject: async () => r12State,
+          findRecurringRules: () => [{
+            text: 'Verify Alpha',
+            sourceProjects: [pidR12Alpha, pidR12Extra].map((projectId) => ({ projectId, ruleId: 'rule_r12_1' })),
+          }],
+        },
+      });
+      const r12Ov = await r12Rpc.getOverlayState({ projectId: pidR12Alpha });
+      assert.equal(r12Ov.projects.find((p) => p.projectId === pidR12Alpha)?.name, 'Repo (Alpha)');
+      const r12Rule = r12Ov.rules.find((r) => r.id === 'rule_r12_1');
+      assert.equal(r12Rule?.text, 'Verify [project]', 'visible dropdown parent Alpha must stay scrubbed even with extra recurring /other/Alpha/Repo');
+      const r12Prom = await r12Rpc.promoteRuleToMem0({
+        projectId: pidR12Alpha,
+        ruleId: 'rule_r12_1',
+        expectedTextDigest: ovTextDigest(r12Rule.text),
+        confirmedByUser: true,
+      });
+      assert.equal(r12Prom.ok, true);
+      assert.equal(r12PromotedText, 'Verify [project]');
+
+      // R13 P1-3 & R14 P1-3/P2-4: URL credentials (user-only, empty-password, multi-query) and pending parent must not corrupt edit.status
+      const pidR13UserUrl = 'p9300000000130001';
+      const pidR13QueryUrl = 'p9300000000130002';
+      const pidR14EmptyPassUrl = 'p9300000000140001';
+      const pidR14Pending = 'p9300000000140002';
+      const pidR14Team = 'p9300000000140003';
+      mem0Engine.projects.set(pidR13UserUrl, { name: 'https://private-token@github.com', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR13QueryUrl, { name: 'https://git.example.com/team?token=supersecret', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR14EmptyPassUrl, { name: 'https://private-token:@github.com', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR14Pending, { name: '/work/pending/demo', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      mem0Engine.projects.set(pidR14Team, { name: '/work/team/demo', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      await mem0Engine.managedStore.recordPendingEdit(pidR14Pending, {
+        op: 'update',
+        targetPath: 'spec',
+        source: 'agent',
+        summary: 'Add pending rule',
+        afterDoc: { version: 1, spec: [{ id: 's1', text: 'Keep tests', status: 'active' }], context: [], decision: [], progress: [] },
+      });
+      const r13Ov = await mem0Engine.endpoints.getOverlayState({ projectId: pidR14Pending });
+      assert.equal(r13Ov.projects.find((p) => p.projectId === pidR13UserUrl)?.name, `Project ${pidR13UserUrl.slice(-6)}`);
+      assert.equal(r13Ov.projects.find((p) => p.projectId === pidR13QueryUrl)?.name, `Project ${pidR13QueryUrl.slice(-6)}`);
+      assert.equal(r13Ov.projects.find((p) => p.projectId === pidR14EmptyPassUrl)?.name, `Project ${pidR14EmptyPassUrl.slice(-6)}`);
+      assert.equal(r13Ov.projects.find((p) => p.projectId === pidR14Pending)?.name, 'demo (pending)');
+      assert.equal(r13Ov.edits[0]?.status, 'pending', 'parent folder named pending must not corrupt edit.status');
+
+      // R16 P1-1 & P2-1: comma-prefixed secret project rejected, and undoDocEdit / approvePendingEdit use same disambiguated parent privacy set as getOverlayState
+      const pidR16Comma = 'p9600000000160001';
+      mem0Engine.projects.set(pidR16Comma, { name: 'GH_TOKEN=,SecretSuffix', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const r16CommaOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidR16Comma });
+      assert.equal(r16CommaOv.projects.find((p) => p.projectId === pidR16Comma)?.name, `Project ${pidR16Comma.slice(-6)}`);
+
+      const pidR16Alpha = 'p9600000000160002';
+      const pidR16Beta = 'p9600000000160003';
+      const r16Doc = { contextMeta: { notes: 'Verify Alpha' } };
+      const r16State = { doc: r16Doc, rules: [] };
+      const r16Rpc = createEngineEndpoints({
+        index: new Map(),
+        projects: new Map([
+          [pidR16Alpha, { name: '/work/Alpha/Repo' }],
+          [pidR16Beta, { name: '/work/Beta/Repo' }],
+        ]),
+        managedStore: {
+          getSnapshot: () => r16State,
+          isManaged: () => true,
+          getAutonomy: () => 'default',
+          readProject: async () => r16State,
+          undoLastEdit: async () => ({ ok: true, doc: r16Doc }),
+          approvePendingEdit: async () => ({ ok: true, doc: r16Doc }),
+        },
+      });
+      const r16Ov = await r16Rpc.getOverlayState({ projectId: pidR16Alpha });
+      const r16Undo = await r16Rpc.undoDocEdit({ projectId: pidR16Alpha, editId: 'edit_12345' });
+      const r16Approve = await r16Rpc.approvePendingEdit({ projectId: pidR16Alpha, editId: 'edit_12345' });
+      assert.equal(r16Ov.doc.contextMeta.notes, 'Verify [project]');
+      assert.equal(r16Undo.doc.contextMeta.notes, 'Verify [project]', 'undoDocEdit must scrub disambiguated parent Alpha identically to getOverlayState');
+      assert.equal(r16Approve.doc.contextMeta.notes, 'Verify [project]', 'approvePendingEdit must scrub disambiguated parent Alpha identically to getOverlayState');
+
+      // R17 P1-3 & P2-1: double-quoted URL query secret rejected, and A:demo preserved when root only lives in managed snapshot or visible session cwd
+      const pidR17QuotedQuery = 'p9700000000170001';
+      const pidR17SnapColon = 'p9700000000170002';
+      const pidR17SessColon = 'p9700000000170003';
+      const r17Idx = new Map([
+        ['s_r17_colon', { id: 's_r17_colon', projectId: pidR17SessColon, cwd: '/work/A:demo' }],
+      ]);
+      const r17Rpc = createEngineEndpoints({
+        index: r17Idx,
+        projects: new Map([
+          [pidR17QuotedQuery, { name: 'https://h/?key="SecretSuffix"' }],
+          [pidR17SnapColon, { name: 'A:demo' }],
+          [pidR17SessColon, { name: 'A:demo' }],
+        ]),
+        managedStore: {
+          getSnapshot: (pid) => (pid === pidR17SnapColon ? { meta: { repoRoot: '/work/A:demo' } } : null),
+          isManaged: () => true,
+          getAutonomy: () => 'default',
+          readProject: async () => ({ doc: { version: 1, spec: [], context: [], decision: [], progress: [] }, rules: [] }),
+        },
+      });
+      const r17Ov = await r17Rpc.getOverlayState({ projectId: pidR17SnapColon });
+      assert.equal(r17Ov.projects.find((p) => p.projectId === pidR17QuotedQuery)?.name, `Project ${pidR17QuotedQuery.slice(-6)}`);
+      assert.equal(r17Ov.projects.find((p) => p.projectId === pidR17SnapColon)?.name, 'A:demo (0002)');
+      assert.equal(r17Ov.projects.find((p) => p.projectId === pidR17SessColon)?.name, 'A:demo (0003)');
+
+      // R18 P1-2 & P2-1: spaced double-quoted URL query secret rejected, and snapshot/overlay agree on main worktree disambiguation
+      const pidR18QuerySpace = 'p9800000000180001';
+      const pidR18A = 'p9800000000180002';
+      const pidR18B = 'p9800000000180003';
+      const r18Idx = new Map([
+        ['s_r18_1', { id: 's_r18_1', projectId: pidR18A, cwd: '/B/topic1' }],
+        ['s_r18_2', { id: 's_r18_2', projectId: pidR18B, cwd: '/A/topic2' }],
+      ]);
+      const r18MainRoot = (pid) => (pid === pidR18A ? '/A/api' : '/B/api');
+      const r18Rpc = createEngineEndpoints({
+        index: r18Idx,
+        projects: new Map([
+          [pidR18QuerySpace, { name: 'https://h/?key="abc SecretSuffix"' }],
+          [pidR18A, { name: 'api' }],
+          [pidR18B, { name: 'api' }],
+        ]),
+        projectRootsOf: (pid) => (pid === pidR18QuerySpace ? [] : [r18MainRoot(pid), r18Idx.get(pid === pidR18A ? 's_r18_1' : 's_r18_2').cwd]),
+        managedStore: {
+          getSnapshot: () => null,
+          isManaged: () => true,
+          getAutonomy: () => 'default',
+          readProject: async () => ({ doc: { version: 1, spec: [], context: [], decision: [], progress: [] }, rules: [] }),
+        },
+      });
+      const r18Ov = await r18Rpc.getOverlayState({ projectId: pidR18A });
+      assert.equal(r18Ov.projects.find((p) => p.projectId === pidR18QuerySpace)?.name, `Project ${pidR18QuerySpace.slice(-6)}`);
+      assert.equal(r18Ov.projects.find((p) => p.projectId === pidR18A)?.name, 'api (A)');
+      assert.equal(r18Ov.projects.find((p) => p.projectId === pidR18B)?.name, 'api (B)');
+
+      mem0Engine.dispose();
+    } finally {
+      rmSync(mem0Dir, { recursive: true, force: true });
+    }
+
+    // R6 P1-2: interleaved alias sessions A1(t=3, no docs) -> B1(t=2, has docs/.slate.json) -> A2(t=1, has docs/.slate.json) must pick B1, not A2
+    const aliasWtDir = mkdtempSync(join(tmpdir(), 'slate-rpc-alias-order-'));
+    try {
+      const a1 = join(aliasWtDir, 'A1');
+      const b1 = join(aliasWtDir, 'B1');
+      const a2 = join(aliasWtDir, 'A2');
+      for (const d of [a1, b1, a2]) mkdirSync(join(d, 'docs'), { recursive: true });
+      const makeSlateCfg = (name) => JSON.stringify({
+        version: 1,
+        paths: { spec: 'docs/SPEC.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/RULES.md' },
+        tag: name,
+      });
+      writeFileSync(join(b1, 'docs', '.slate.json'), makeSlateCfg('B1'));
+      writeFileSync(join(b1, 'AGENTS.md'), '# B1 marker\n');
+      writeFileSync(join(b1, 'docs', 'SPEC.md'), '<!-- slate:start -->\n- [confirmed] Spec in B1\n<!-- slate:end -->\n');
+      writeFileSync(join(a2, 'docs', '.slate.json'), makeSlateCfg('A2'));
+      writeFileSync(join(a2, 'docs', 'SPEC.md'), '<!-- slate:start -->\n- [confirmed] Spec in A2\n<!-- slate:end -->\n');
+      const pidA = 'p9000000000000001';
+      const pidB = 'p9000000000000002';
+      const aliasEngine = createSlateEngine({ get: () => undefined }, { dshHome: aliasWtDir, now: () => 1700000000000, setTimer: () => null });
+      await aliasEngine.managedStore.preloadAll();
+      await aliasEngine.managedStore.ensureProject(pidA, { name: 'alias-wt', aliases: [pidB] });
+      aliasEngine.projects.set(pidA, { name: 'alias-wt', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const rA1 = aliasEngine.index.ensure('sess-a1'); rA1.projectId = pidA; rA1.cwd = a1; rA1.updatedAt = 3000; rA1.hidden = false;
+      const rB1 = aliasEngine.index.ensure('sess-b1'); rB1.projectId = pidB; rB1.cwd = b1; rB1.updatedAt = 2000; rB1.hidden = false;
+      const rA2 = aliasEngine.index.ensure('sess-a2'); rA2.projectId = pidA; rA2.cwd = a2; rA2.updatedAt = 1000; rA2.hidden = false;
+
+      const prevAlias = await aliasEngine.endpoints.previewRepoDocsInit({ projectId: pidA, locale: 'en' });
+      assert.equal(prevAlias.ok, true);
+      assert.equal(prevAlias.scan.detectedFiles.includes('AGENTS.md'), true, 'previewRepoDocsInit must preserve global activity order across aliases and select B1 over A2');
+      aliasEngine.dispose();
+    } finally {
+      rmSync(aliasWtDir, { recursive: true, force: true });
+    }
+
+    // R3 P1-1: visible session vs newer hidden session worktrees must agree across getOverlayState, previewRepoDocsInit, and commitRepoDocsInit
+    const wtDir = mkdtempSync(join(tmpdir(), 'slate-rpc-wt-r3-'));
+    try {
+      const visibleWt = join(wtDir, 'Visible');
+      const hiddenWt = join(wtDir, 'Hidden');
+      mkdirSync(visibleWt, { recursive: true });
+      mkdirSync(hiddenWt, { recursive: true });
+      writeFileSync(join(visibleWt, 'package.json'), JSON.stringify({ name: 'visible-wt', scripts: { test: 'node -e 1' } }));
+      writeFileSync(join(hiddenWt, 'package.json'), JSON.stringify({ name: 'hidden-wt', scripts: { test: 'node -e 2' } }));
+      const wtEngine = createSlateEngine({ get: () => undefined }, { dshHome: wtDir, now: () => 1700000000000, setTimer: () => null });
+      await wtEngine.managedStore.preloadAll();
+      const pidWt = 'p8000000000000001';
+      wtEngine.projects.set(pidWt, { name: 'wt-proj', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const sVis = wtEngine.index.ensure('sess-wt-vis');
+      sVis.projectId = pidWt;
+      sVis.cwd = visibleWt;
+      sVis.updatedAt = 1000;
+      sVis.hidden = false;
+      const sHid = wtEngine.index.ensure('sess-wt-hid');
+      sHid.projectId = pidWt;
+      sHid.cwd = hiddenWt;
+      sHid.updatedAt = 5000;
+      sHid.hidden = true;
+      const wtOv = await wtEngine.endpoints.getOverlayState({ projectId: pidWt });
+      assert.equal(wtOv.canInitDocs, true);
+      const prevRes = await wtEngine.endpoints.previewRepoDocsInit({ projectId: pidWt, locale: 'en' });
+      assert.equal(prevRes.ok, true);
+      assert.equal(prevRes.scan.detectedVerifyCmd, 'npm test');
+      const commitRes = await wtEngine.endpoints.commitRepoDocsInit({
+        projectId: pidWt,
+        initToken: prevRes.initToken,
+        draftDigest: prevRes.draftDigest,
+        progressStrategy: prevRes.conflicts.progressStrategy,
+        agentsPolicy: prevRes.conflicts.agentsPolicy,
+        existingDocsPolicy: prevRes.conflicts.existingDocsPolicy,
+        locale: 'en',
+      });
+      assert.equal(commitRes.ok, true);
+      const { existsSync } = await import('node:fs');
+      assert.equal(existsSync(join(visibleWt, 'docs', '.slate.json')), true, 'commitRepoDocsInit must write to visible worktree');
+      assert.equal(existsSync(join(hiddenWt, 'docs', '.slate.json')), false, 'commitRepoDocsInit must not write to hidden worktree');
+      wtEngine.dispose();
+    } finally {
+      rmSync(wtDir, { recursive: true, force: true });
+    }
+
+    // Performance regression test (P1-7 / R2 P1-2): 50 distinct-named AND 50 same-named projects × 500 sessions
+    for (const mode of ['distinct', 'duplicate']) {
+      const perfDir = mkdtempSync(join(tmpdir(), `slate-rpc-perf-${mode}-`));
+      try {
+        const perfEngine = createSlateEngine({ get: () => undefined }, { dshHome: perfDir, now: () => 1700000000000, setTimer: () => null });
+        await perfEngine.managedStore.preloadAll();
+        const origPerfSnap = perfEngine.managedStore.getSnapshot;
+        const origIndexValues = perfEngine.index.values.bind(perfEngine.index);
+        let perfSnapCalls = 0;
+        let perfIndexCalls = 0;
+        perfEngine.managedStore.getSnapshot = (pid) => {
+          perfSnapCalls += 1;
+          return origPerfSnap(pid);
+        };
+        perfEngine.index.values = () => {
+          perfIndexCalls += 1;
+          return origIndexValues();
+        };
+        for (let i = 0; i < 50; i += 1) {
+          const pid = `p500000000000${String(i).padStart(4, '0')}`;
+          perfEngine.projects.set(pid, {
+            name: mode === 'distinct' ? `proj-${i}` : 'shared-app',
+            kind: 'git',
+            mode: 'auto',
+            goal: null,
+            revision: 0,
+          });
+        }
+        for (let s = 0; s < 500; s += 1) {
+          const pid = `p500000000000${String(s % 50).padStart(4, '0')}`;
+          const rec = perfEngine.index.ensure(`sess-${s}`);
+          rec.projectId = pid;
+          rec.cwd = `/tmp/group-${s % 50}/shared-app`;
+          rec.hidden = false;
+        }
+        perfSnapCalls = 0;
+        perfIndexCalls = 0;
+        const perfOv = await perfEngine.endpoints.getOverlayState({ projectId: 'p5000000000000000' });
+        assert.equal(perfOv.projects.length, 50);
+        assert.equal(new Set(perfOv.projects.map((p) => p.name)).size, 50);
+        assert.ok(perfSnapCalls <= 60, `[${mode}] expected O(N) bounded getSnapshot calls (<=60), got ${perfSnapCalls}`);
+        assert.ok(perfIndexCalls <= 5, `[${mode}] expected O(1) index.values() scans (<=5), got ${perfIndexCalls}`);
+        perfEngine.dispose();
+      } finally {
+        rmSync(perfDir, { recursive: true, force: true });
+      }
+    }
+
+    engine.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

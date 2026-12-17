@@ -2273,6 +2273,7 @@ export function resolveWorkspaceRepoRoot({ cwd = '', roots = null, candidateRoot
   const uniqueReal = [];
   const seen = new Set();
   for (const cand of rawList) {
+    if (cand === '.' || cand === '..') continue;
     let real;
     try {
       real = realpathSync(cand);

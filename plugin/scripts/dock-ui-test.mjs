@@ -860,9 +860,46 @@ async function main() {
       // trigger error -> copy prompt button + error message appear; close dialog.
       failAssist = true;
       await sp.locator('[data-slate-learn-ask-dsh]').waitFor({ timeout: 5000 });
+      await sp.locator('[data-slate-learn-ask-dsh]').focus();
       await sp.locator('[data-slate-learn-ask-dsh]').click();
       const dlg = page.locator('[data-slate-assist-dialog]');
       await dlg.waitFor({ state: 'visible', timeout: 5000 });
+      await page.waitForTimeout(80);
+      const assistPortalInfo = await page.evaluate(() => {
+        const bd = document.querySelector('[data-slate-assist-backdrop]');
+        const dialog = document.querySelector('[data-slate-assist-dialog]');
+        const r = bd?.getBoundingClientRect();
+        return {
+          inBody: bd?.parentElement === document.body,
+          lang: bd?.getAttribute('lang') || '',
+          vw: window.innerWidth,
+          vh: window.innerHeight,
+          w: r?.width ?? 0,
+          h: r?.height ?? 0,
+          focusedInside: Boolean(dialog?.contains(document.activeElement)),
+        };
+      });
+      assert.equal(assistPortalInfo.inBody, true, 'assist dialog portaled to document.body');
+      assert.ok(assistPortalInfo.lang.length > 0, 'assist dialog preserves lang attribute');
+      assert.ok(Math.abs(assistPortalInfo.w - assistPortalInfo.vw) <= 2 && Math.abs(assistPortalInfo.h - assistPortalInfo.vh) <= 2, 'assist backdrop covers full viewport');
+      assert.equal(assistPortalInfo.focusedInside, true, 'assist dialog moves focus inside on open');
+      await page.evaluate(() => {
+        const dialog = document.querySelector('[data-slate-assist-dialog]');
+        const focusables = [...dialog.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+        focusables[focusables.length - 1]?.focus();
+      });
+      await page.keyboard.press('Tab');
+      assert.equal(await page.evaluate(() => {
+        const dialog = document.querySelector('[data-slate-assist-dialog]');
+        const focusables = [...dialog.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+        return document.activeElement === focusables[0];
+      }), true, 'Tab from last assist control wraps to first');
+      await page.keyboard.press('Shift+Tab');
+      assert.equal(await page.evaluate(() => {
+        const dialog = document.querySelector('[data-slate-assist-dialog]');
+        const focusables = [...dialog.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
+        return document.activeElement === focusables[focusables.length - 1];
+      }), true, 'Shift+Tab from first assist control wraps to last');
       assert.equal(await dlg.locator('[data-slate-assist-workspace]').inputValue(), 'ws-alpha', 'default workspace selected');
       assert.equal(await dlg.locator('[data-slate-assist-model]').inputValue(), 'deepseek/deepseek-chat', 'default model selected');
       assert.equal(await dlg.locator('[data-slate-assist-model] optgroup').count(), 2, 'models grouped by provider');
@@ -871,8 +908,10 @@ async function main() {
       await dlg.locator('[data-slate-assist-start]').click();
       await dlg.locator('[data-slate-assist-copy]').waitFor({ state: 'visible', timeout: 5000 });
       assert.ok((await dlg.locator('[data-slate-assist-error]').innerText()).includes('gateway busy'), 'error message shown');
-      await dlg.locator('[data-slate-assist-close]').click();
+      await page.keyboard.press('Escape');
       await dlg.waitFor({ state: 'hidden', timeout: 5000 });
+      await page.waitForTimeout(80);
+      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-slate-learn-ask-dsh')), 'true', 'closing assist dialog restores focus to trigger');
 
       // 2. Success flow: pick 2nd workspace & non-default model, confirm & send.
       failAssist = false;

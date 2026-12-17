@@ -1,6 +1,25 @@
 const React = require('react');
 const h = React.createElement;
 const { useEffect, useMemo, useState } = React;
+let ReactDOM = null;
+try {
+  ReactDOM = require('react-dom');
+} catch {
+  ReactDOM = null;
+}
+
+function renderInBodyPortal(node) {
+  if (!node) return null;
+  const createPortalFn = ReactDOM && typeof ReactDOM.createPortal === 'function'
+    ? ReactDOM.createPortal
+    : (typeof globalThis !== 'undefined' && globalThis.ReactDOM && typeof globalThis.ReactDOM.createPortal === 'function'
+        ? globalThis.ReactDOM.createPortal
+        : null);
+  if (createPortalFn && typeof document !== 'undefined' && document.body) {
+    return createPortalFn(node, document.body);
+  }
+  return node;
+}
 
 const name = 'dsh-slate';
 const inject = [
@@ -623,4 +642,4 @@ function apply(ctx) {
   SLATE_M4.mountSlateSettings(ctx, { feed, callRpc, api, openSession, getLocale, subscribeLocale });
 }
 
-module.exports = { name, inject, apply };
+module.exports = { name, inject, apply, renderInBodyPortal };

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -77,9 +78,9 @@ test('overlay-model: tabs, normalization, project resolution, and display names'
     }),
     'pB'
   );
-  // P1-1: prefer sanitized overlayState.projects / latestHandoff.projectLabel / anonymous label, never raw snapshot.projects[i].name
+  // Issue #62: prefer readable project name from overlayState / snapshot / latestHandoff, falling back cleanly to anonymous label
   assert.equal(ovProjectDisplayName({ projectId: 'p1', snapshot, overlayState }), 'Project abcdef');
-  assert.equal(ovProjectDisplayName({ projectId: 'p1', snapshot, overlayState: null }), 'Project');
+  assert.equal(ovProjectDisplayName({ projectId: 'p1', snapshot, overlayState: null }), 'pocket-ledger');
   assert.equal(ovProjectDisplayName({ projectId: 'proj_secret_123456', snapshot, overlayState: null }), 'Project 123456');
   assert.equal(ovProjectDisplayName({ projectId: 'p-missing', snapshot, overlayState, fallbackName: 'Fallback' }), 'Project issing');
   assert.equal(ovAnonymousProjectName('p1', 'Fallback'), 'Fallback');
@@ -217,6 +218,20 @@ test('snapshot.js attaches latestHandoff only when provided', () => {
     at: new Date(now).toISOString(),
     backfilled: true,
   });
+  const withRealName = buildSnapshotBody({
+    records: [],
+    extraProjectIds: ['p_win_987654'],
+    projects: new Map([['p_web_654321', { name: 'web', kind: 'git' }], ['p_win_987654', { name: 'C:\\Users\\bob\\win-repo', kind: 'git' }]]),
+    settings: { ...DEFAULT_SETTINGS },
+    capabilities: {},
+    now,
+    reconciledAt: now,
+    eventAt: now,
+    latestHandoff: { id: 'ho_web', projectId: 'p_web_654321', sessionId: 's2', at: now, backfilled: false },
+  });
+  assert.equal(withRealName.latestHandoff.projectLabel, 'web');
+  assert.equal(withRealName.projects.find((p) => p.projectId === 'p_win_987654')?.name, 'win-repo');
+
   assert.deepEqual(withHandoff.m1Attention, { pendingEdits: 2, conflicts: 1, unsyncedBackfills: 1, total: 4 });
   assert.equal(dockM1AttentionCount(withHandoff), 4);
   const withExternal = buildSnapshotBody({
@@ -306,4 +321,263 @@ test('PR-M1-C bundle & UI hygiene: retired right sidebar, 12 M1 RPCs, zero banne
       assert.equal(body.includes(word), false, `${label} contains banned word '${word}'`);
     }
   }
+});
+
+test('Issue #62: overlay-model display names & client body portal fallback', async () => {
+  const snapshotWithNames = {
+    projects: [
+      { projectId: 'p1', name: 'my-alpha-app' },
+      { projectId: 'p2', name: '' },
+    ],
+    latestHandoff: { projectId: 'p2', projectLabel: 'fallback-beta' },
+  };
+  assert.equal(
+    ovProjectDisplayName({
+      projectId: 'p1',
+      snapshot: snapshotWithNames,
+      overlayState: { projects: [{ projectId: 'p1', name: 'alpha-from-overlay' }] },
+    }),
+    'alpha-from-overlay'
+  );
+  assert.equal(
+    ovProjectDisplayName({ projectId: 'p1', snapshot: snapshotWithNames, overlayState: null }),
+    'my-alpha-app'
+  );
+  assert.equal(
+    ovProjectDisplayName({ projectId: 'p2', snapshot: snapshotWithNames, overlayState: null }),
+    'fallback-beta'
+  );
+
+  const pathLikeSnap = {
+    projects: [
+      { projectId: 'p-win', name: 'C:\\Users\\bob\\win-app' },
+      { projectId: 'p-win-rel', name: 'C:secret' },
+      { projectId: 'p-win-rel2', name: 'C:foo\\bar' },
+      { projectId: 'p-posix', name: '/Users/alice/posix-app' },
+      { projectId: 'p-unc', name: '\\\\fileserver\\share\\unc-app' },
+      { projectId: 'p_root_123456', name: 'C:\\' },
+    ],
+    latestHandoff: { projectId: 'p-posix', projectLabel: '/Users/alice/posix-handoff' },
+  };
+  assert.equal(ovProjectDisplayName({ projectId: 'p-win', snapshot: pathLikeSnap, overlayState: null }), 'win-app');
+  assert.equal(ovProjectDisplayName({ projectId: 'p-win-rel', snapshot: pathLikeSnap, overlayState: null }), 'secret');
+  assert.equal(ovProjectDisplayName({ projectId: 'p-win-rel2', snapshot: pathLikeSnap, overlayState: null }), 'bar');
+  assert.equal(ovProjectDisplayName({ projectId: 'p-posix', snapshot: pathLikeSnap, overlayState: null }), 'posix-handoff');
+  assert.equal(ovProjectDisplayName({ projectId: 'p-unc', snapshot: pathLikeSnap, overlayState: null }), 'unc-app');
+  assert.equal(ovProjectDisplayName({ projectId: 'p_root_123456', snapshot: pathLikeSnap, overlayState: null }), 'Project 123456');
+
+  // Execute the built lib/client.js factory directly and exercise all 5 renderInBodyPortal cases.
+  execFileSync(process.execPath, [join(root, 'scripts', 'build.mjs')], { stdio: 'pipe' });
+  const builtClient = await readFile(join(root, 'lib', 'client.js'), 'utf8');
+  let loadedModule = null;
+  new Function('window', builtClient)({
+    __ModuleLoader__: { load(def) { loadedModule = def; } },
+  });
+  assert.ok(loadedModule && typeof loadedModule.factory === 'function');
+
+  const reactStub = {
+    createElement: () => null,
+    useCallback: (fn) => fn,
+    useEffect: () => {},
+    useMemo: (fn) => fn(),
+    useRef: (v) => ({ current: v }),
+    useState: (v) => [v, () => {}],
+  };
+  const fakeNode = { $$typeof: 'node', kind: 'modal' };
+  const prevDoc = globalThis.document;
+  const prevReactDOM = globalThis.ReactDOM;
+  try {
+    // 1. require('react-dom') throws and no global ReactDOM -> returns node as-is
+    delete globalThis.ReactDOM;
+    globalThis.document = { body: { tagName: 'BODY' } };
+    const modThrow = loadedModule.factory((m) => {
+      if (m === 'react') return reactStub;
+      throw new Error(`missing ${m}`);
+    });
+    assert.strictEqual(modThrow.renderInBodyPortal(fakeNode), fakeNode);
+
+    // 2. react-dom has no createPortal -> returns node as-is
+    const modNoFn = loadedModule.factory((m) => (m === 'react' ? reactStub : {}));
+    assert.strictEqual(modNoFn.renderInBodyPortal(fakeNode), fakeNode);
+
+    // 3. document or document.body missing -> returns node as-is
+    const portalCalls = [];
+    const portalMarker = { portal: true };
+    const modValid = loadedModule.factory((m) => (
+      m === 'react'
+        ? reactStub
+        : { createPortal: (n, container) => { portalCalls.push([n, container]); return portalMarker; } }
+    ));
+    delete globalThis.document;
+    assert.strictEqual(modValid.renderInBodyPortal(fakeNode), fakeNode);
+    globalThis.document = {};
+    assert.strictEqual(modValid.renderInBodyPortal(fakeNode), fakeNode);
+
+    // 4. Valid document.body + react-dom createPortal -> portals to document.body
+    const fakeBody = { tagName: 'BODY' };
+    globalThis.document = { body: fakeBody };
+    assert.strictEqual(modValid.renderInBodyPortal(fakeNode), portalMarker);
+    assert.equal(portalCalls.length, 1);
+    assert.strictEqual(portalCalls[0][0], fakeNode);
+    assert.strictEqual(portalCalls[0][1], fakeBody);
+
+    // 5. Fallback to globalThis.ReactDOM.createPortal when require('react-dom') throws
+    const globalCalls = [];
+    const globalMarker = { globalPortal: true };
+    globalThis.ReactDOM = {
+      createPortal: (n, container) => { globalCalls.push([n, container]); return globalMarker; },
+    };
+    assert.strictEqual(modThrow.renderInBodyPortal(fakeNode), globalMarker);
+    assert.equal(globalCalls.length, 1);
+    assert.strictEqual(globalCalls[0][0], fakeNode);
+    assert.strictEqual(globalCalls[0][1], fakeBody);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+    if (prevReactDOM === undefined) delete globalThis.ReactDOM;
+    else globalThis.ReactDOM = prevReactDOM;
+  }
+});
+
+test('R8 P1-1 & P2-4: snapshot redacts secrets in project names/handoff and disambiguates duplicate project toast labels', () => {
+  const now = 1700000000000;
+  const snapSecret = buildSnapshotBody({
+    records: [],
+    extraProjectIds: ['p_sec_111111'],
+    projects: new Map([['p_sec_111111', { name: '/clients/ghp_0123456789abcdef', kind: 'git' }]]),
+    settings: { ...DEFAULT_SETTINGS },
+    capabilities: {},
+    now,
+    reconciledAt: now,
+    eventAt: now,
+    latestHandoff: {
+      id: 'ho_sec',
+      projectId: 'p_sec_111111',
+      projectLabel: '/clients/ghp_0123456789abcdef',
+      sessionId: 's_sec',
+      at: now,
+      backfilled: false,
+    },
+  });
+  assert.equal(snapSecret.projects.find((p) => p.projectId === 'p_sec_111111')?.name, '');
+  assert.equal(snapSecret.latestHandoff.projectLabel.includes('ghp_'), false);
+  assert.equal(snapSecret.latestHandoff.projectLabel, 'Project 111111');
+
+  const snapDup = buildSnapshotBody({
+    records: [],
+    extraProjectIds: ['p_alpha_aaaa', 'p_beta_bbbb'],
+    projects: new Map([
+      ['p_alpha_aaaa', { name: '/Alpha/api', kind: 'git' }],
+      ['p_beta_bbbb', { name: '/Beta/api', kind: 'git' }],
+    ]),
+    settings: { ...DEFAULT_SETTINGS },
+    capabilities: {},
+    now,
+    reconciledAt: now,
+    eventAt: now,
+    latestHandoff: {
+      id: 'ho_beta',
+      projectId: 'p_beta_bbbb',
+      sessionId: 's_beta',
+      at: now,
+      backfilled: false,
+    },
+  });
+  assert.equal(snapDup.projects.find((p) => p.projectId === 'p_alpha_aaaa')?.name, 'api (Alpha)');
+  assert.equal(snapDup.projects.find((p) => p.projectId === 'p_beta_bbbb')?.name, 'api (Beta)');
+  assert.equal(snapDup.latestHandoff.projectLabel, 'api (Beta)');
+  const toast = ovDetectHandoffToast({ snapshot: snapDup, lastSeenId: null, now });
+  assert.equal(toast?.projectName, 'api (Beta)');
+
+  // R9 P1-1, P1-2 & P2-5: snapshot rejects credential-bearing URLs, underscore-suffixed secrets, and prefers persistedName over in-memory name
+  const snapR9 = buildSnapshotBody({
+    records: [],
+    extraProjectIds: ['p_url_111111', 'p_trail_222222', 'p_pers_333333'],
+    projects: new Map([
+      ['p_url_111111', { name: 'https://alice:fakepass@internal.example/api', kind: 'git' }],
+      ['p_trail_222222', { name: 'demo_sk_live_0123456789abcdefghijklmno_backup', kind: 'git' }],
+      ['p_pers_333333', { name: 'OtherName', kind: 'git' }],
+    ]),
+    projectMetaFor: (pid) => (pid === 'p_pers_333333' ? { persistedName: 'PersistedName' } : {}),
+    settings: { ...DEFAULT_SETTINGS },
+    capabilities: {},
+    now,
+    reconciledAt: now,
+    eventAt: now,
+    latestHandoff: {
+      id: 'ho_pers',
+      projectId: 'p_pers_333333',
+      sessionId: 's_pers',
+      at: now,
+      backfilled: false,
+    },
+  });
+  assert.equal(snapR9.projects.find((p) => p.projectId === 'p_url_111111')?.name, '');
+  assert.equal(snapR9.projects.find((p) => p.projectId === 'p_trail_222222')?.name, '');
+  assert.equal(snapR9.projects.find((p) => p.projectId === 'p_pers_333333')?.name, 'PersistedName');
+  assert.equal(snapR9.latestHandoff.projectLabel, 'PersistedName');
+
+  // R10 P1-1, P1-2 & P1-3: snapshot rejects slash-containing credential, empty-user URL credential, and AIza*_backup
+  const snapR10 = buildSnapshotBody({
+    records: [],
+    extraProjectIds: ['p_slash_111111', 'p_redis_222222', 'p_aiza_333333', 'p_tok_444444'],
+    projects: new Map([
+      ['p_slash_111111', { name: 'password=abc/def123', kind: 'git' }],
+      ['p_redis_222222', { name: 'redis://:fakepass@host', kind: 'git' }],
+      ['p_aiza_333333', { name: `demo_AIza${'A'.repeat(35)}_backup`, kind: 'git' }],
+      ['p_tok_444444', { name: '_TOKEN=demoSecret', kind: 'git' }],
+    ]),
+    settings: { ...DEFAULT_SETTINGS },
+    capabilities: {},
+    now,
+    reconciledAt: now,
+    eventAt: now,
+    latestHandoff: {
+      id: 'ho_slash',
+      projectId: 'p_slash_111111',
+      projectLabel: 'password=abc/def123',
+      sessionId: 's_slash',
+      at: now,
+      backfilled: false,
+    },
+  });
+  assert.equal(snapR10.projects.find((p) => p.projectId === 'p_slash_111111')?.name, '');
+  assert.equal(snapR10.projects.find((p) => p.projectId === 'p_redis_222222')?.name, '');
+  assert.equal(snapR10.projects.find((p) => p.projectId === 'p_aiza_333333')?.name, '');
+  assert.equal(snapR10.projects.find((p) => p.projectId === 'p_tok_444444')?.name, '');
+  assert.equal(snapR10.latestHandoff.projectLabel, 'Project 111111');
+
+  // R13 P2-4 & R14 P2-5: server-sanitized POSIX folder names like A:demo (even when persisted name is already A:demo with repoRoot /work/A:demo) must not collapse
+  const snapColon = buildSnapshotBody({
+    records: [],
+    extraProjectIds: ['p_colon_a', 'p_colon_b'],
+    projects: new Map([
+      ['p_colon_a', { name: 'A:demo', repoRoot: '/work/A:demo', kind: 'git' }],
+      ['p_colon_b', { name: '/work/demo', kind: 'git' }],
+    ]),
+    settings: { ...DEFAULT_SETTINGS },
+    capabilities: {},
+    now,
+    reconciledAt: now,
+    eventAt: now,
+  });
+  assert.equal(snapColon.projects.find((p) => p.projectId === 'p_colon_a')?.name, 'A:demo');
+  assert.equal(ovProjectDisplayName({ projectId: 'p_colon_a', snapshot: snapColon, overlayState: { projects: [{ projectId: 'p_colon_a', name: 'A:demo' }, { projectId: 'p_colon_b', name: 'demo' }] } }), 'A:demo');
+  assert.equal(ovProjectDisplayName({ projectId: 'p_colon_a', snapshot: snapColon, overlayState: null }), 'A:demo');
+  assert.equal(ovProjectDisplayName({ projectId: 'p_colon_b', snapshot: snapColon, overlayState: null }), 'demo');
+
+  // R19 P2-3: buildSnapshotBody consumes input.records once so Map.prototype.values() iterators preserve cwdByPid fallback
+  const iterRecs = new Map([
+    ['s_iter_1', { id: 's_iter_1', projectId: 'p_iter_alpha', cwd: '/projects/alpha', state: 'idle', updatedAt: now, evidence: [], pendingTools: [], folds: [] }],
+  ]);
+  const snapIter = buildSnapshotBody({
+    records: iterRecs.values(),
+    projects: new Map(),
+    settings: { ...DEFAULT_SETTINGS },
+    capabilities: {},
+    now,
+    reconciledAt: now,
+    eventAt: now,
+  });
+  assert.equal(snapIter.projects.find((p) => p.projectId === 'p_iter_alpha')?.name, 'alpha');
 });

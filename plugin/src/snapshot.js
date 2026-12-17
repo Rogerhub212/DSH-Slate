@@ -15,7 +15,8 @@ import { countsAsCheck, runnerSigOf } from './observer.js';
 import { snapshotSettings } from './settings.js';
 import { RATIO_SHOW_MIN, RATIO_RED_MIN } from './interop.js';
 import { UNASSIGNED_ID } from './identity.js';
-import { stripHostTempPaths } from './redact.js';
+import { redactSecrets, stripHostTempPaths } from './redact.js';
+import { ovDisambiguateProjectEntries, ovResolveSafeLabelParts, ovSanitizeProjectLabel } from './ui/overlay-model.js';
 
 export const SNAPSHOT_MAX_BYTES = 64 * 1024;
 export const PUSH_COALESCE_MS = 250;
@@ -117,9 +118,12 @@ export function buildSnapshotBody(input) {
   const reminders = input.reminders || null;
   const sessions = [];
   const counts = new Map();
+  const cwdByPid = new Map();
   for (const rec of input.records) {
+    if (!rec || !rec.projectId || rec.hidden) continue;
+    if (rec.cwd && !cwdByPid.has(rec.projectId)) cwdByPid.set(rec.projectId, rec.cwd);
     // AC-06 backstop (user 2026-12-02): a record marked as a subagent never reaches the board.
-    if (!rec.projectId || rec.hidden || rec.subagent) continue;
+    if (rec.subagent) continue;
     // 0.2.2 「知道了」 on a failing / error: the state reads idle until the next turn.
     const ack = reminders?.stateAckOf ? reminders.stateAckOf(rec) : null;
     const state = effectiveState(rec, now, settings.recentDoneHours, ack);
@@ -197,20 +201,50 @@ export function buildSnapshotBody(input) {
   for (const pid of input.extraProjectIds || []) {
     if (typeof pid === 'string' && pid && !counts.has(pid)) counts.set(pid, { attention: 0, running: 0, done: 0 });
   }
+  const latestPid = input.latestHandoff && typeof input.latestHandoff === 'object' && input.latestHandoff.id
+    ? String(input.latestHandoff.projectId || '')
+    : '';
+  const allKnownPids = new Set(counts.keys());
+  if (input.projects instanceof Map) {
+    for (const pid of input.projects.keys()) allKnownPids.add(pid);
+  }
+  if (latestPid) allKnownPids.add(latestPid);
+  allKnownPids.delete(UNASSIGNED_ID);
+
+  const pMetaByPid = new Map();
+  const baseNameByPid = new Map();
+  const disambiguateInputs = [];
+  const isSafeStr = (s) => redactSecrets(s) === s;
+  for (const pid of allKnownPids) {
+    const meta = (input.projects instanceof Map ? input.projects.get(pid) : null) || {};
+    const pMeta = typeof input.projectMetaFor === 'function' ? (input.projectMetaFor(pid) || {}) : {};
+    pMetaByPid.set(pid, pMeta);
+    const { baseName: safeBase, parent: safeParent } = ovResolveSafeLabelParts(
+      [pMeta.persistedName, meta.name, pMeta.name],
+      [meta.repoRoot, meta.root, pMeta.repoRoot, cwdByPid.get(pid)],
+      isSafeStr,
+    );
+    if (safeBase) {
+      baseNameByPid.set(pid, safeBase);
+      disambiguateInputs.push({ projectId: pid, baseName: safeBase, parent: safeParent, isFallback: false });
+    }
+  }
+  const displayNameByPid = new Map(
+    ovDisambiguateProjectEntries(disambiguateInputs).map((e) => [e.projectId, e.name]),
+  );
+
   const projects = [];
   const m9 = m9ProjectTally(sessions);
   for (const [projectId, c] of counts) {
     const meta = input.projects.get(projectId) || {};
     const unassigned = projectId === UNASSIGNED_ID;
-    const pMeta = !unassigned && typeof input.projectMetaFor === 'function'
-      ? (input.projectMetaFor(projectId) || {})
-      : {};
+    const pMeta = !unassigned ? (pMetaByPid.get(projectId) || {}) : {};
     const mode = unassigned ? 'auto' : (pMeta.mode === 'code' || pMeta.mode === 'general' ? pMeta.mode : (meta.mode === 'code' || meta.mode === 'general' ? meta.mode : 'auto'));
     const detectedMode = unassigned ? 'general' : (pMeta.detectedMode === 'general' ? 'general' : 'code');
     const effectiveMode = unassigned ? 'general' : (pMeta.effectiveMode === 'general' ? 'general' : (mode === 'general' ? 'general' : (mode === 'code' ? 'code' : detectedMode)));
     projects.push({
       projectId,
-      name: unassigned ? '' : String(meta.name || ''),
+      name: unassigned ? '' : (displayNameByPid.get(projectId) || ''),
       kind: unassigned ? 'unassigned' : (meta.kind || 'cwd'),
       revision: unassigned ? 0 : (Number.isInteger(meta.revision) ? meta.revision : 0),
       background: null,
@@ -241,11 +275,18 @@ export function buildSnapshotBody(input) {
   };
   if (input.latestHandoff && typeof input.latestHandoff === 'object' && input.latestHandoff.id) {
     const pid = String(input.latestHandoff.projectId || '');
-    const explicitLabel = typeof input.latestHandoff.projectLabel === 'string' ? input.latestHandoff.projectLabel.trim() : '';
+    const rawLabelInput = typeof input.latestHandoff.projectLabel === 'string' ? input.latestHandoff.projectLabel.trim() : '';
+    const rawExplicit = rawLabelInput && isSafeStr(rawLabelInput) ? ovSanitizeProjectLabel(rawLabelInput) : '';
+    const safeExplicit = rawExplicit && isSafeStr(rawExplicit) ? rawExplicit : '';
+    const disambiguated = pid ? (displayNameByPid.get(pid) || '') : '';
+    const baseName = pid ? (baseNameByPid.get(pid) || '') : '';
+    const label = (safeExplicit && (!disambiguated || safeExplicit !== baseName))
+      ? safeExplicit
+      : (disambiguated || anonymousProjectLabel(pid));
     body.latestHandoff = {
       id: String(input.latestHandoff.id),
       projectId: pid,
-      projectLabel: explicitLabel || anonymousProjectLabel(pid),
+      projectLabel: label,
       sessionId: String(input.latestHandoff.sessionId || ''),
       at: iso(input.latestHandoff.at),
       backfilled: Boolean(input.latestHandoff.backfilled),

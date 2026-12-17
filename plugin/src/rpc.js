@@ -12,7 +12,7 @@
  * (`getState`, `updateGoal`, `createTask`, …), returns `slate/unknown-endpoint`.
  */
 
-import { basename, dirname } from 'node:path';
+import { basename, dirname, posix, win32 } from 'node:path';
 import { createSingleFlight } from './single-flight.js';
 import { DEFAULT_SETTINGS, snapshotSettings } from './settings.js';
 import { archivedSessionIds, getLiveSession, listHostSessions } from './discovery.js';
@@ -28,7 +28,8 @@ import { sanitizeExternalEdits } from './docs/managed-store.js';
 import { resolveWorkspaceRepoRoot } from './docs/repo-docs.js';
 import { emitDecisionSuperseded, sanitizeExportText } from './slate-context.js';
 import { interopContracts, parseArchiveRef, promoteRuleToMem0, readStrataArchive } from './interop.js';
-import { ovTextDigest } from './ui/overlay-model.js';
+import { redactSecrets } from './redact.js';
+import { ovDisambiguateProjectEntries, ovExtractFolderInfo, ovResolveSafeLabelParts, ovSanitizeProjectLabel, ovTextDigest } from './ui/overlay-model.js';
 import { detectParallelFileConflicts, isConflictDismissed } from './handoff/brief.js';
 import { TURN_NOTICE_MAX_CHARS } from './remind/deliver.js';
 
@@ -506,8 +507,8 @@ export function createEngineEndpoints(engine) {
     return scrubPrivateNames(sanitizeExportText(val ?? '', maxLen), privateNames);
   }
 
-  function safeOverlayId(val, maxLen = 80, privateNames = []) {
-    const raw = cleanOverlayText(val ?? '', maxLen, privateNames);
+  function safeOverlayId(val, maxLen = 80) {
+    const raw = sanitizeExportText(val ?? '', maxLen);
     return raw.replace(/\s+/g, '');
   }
 
@@ -516,7 +517,7 @@ export function createEngineEndpoints(engine) {
     const out = {
       ...(item.id !== undefined ? { id: safeOverlayId(item.id, 80, privateNames) } : {}),
       text: cleanOverlayText(item.text ?? '', 500, privateNames),
-      ...(item.source !== undefined ? { source: cleanOverlayText(item.source, 40, privateNames) } : {}),
+      ...(item.source !== undefined ? { source: sanitizeExportText(item.source, 40) } : {}),
       ...(item.status !== undefined ? { status: item.status === 'superseded' ? 'superseded' : 'active' } : {}),
       ...(Number.isFinite(item.createdAt) ? { createdAt: item.createdAt } : {}),
       ...(Number.isFinite(item.updatedAt) ? { updatedAt: item.updatedAt } : {}),
@@ -572,11 +573,11 @@ export function createEngineEndpoints(engine) {
     return {
       ...(edit.id !== undefined ? { id: safeOverlayId(edit.id, 80, privateNames) } : {}),
       ...(Number.isFinite(edit.at) ? { at: edit.at } : {}),
-      ...(edit.status !== undefined ? { status: cleanOverlayText(edit.status, 30, privateNames) } : {}),
-      ...(edit.op !== undefined ? { op: cleanOverlayText(edit.op, 40, privateNames) } : {}),
-      ...(edit.targetPath !== undefined ? { targetPath: cleanOverlayText(edit.targetPath, 40, privateNames) } : {}),
-      ...(edit.source !== undefined ? { source: cleanOverlayText(edit.source, 40, privateNames) } : {}),
-      ...(edit.sourceKind !== undefined ? { sourceKind: cleanOverlayText(edit.sourceKind, 40, privateNames) } : {}),
+      ...(edit.status !== undefined ? { status: sanitizeExportText(edit.status, 30) } : {}),
+      ...(edit.op !== undefined ? { op: sanitizeExportText(edit.op, 40) } : {}),
+      ...(edit.targetPath !== undefined ? { targetPath: sanitizeExportText(edit.targetPath, 40) } : {}),
+      ...(edit.source !== undefined ? { source: sanitizeExportText(edit.source, 40) } : {}),
+      ...(edit.sourceKind !== undefined ? { sourceKind: sanitizeExportText(edit.sourceKind, 40) } : {}),
       ...(edit.sourceRef ? { sourceRef: cleanOverlayText(edit.sourceRef, 120, privateNames) } : {}),
       ...(edit.quote ? { quote: cleanOverlayText(edit.quote, 300, privateNames) } : {}),
       ...(edit.userMessageId ? { userMessageId: safeOverlayId(edit.userMessageId, 80, privateNames) } : {}),
@@ -634,7 +635,7 @@ export function createEngineEndpoints(engine) {
       ...(h.archiveTopic ? { archiveTopic: cleanOverlayText(h.archiveTopic, 120, privateNames) } : {}),
       items: Array.isArray(h.items)
         ? h.items.map((it) => ({
-          section: cleanOverlayText(it?.section ?? '', 30, privateNames),
+          section: sanitizeExportText(it?.section ?? '', 30),
           text: cleanOverlayText(it?.text ?? '', 240, privateNames),
           sourceTag: cleanOverlayText(it?.sourceTag ?? '', 40, privateNames),
           isBackfill: Boolean(it?.isBackfill),
@@ -650,7 +651,7 @@ export function createEngineEndpoints(engine) {
       text: cleanOverlayText(r.text ?? '', 240, privateNames),
       active: r.active !== false,
       pinned: Boolean(r.pinned),
-      ...(r.source !== undefined ? { source: cleanOverlayText(r.source, 40, privateNames) } : {}),
+      ...(r.source !== undefined ? { source: sanitizeExportText(r.source, 40) } : {}),
       ...(Number.isFinite(r.createdAt) ? { createdAt: r.createdAt } : {}),
       ...(Number.isFinite(r.updatedAt) ? { updatedAt: r.updatedAt } : {}),
       ...(r.promotedFromId ? { promotedFromId: safeOverlayId(r.promotedFromId, 80, privateNames) } : {}),
@@ -662,7 +663,7 @@ export function createEngineEndpoints(engine) {
     return {
       ...(inj.id !== undefined ? { id: safeOverlayId(inj.id, 80, privateNames) } : {}),
       ...(inj.sessionId !== undefined ? { sessionId: safeOverlayId(inj.sessionId, 80, privateNames) } : {}),
-      ...(inj.kind !== undefined ? { kind: cleanOverlayText(inj.kind, 40, privateNames) } : {}),
+      ...(inj.kind !== undefined ? { kind: sanitizeExportText(inj.kind, 40) } : {}),
       summary: cleanOverlayText(inj.summary ?? '', 160, privateNames),
       body: cleanOverlayText(inj.body ?? '', 800, privateNames),
       reason: cleanOverlayText(inj.reason ?? '', 80, privateNames),
@@ -676,9 +677,9 @@ export function createEngineEndpoints(engine) {
   function sanitizeMutedRuleForOverlay(m, privateNames = []) {
     if (!m || typeof m !== 'object') return null;
     return {
-      key: cleanOverlayText(m.key ?? '', 120, privateNames),
-      ...(m.ruleId ? { ruleId: safeOverlayId(m.ruleId, 80, privateNames) } : {}),
-      ...(m.reason ? { reason: cleanOverlayText(m.reason, 80, privateNames) } : {}),
+      key: safeOverlayId(m.key ?? '', 120),
+      ...(m.ruleId ? { ruleId: safeOverlayId(m.ruleId, 80) } : {}),
+      ...(m.reason ? { reason: sanitizeExportText(m.reason, 80) } : {}),
       kind: m.kind === 'handoff' ? 'handoff' : 'reminder',
       summary: cleanOverlayText(m.summary ?? '', 160, privateNames),
       ...(Number.isFinite(m.at) ? { at: m.at } : {}),
@@ -742,26 +743,74 @@ export function createEngineEndpoints(engine) {
     'test', 'tests', 'dev', 'dist', 'build', 'lib', 'web', 'pkg', 'var', 'opt',
   ]);
 
-  function privateNamesForProject(projectId, meta = null) {
-    const storeMeta = meta || engine.managedStore?.getSnapshot?.(projectId)?.meta || null;
+  function privateNamesForProject(projectId, meta = null, opts = null) {
+    const snapCache = opts instanceof Map ? opts : opts?.snapCache || null;
+    const storedProjCache = opts instanceof Map ? null : opts?.storedProjCache || null;
+    const cwdsByPid = opts instanceof Map ? null : opts?.cwdsByPid || null;
+    let snap = null;
+    let storeMeta = meta;
+    if (snapCache) {
+      if (!snapCache.has(projectId)) {
+        snapCache.set(projectId, engine.managedStore?.getSnapshot?.(projectId) || null);
+      }
+      snap = snapCache.get(projectId);
+    } else {
+      snap = engine.managedStore?.getSnapshot?.(projectId) || null;
+    }
+    if (!storeMeta) {
+      storeMeta = snap?.meta || null;
+    }
+    const storedProj = storedProjCache?.get?.(projectId) || null;
     const out = new Set();
+    const addNorm = (str) => {
+      if (!str) return;
+      out.add(str);
+      const collapsed = str.replace(/\s+/g, ' ').trim();
+      if (collapsed) out.add(collapsed);
+    };
     const push = (val) => {
-      if (typeof val === 'string' && val.trim()) out.add(val.trim());
+      if (typeof val !== 'string' || !val.trim()) return;
+      const trimmed = val.trim();
+      addNorm(trimmed);
+      const info = ovExtractFolderInfo(trimmed);
+      const label = ovSanitizeProjectLabel(trimmed);
+      if (label && label.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(label.toLowerCase())) {
+        addNorm(label);
+      }
+      if (info.folder && info.parent) {
+        addNorm(`${info.folder} (${info.parent})`);
+      }
     };
     const pushRoot = (rootPath) => {
       if (typeof rootPath !== 'string' || !rootPath.trim()) return;
       const clean = rootPath.trim();
-      push(clean);
-      const base = basename(clean.replace(/[\\/]+$/, ''));
-      if (base && base.length >= 3 && !GENERIC_PRIVATE_BASE_NAMES.has(base.toLowerCase())) {
-        push(base);
+      addNorm(clean);
+      const info = ovExtractFolderInfo(clean);
+      const base = info.folder || basename(clean.replace(/[\\/]+$/, ''));
+      if (base && base.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(base.toLowerCase())) {
+        addNorm(base);
+      }
+      if (base && info.parent) {
+        addNorm(`${base} (${info.parent})`);
       }
     };
-    push(engine.projects?.get?.(projectId)?.name);
+    const projEntry = engine.projects?.get?.(projectId);
+    push(projEntry?.name);
+    pushRoot(projEntry?.repoRoot);
+    pushRoot(projEntry?.root);
+    push(storedProj?.name);
+    pushRoot(storedProj?.repoRoot);
+    pushRoot(storedProj?.root);
     push(storeMeta?.name);
     pushRoot(storeMeta?.repoRoot);
+    if (typeof storeMeta?.docsPath === 'string' && storeMeta.docsPath.trim()) {
+      pushRoot(crossDirname(storeMeta.docsPath.trim()));
+    }
+    if (typeof snap?.docsPath === 'string' && snap.docsPath.trim()) {
+      pushRoot(crossDirname(snap.docsPath.trim()));
+    }
     if (typeof engine.projectRootsOf === 'function') {
-      for (const r of engine.projectRootsOf(projectId) || []) {
+      for (const r of (cwdsByPid ? engine.projectRootsOf(projectId, cwdsByPid) : engine.projectRootsOf(projectId)) || []) {
         pushRoot(r);
       }
     }
@@ -797,24 +846,140 @@ export function createEngineEndpoints(engine) {
     return known;
   }
 
-  function aliasesSetOf(projectId) {
+  async function ensureStoredProjects(projectIds, storedProjCache) {
+    if (typeof engine.store?.readProject !== 'function') return;
+    await Promise.all(
+      [...new Set((projectIds || []).filter(Boolean))].map(async (pid) => {
+        if (storedProjCache.has(pid)) return;
+        storedProjCache.set(pid, await engine.store.readProject(pid).catch(() => null));
+      })
+    );
+  }
+
+  async function collectRulePrivacyContext(projectId, stateMeta = null, opts = {}) {
+    const snapCache = opts.snapCache || new Map();
+    const storedProjCache = opts.storedProjCache || new Map();
+    const cwdsByPid = opts.cwdsByPid || buildVisibleCwdsByPid();
+    const knownPids = opts.knownPids || [...knownProjectIdsSet()];
+    const recurringGroups = opts.recurringGroups || (
+      typeof engine.managedStore?.findRecurringRules === 'function'
+        ? engine.managedStore.findRecurringRules(projectId)
+        : []
+    );
+    const recurringSourcePids = [];
+    for (const g of recurringGroups) {
+      for (const sp of g?.sourceProjects || []) {
+        if (sp?.projectId) recurringSourcePids.push(sp.projectId);
+      }
+    }
+    const allPrivacyPids = [...new Set([projectId, ...knownPids, ...recurringSourcePids])].filter(Boolean);
+    const knownPrivacyPids = [...new Set([projectId, ...knownPids])].filter(Boolean);
+    await ensureStoredProjects(allPrivacyPids, storedProjCache);
+    const optDisplayIds = Array.isArray(opts.displayEntries)
+      ? new Set(opts.displayEntries.map((d) => d?.projectId).filter(Boolean))
+      : null;
+    const canReuseForAll = optDisplayIds && allPrivacyPids.every((pid) => optDisplayIds.has(pid));
+    const displaySets = [];
+    if (canReuseForAll) {
+      displaySets.push(opts.displayEntries);
+    } else {
+      displaySets.push(await resolveProjectDisplayEntries(allPrivacyPids, {
+        snapCache,
+        storedProjCache,
+        getCwdsByPid: () => cwdsByPid,
+      }));
+      if (optDisplayIds && knownPrivacyPids.every((pid) => optDisplayIds.has(pid))) {
+        displaySets.push(opts.displayEntries);
+      } else if (knownPrivacyPids.length < allPrivacyPids.length) {
+        displaySets.push(await resolveProjectDisplayEntries(knownPrivacyPids, {
+          snapCache,
+          storedProjCache,
+          getCwdsByPid: () => cwdsByPid,
+        }));
+      }
+    }
+    const privateNames = new Set(privateNamesForProject(projectId, stateMeta, { snapCache, storedProjCache, cwdsByPid }));
+    const allRulePrivateNames = new Set(privateNames);
+    for (const pid of [...knownPids, ...recurringSourcePids]) {
+      if (!pid) continue;
+      for (const n of privateNamesForProject(pid, null, { snapCache, storedProjCache, cwdsByPid })) {
+        allRulePrivateNames.add(n);
+      }
+    }
+    const addNormTo = (set, str) => {
+      if (!str) return;
+      set.add(str);
+      const collapsed = str.replace(/\s+/g, ' ').trim();
+      if (collapsed) set.add(collapsed);
+    };
+    for (const displayEntries of displaySets) {
+      for (const d of displayEntries) {
+        if (!d || d.isFallback) continue;
+        if (d.baseName && d.baseName.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(d.baseName.toLowerCase())) {
+          addNormTo(allRulePrivateNames, d.baseName);
+          if (d.projectId === projectId) addNormTo(privateNames, d.baseName);
+        }
+        if (d.name && d.name !== d.baseName) {
+          addNormTo(allRulePrivateNames, d.name);
+          if (d.projectId === projectId) addNormTo(privateNames, d.name);
+          if (d.parent && d.name === `${d.baseName} (${d.parent})` && d.parent.length >= 2 && !GENERIC_PRIVATE_BASE_NAMES.has(d.parent.toLowerCase())) {
+            addNormTo(allRulePrivateNames, d.parent);
+            if (d.projectId === projectId) addNormTo(privateNames, d.parent);
+          }
+        }
+      }
+    }
+    return {
+      privateNames: [...privateNames],
+      allRulePrivateList: [...allRulePrivateNames],
+      recurringGroups,
+    };
+  }
+
+  async function readPrivateNames(projectId, meta = null, extraPids = []) {
+    const knownPids = [...new Set([...knownProjectIdsSet(), ...extraPids])].filter(Boolean);
+    const { privateNames, allRulePrivateList } = await collectRulePrivacyContext(projectId, meta, {
+      knownPids,
+      recurringGroups: [],
+    });
+    return extraPids.length > 0 ? allRulePrivateList : privateNames;
+  }
+
+  function aliasesSetOf(projectId, snapCache = null) {
     const out = new Set();
     if (!projectId) return out;
     out.add(projectId);
     const resolved = engine.managedStore?.resolveId?.(projectId);
     if (resolved) out.add(resolved);
     for (const a of engine.identity?.aliasesOf?.(projectId) || []) out.add(a);
-    const snap = engine.managedStore?.getSnapshot?.(projectId);
+    let snap;
+    if (snapCache) {
+      if (!snapCache.has(projectId)) {
+        snapCache.set(projectId, engine.managedStore?.getSnapshot?.(projectId) || null);
+      }
+      snap = snapCache.get(projectId);
+    } else {
+      snap = engine.managedStore?.getSnapshot?.(projectId);
+    }
     if (snap?.projectId) out.add(snap.projectId);
     for (const a of snap?.meta?.aliases || []) out.add(a);
     return out;
   }
 
-  function projectsShareIdentity(pidA, pidB) {
+  function projectsShareIdentity(pidA, pidB, cache = null) {
     if (!pidA || !pidB) return false;
     if (pidA === pidB) return true;
-    const setA = aliasesSetOf(pidA);
-    const setB = aliasesSetOf(pidB);
+    const getSet = (pid) => {
+      if (cache?.aliasCache) {
+        if (!cache.aliasCache.has(pid)) {
+          cache.aliasCache.set(pid, aliasesSetOf(pid, cache.snapCache || null));
+        }
+        return cache.aliasCache.get(pid);
+      }
+      return aliasesSetOf(pid, cache?.snapCache || null);
+    };
+    const setA = getSet(pidA);
+    const setB = getSet(pidB);
     for (const id of setA) if (setB.has(id)) return true;
     return false;
   }
@@ -827,8 +992,10 @@ export function createEngineEndpoints(engine) {
     const resolved = engine.managedStore?.resolveId?.(pid) || pid;
     if (engine.managedStore?.getSnapshot?.(resolved)) return resolved;
     const known = knownProjectIdsSet();
+    if (known.has(pid) || known.has(resolved)) return resolved;
+    const cache = { aliasCache: new Map(), snapCache: new Map() };
     for (const candidate of known) {
-      if (projectsShareIdentity(pid, candidate)) return resolved;
+      if (projectsShareIdentity(pid, candidate, cache)) return resolved;
     }
     throw rpcError('slate/invalid-project', 'Unknown project');
   }
@@ -861,13 +1028,38 @@ export function createEngineEndpoints(engine) {
     return raw.length > 6 ? `Project ${raw.slice(-6)}` : 'Project';
   }
 
-  function resolveProjectRepoRoot(projectId, state = null, snap = null) {
+  function crossDirname(rawPath) {
+    if (typeof rawPath !== 'string') return '';
+    const trimmed = rawPath.trim();
+    if (!trimmed) return '';
+    if (/^[A-Za-z]:[\\/]?/.test(trimmed) || trimmed.startsWith('\\\\') || trimmed.includes('\\')) {
+      const d = win32.dirname(trimmed);
+      return d && d !== '.' && d !== '..' ? d : '';
+    }
+    const d = posix.dirname(trimmed);
+    return d && d !== '.' && d !== '..' ? d : '';
+  }
+
+  function resolveProjectRepoRoot(projectId, state = null, snap = null, opts = {}) {
+    const { cwdsByPid = null, aliasCache = null, snapCache = null } = opts || {};
     const activeCwds = [];
-    if (engine.index) {
-      const sorted = [...engine.index.values()]
-        .filter((rec) => rec && rec.cwd && projectsShareIdentity(projectId, rec.projectId))
-        .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0));
-      for (const rec of sorted) {
+    const resolvedTarget = engine.managedStore?.resolveId?.(projectId) || projectId;
+    const cacheCtx = { aliasCache: aliasCache || new Map(), snapCache: snapCache || new Map() };
+    const recs = cwdsByPid
+      ? (Array.isArray(cwdsByPid._sortedRecs)
+          ? cwdsByPid._sortedRecs
+          : [...cwdsByPid.entries()].flatMap(([recPid, cwds]) => cwds.map((cwd) => ({ projectId: recPid, cwd }))))
+      : (engine.index
+          ? [...engine.index.values()]
+              .filter((rec) => rec && !rec.hidden && rec.cwd)
+              .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0))
+          : []);
+    for (const rec of recs) {
+      if (
+        rec.projectId === projectId
+        || (resolvedTarget && (engine.managedStore?.resolveId?.(rec.projectId) || rec.projectId) === resolvedTarget)
+        || projectsShareIdentity(projectId, rec.projectId, cacheCtx)
+      ) {
         activeCwds.push(rec.cwd);
       }
     }
@@ -875,16 +1067,158 @@ export function createEngineEndpoints(engine) {
     const idRoots = primaryCwd && typeof engine.identity?.rootsOf === 'function'
       ? engine.identity.rootsOf(primaryCwd)
       : null;
-    const fromRoots = typeof engine.projectRootsOf === 'function' ? (engine.projectRootsOf(projectId) || []) : [];
+    const fromRoots = typeof engine.projectRootsOf === 'function'
+      ? ((cwdsByPid ? engine.projectRootsOf(projectId, cwdsByPid) : engine.projectRootsOf(projectId)) || [])
+      : [];
     const preferred = typeof state?.meta?.repoRoot === 'string' && state.meta.repoRoot.trim()
       ? state.meta.repoRoot.trim()
-      : (typeof snap?.docsPath === 'string' && snap.docsPath.trim() ? dirname(snap.docsPath.trim()) : '');
+      : (typeof snap?.docsPath === 'string' && snap.docsPath.trim() ? crossDirname(snap.docsPath.trim()) : '');
     return resolveWorkspaceRepoRoot({
       cwd: primaryCwd,
       roots: idRoots,
       candidateRoots: [...activeCwds, ...fromRoots],
       preferredRepoRoot: preferred,
     });
+  }
+
+  function disambiguateProjectEntries(entries) {
+    return ovDisambiguateProjectEntries(entries);
+  }
+
+  function buildVisibleCwdsByPid() {
+    const out = new Map();
+    if (!engine.index) {
+      out._sortedRecs = [];
+      return out;
+    }
+    const sorted = [...engine.index.values()]
+      .filter((rec) => rec && !rec.hidden && rec.cwd && rec.projectId)
+      .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0));
+    for (const rec of sorted) {
+      const list = out.get(rec.projectId);
+      if (list) list.push(rec.cwd);
+      else out.set(rec.projectId, [rec.cwd]);
+    }
+    out._sortedRecs = sorted;
+    return out;
+  }
+
+  async function resolveProjectDisplayEntries(projectIds, opts = {}) {
+    const raw = [];
+    const snapCache = opts.snapCache || new Map();
+    const aliasCache = opts.aliasCache || new Map();
+    const storedProjCache = opts.storedProjCache || new Map();
+    const getCwds = typeof opts.getCwdsByPid === 'function'
+      ? opts.getCwdsByPid
+      : (() => {
+          let cached = null;
+          return () => (cached || (cached = buildVisibleCwdsByPid()));
+        })();
+    const getCachedSnap = (pid) => {
+      if (!snapCache.has(pid)) {
+        snapCache.set(pid, engine.managedStore?.getSnapshot?.(pid) || null);
+      }
+      return snapCache.get(pid);
+    };
+
+    await ensureStoredProjects(projectIds, storedProjCache);
+
+    const isSafeStr = (s) => redactSecrets(s) === s;
+    for (const pid of projectIds) {
+      const projEntry = engine.projects?.get?.(pid) || null;
+      const storedProj = storedProjCache.get(pid) || null;
+      const rawPreName = (typeof storedProj?.name === 'string' && storedProj.name.trim())
+        || (typeof projEntry?.name === 'string' && projEntry.name.trim())
+        || '';
+      const hasQuickRoot = Boolean([
+        storedProj?.repoRoot,
+        storedProj?.root,
+        projEntry?.repoRoot,
+        projEntry?.root,
+      ].find((v) => typeof v === 'string' && v.trim()));
+      const explicitPreCheck = ovResolveSafeLabelParts([storedProj?.name, projEntry?.name], [], isSafeStr);
+      const maybeDrivePrefixed = Boolean(rawPreName && !/[\\/]/.test(rawPreName) && /^[A-Za-z]:/.test(rawPreName) && !hasQuickRoot);
+      const snap = (!explicitPreCheck.baseName || maybeDrivePrefixed) ? getCachedSnap(pid) : null;
+      const { baseName: safeBase, parent: safeParent } = ovResolveSafeLabelParts(
+        [storedProj?.name, projEntry?.name, snap?.meta?.name],
+        [storedProj?.repoRoot, storedProj?.root, projEntry?.repoRoot, projEntry?.root, snap?.meta?.repoRoot, snap?.meta?.root],
+        isSafeStr,
+      );
+      raw.push({
+        projectId: pid,
+        projEntry,
+        storedProj,
+        snap,
+        hasSnap: snap !== null,
+        baseName: safeBase,
+        parent: safeParent,
+        maybeDrivePrefixed,
+        isFallback: false,
+      });
+    }
+
+    const countsBefore = new Map();
+    for (const item of raw) {
+      if (item.baseName) countsBefore.set(item.baseName, (countsBefore.get(item.baseName) || 0) + 1);
+    }
+
+    const hydrateRoot = (item) => {
+      const cwdsByPid = getCwds();
+      const snap = item.hasSnap ? item.snap : getCachedSnap(item.projectId);
+      item.snap = snap;
+      item.hasSnap = true;
+      const fromRoots = typeof engine.projectRootsOf === 'function'
+        ? (engine.projectRootsOf(item.projectId, cwdsByPid) || [])[0]
+        : '';
+      const fallbackRoot = [
+        item.storedProj?.repoRoot,
+        item.storedProj?.root,
+        item.projEntry?.repoRoot,
+        item.projEntry?.root,
+        snap?.meta?.repoRoot,
+        snap?.meta?.root,
+        fromRoots,
+      ].find((v) => typeof v === 'string' && v.trim() && isSafeStr(v.trim()))?.trim() || '';
+      const rawResolved = !fallbackRoot
+        ? resolveProjectRepoRoot(item.projectId, null, snap, { cwdsByPid, aliasCache, snapCache })
+        : '';
+      const resolvedRoot = fallbackRoot || (rawResolved && isSafeStr(rawResolved) ? rawResolved : '');
+      if (item.maybeDrivePrefixed && resolvedRoot) {
+        const { baseName: resolvedBase, parent: resolvedParent } = ovResolveSafeLabelParts(
+          [item.storedProj?.name, item.projEntry?.name, snap?.meta?.name],
+          [resolvedRoot],
+          isSafeStr,
+        );
+        if (resolvedBase) item.baseName = resolvedBase;
+        if (!item.parent && resolvedParent) item.parent = resolvedParent;
+        return;
+      }
+      const { folder, parent } = ovExtractFolderInfo(resolvedRoot);
+      if (!item.baseName && folder && isSafeStr(folder)) item.baseName = folder;
+      if (!item.parent && parent && isSafeStr(parent)) item.parent = parent;
+    };
+
+    for (const item of raw) {
+      if (!item.baseName || (item.maybeDrivePrefixed && !item.parent) || ((countsBefore.get(item.baseName) || 0) > 1 && !item.parent)) {
+        hydrateRoot(item);
+      }
+    }
+
+    const countsAfter = new Map();
+    for (const item of raw) {
+      if (item.baseName) countsAfter.set(item.baseName, (countsAfter.get(item.baseName) || 0) + 1);
+    }
+    for (const item of raw) {
+      if (item.baseName && (countsAfter.get(item.baseName) || 0) > 1 && !item.parent && !item.hasSnap) {
+        hydrateRoot(item);
+      }
+      if (!item.baseName) {
+        item.baseName = anonymousProjectLabel(item.projectId);
+        item.isFallback = true;
+      }
+    }
+
+    return disambiguateProjectEntries(raw);
   }
 
   async function getOverlayStateHandler(payload) {
@@ -905,9 +1239,20 @@ export function createEngineEndpoints(engine) {
       }
       if (!projectId) projectId = [...projectIds][0] || '';
     }
-    const projectsList = [...projectIds].map((pid) => ({
+    const snapCache = new Map();
+    const aliasCache = new Map();
+    const storedProjCache = new Map();
+    let sharedCwdsByPid = null;
+    const getCwdsByPid = () => (sharedCwdsByPid || (sharedCwdsByPid = buildVisibleCwdsByPid()));
+    const displayEntries = await resolveProjectDisplayEntries([...projectIds], {
+      snapCache,
+      aliasCache,
+      storedProjCache,
+      getCwdsByPid,
+    });
+    const projectsList = displayEntries.map(({ projectId: pid, name }) => ({
       projectId: pid,
-      name: anonymousProjectLabel(pid),
+      name,
       managed: engine.managedStore.isManaged(pid),
       autonomy: engine.managedStore.getAutonomy(pid, settings.autonomyLevel || 'default'),
     }));
@@ -938,42 +1283,37 @@ export function createEngineEndpoints(engine) {
     }
     const state = await engine.managedStore.readProject(projectId);
     let snap = engine.managedStore.getSnapshot(projectId);
-    const roots = typeof engine.projectRootsOf === 'function' ? engine.projectRootsOf(projectId) : [];
-    const preResolvedRoot = resolveProjectRepoRoot(projectId, state, snap);
+    snapCache.set(projectId, snap);
+    const cwdsByPid = getCwdsByPid();
+    const roots = typeof engine.projectRootsOf === 'function' ? engine.projectRootsOf(projectId, cwdsByPid) : [];
+    const preResolvedRoot = resolveProjectRepoRoot(projectId, state, snap, { cwdsByPid, aliasCache, snapCache });
     const refreshRoots = [...new Set([...(preResolvedRoot ? [preResolvedRoot] : []), ...roots])];
     if (refreshRoots.length > 0 && typeof engine.managedStore.refreshDocsPresence === 'function') {
       await engine.managedStore.refreshDocsPresence(projectId, refreshRoots, { force: true }).catch(() => {});
       snap = engine.managedStore.getSnapshot(projectId);
+      snapCache.set(projectId, snap);
     }
-    const repoRoot = resolveProjectRepoRoot(projectId, state, snap);
+    const repoRoot = resolveProjectRepoRoot(projectId, state, snap, { cwdsByPid, aliasCache, snapCache });
     const externalEditsRaw = (snap?.docsDetected || state.meta?.mode === 'docs') && typeof engine.managedStore.getExternalEdits === 'function'
       ? await engine.managedStore.getExternalEdits(projectId, repoRoot || null).catch(() => snap?.externalEdits || [])
       : (snap?.externalEdits || []);
-    const privateNames = privateNamesForProject(projectId, state.meta);
+    const {
+      privateNames,
+      allRulePrivateList,
+      recurringGroups,
+    } = await collectRulePrivacyContext(projectId, state.meta, {
+      snapCache,
+      storedProjCache,
+      cwdsByPid,
+      knownPids: [...projectIds],
+      displayEntries,
+    });
     const dismissals = state.meta?.conflictDismissals || [];
     const conflicts = detectParallelFileConflicts(projectId, engine.index, now())
       .filter((c) => !isConflictDismissed(c, dismissals))
       .map((c) => sanitizeConflictForOverlay(c, privateNames));
     const effectiveDoc = snap?.docsDetected && snap?.doc ? snap.doc : state.doc;
     const effectiveRules = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : state.rules;
-    const allRulePrivateNames = new Set(privateNames);
-    for (const knownPid of projectIds) {
-      for (const n of privateNamesForProject(knownPid)) {
-        allRulePrivateNames.add(n);
-      }
-    }
-    const recurringGroups = typeof engine.managedStore.findRecurringRules === 'function'
-      ? engine.managedStore.findRecurringRules(projectId)
-      : [];
-    for (const g of recurringGroups) {
-      for (const sp of g.sourceProjects || []) {
-        if (!sp?.projectId) continue;
-        for (const n of privateNamesForProject(sp.projectId)) {
-          allRulePrivateNames.add(n);
-        }
-      }
-    }
-    const allRulePrivateList = [...allRulePrivateNames];
     const recurringRules = recurringGroups
       .map((g) => sanitizeRecurringRuleForOverlay(g, projectId, allRulePrivateList))
       .filter(Boolean);
@@ -1748,7 +2088,7 @@ export function createEngineEndpoints(engine) {
       const projectId = requireM1Project(body.projectId);
       const editId = optionalNonEmptyString(body.editId, 'editId');
       const res = await engine.managedStore.undoLastEdit(projectId, editId ? { editId } : {});
-      const privateNames = privateNamesForProject(projectId);
+      const privateNames = await readPrivateNames(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -1769,7 +2109,7 @@ export function createEngineEndpoints(engine) {
       const projectId = requireM1Project(body.projectId);
       const editId = requireNonEmptyString(body.editId, 'editId');
       const res = await engine.managedStore.approvePendingEdit(projectId, editId);
-      const privateNames = privateNamesForProject(projectId);
+      const privateNames = await readPrivateNames(projectId);
       if (res.ok && res.edit?.op === 'supersede:decision') {
         const eventAt = res.edit.supersededEvent?.at || res.edit.approvedAt || now();
         const evPayload = res.edit.supersededEvent?.decisionId && res.edit.supersededEvent?.oldSummary
@@ -1803,7 +2143,7 @@ export function createEngineEndpoints(engine) {
       const projectId = requireM1Project(body.projectId);
       const editId = requireNonEmptyString(body.editId, 'editId');
       const res = await engine.managedStore.rejectPendingEdit(projectId, editId);
-      const privateNames = privateNamesForProject(projectId);
+      const privateNames = await readPrivateNames(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -1819,7 +2159,7 @@ export function createEngineEndpoints(engine) {
       const projectId = requireM1Project(body.projectId);
       const handoffId = optionalNonEmptyString(body.handoffId, 'handoffId');
       const res = await engine.managedStore.syncBackfillHandoff(projectId, handoffId || undefined);
-      const privateNames = privateNamesForProject(projectId);
+      const privateNames = await readPrivateNames(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -1839,7 +2179,7 @@ export function createEngineEndpoints(engine) {
       if (!text) throw rpcError('slate/invalid-params', 'text is required');
       try {
         const rules = await engine.managedStore.addRule(projectId, { text, source: 'manual', active: true });
-        const privateNames = privateNamesForProject(projectId);
+        const { allRulePrivateList: privateNames } = await collectRulePrivacyContext(projectId);
         engine.hub?.markDirty?.();
         engine.hub?.flushNow?.();
         return { ok: true, rules: rules.map((r) => sanitizeRuleForOverlay(r, privateNames)) };
@@ -1860,7 +2200,7 @@ export function createEngineEndpoints(engine) {
         throw rpcError('slate/invalid-params', 'ruleId and boolean active are required');
       }
       const res = await engine.managedStore.toggleRule(projectId, ruleId, body.active);
-      const privateNames = privateNamesForProject(projectId);
+      const { allRulePrivateList: privateNames } = await collectRulePrivacyContext(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -1877,7 +2217,7 @@ export function createEngineEndpoints(engine) {
       const projectId = requireM1Project(body.projectId);
       const ruleId = requireNonEmptyString(body.ruleId, 'ruleId');
       const res = await engine.managedStore.deleteRule(projectId, ruleId);
-      const privateNames = privateNamesForProject(projectId);
+      const { allRulePrivateList: privateNames } = await collectRulePrivacyContext(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -1898,7 +2238,7 @@ export function createEngineEndpoints(engine) {
       }
       const muted = body.muted === undefined ? true : body.muted;
       const res = await engine.managedStore.muteInjection(projectId, injectionId, muted);
-      const privateNames = privateNamesForProject(projectId);
+      const { allRulePrivateList: privateNames } = await collectRulePrivacyContext(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -1918,7 +2258,7 @@ export function createEngineEndpoints(engine) {
       }
       const text = typeof body.text === 'string' ? sanitizeExportText(body.text, 240) : '';
       const res = await engine.managedStore.promoteInjectionToRule(projectId, injectionId, text);
-      const privateNames = privateNamesForProject(projectId);
+      const { allRulePrivateList: privateNames } = await collectRulePrivacyContext(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -1991,7 +2331,7 @@ export function createEngineEndpoints(engine) {
         }
         action = body.action;
       }
-      const privateNames = privateNamesForProject(projectId);
+      const privateNames = await readPrivateNames(projectId);
       const activeList = detectParallelFileConflicts(projectId, engine.index, now());
       let active = null;
       if (conflictId) {
@@ -2054,7 +2394,8 @@ export function createEngineEndpoints(engine) {
       const locale = body.locale === 'en' ? 'en' : 'zh';
       const state = await engine.managedStore.readProject(projectId);
       const snap = engine.managedStore.getSnapshot(projectId);
-      const repoRoot = resolveProjectRepoRoot(projectId, state, snap);
+      const cwdsByPid = buildVisibleCwdsByPid();
+      const repoRoot = resolveProjectRepoRoot(projectId, state, snap, { cwdsByPid });
       if (!repoRoot) {
         return { ok: false, reason: 'missing-repo-root' };
       }
@@ -2068,7 +2409,7 @@ export function createEngineEndpoints(engine) {
       if (!res.ok) {
         return { ok: false, reason: res.reason || 'scan-failed' };
       }
-      const privateNames = privateNamesForProject(projectId, state.meta);
+      const privateNames = await readPrivateNames(projectId, state.meta);
       return {
         ok: true,
         projectId: res.projectId,
@@ -2108,7 +2449,8 @@ export function createEngineEndpoints(engine) {
       const locale = body.locale === 'en' ? 'en' : 'zh';
       const state = await engine.managedStore.readProject(projectId);
       const snap = engine.managedStore.getSnapshot(projectId);
-      const repoRoot = resolveProjectRepoRoot(projectId, state, snap);
+      const cwdsByPid = buildVisibleCwdsByPid();
+      const repoRoot = resolveProjectRepoRoot(projectId, state, snap, { cwdsByPid });
       const res = await engine.managedStore.commitRepoInit(projectId, {
         initToken,
         repoRoot: repoRoot || undefined,
@@ -2165,7 +2507,8 @@ export function createEngineEndpoints(engine) {
       }
       const state = await engine.managedStore.readProject(projectId);
       const snap = engine.managedStore.getSnapshot(projectId);
-      const repoRoot = resolveProjectRepoRoot(projectId, state, snap);
+      const cwdsByPid = buildVisibleCwdsByPid();
+      const repoRoot = resolveProjectRepoRoot(projectId, state, snap, { cwdsByPid });
       const res = await engine.managedStore.acknowledgeExternalEdits(projectId, {
         items,
         relPaths,
@@ -2272,20 +2615,18 @@ export function createEngineEndpoints(engine) {
         if (rule.active === false) {
           return { ok: false, reason: 'rule-inactive' };
         }
-        const recurring = typeof engine.managedStore.findRecurringRules === 'function'
-          ? engine.managedStore.findRecurringRules(projectId).find((g) => g.sourceProjects?.some((p) => p.projectId === projectId && p.ruleId === ruleId))
-          : null;
-        const privateNames = privateNamesForProject(projectId, state.meta);
-        const recurringNames = new Set(privateNames);
-        for (const knownPid of knownProjectIdsSet()) {
-          for (const n of privateNamesForProject(knownPid)) recurringNames.add(n);
-        }
-        for (const sp of recurring?.sourceProjects || []) {
-          if (!sp?.projectId) continue;
-          for (const n of privateNamesForProject(sp.projectId)) recurringNames.add(n);
-        }
+        const recurringGroups = typeof engine.managedStore.findRecurringRules === 'function'
+          ? engine.managedStore.findRecurringRules(projectId)
+          : [];
+        const recurring = recurringGroups.find((g) => g.sourceProjects?.some((p) => p.projectId === projectId && p.ruleId === ruleId)) || null;
+        const snapCache = new Map();
+        snapCache.set(projectId, snap);
+        const { privateNames, allRulePrivateList: recurringNames } = await collectRulePrivacyContext(projectId, state.meta, {
+          snapCache,
+          recurringGroups,
+        });
         const cleanText = cleanOverlayText(rule.text, 500, privateNames);
-        const cleanRecurringText = cleanOverlayText(rule.text, 500, [...recurringNames]);
+        const cleanRecurringText = cleanOverlayText(rule.text, 500, recurringNames);
         if (ovTextDigest(cleanText) !== expectedTextDigest && ovTextDigest(cleanRecurringText) !== expectedTextDigest) {
           return { ok: false, reason: 'rule-text-mismatch' };
         }
@@ -2357,7 +2698,7 @@ export function createEngineEndpoints(engine) {
       if (!res.ok) {
         return { ok: false, reason: res.reason || 'mute-failed' };
       }
-      const privateNames = privateNamesForProject(projectId);
+      const privateNames = await readPrivateNames(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {

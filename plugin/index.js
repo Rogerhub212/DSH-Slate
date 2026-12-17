@@ -56,7 +56,29 @@ export const inject = [];
 export function createSlateEngine(ctx, options = {}) {
   const now = options.now || Date.now;
   const getSettings = typeof options.getSettings === 'function' ? options.getSettings : () => resolveSettings(null);
-  const store = options.store || createSlateStore({ dshHome: options.dshHome });
+  const rawStore = options.store || createSlateStore({ dshHome: options.dshHome });
+  const persistedProjectNames = new Map();
+  const rememberPersistedName = (pid, st) => {
+    if (!pid) return;
+    const trimmed = typeof st?.name === 'string' ? st.name.trim() : '';
+    if (trimmed) persistedProjectNames.set(pid, trimmed);
+    else persistedProjectNames.delete(pid);
+  };
+  const store = rawStore ? {
+    ...rawStore,
+    async readProject(pid) {
+      const st = await rawStore.readProject(pid);
+      rememberPersistedName(pid, st);
+      return st;
+    },
+    ...(typeof rawStore.writeProject === 'function' ? {
+      async writeProject(pid, st, ...rest) {
+        const res = await rawStore.writeProject(pid, st, ...rest);
+        rememberPersistedName(pid, st);
+        return res;
+      },
+    } : {}),
+  } : rawStore;
   const index = createSessionIndex();
   const outputs = createOutputRing();
   const coldlog = options.coldlog || createColdLog();
@@ -661,6 +683,7 @@ export function createSlateEngine(ctx, options = {}) {
         const active = detectParallelFileConflicts(pid, index, tNow).filter((c) => !isConflictDismissed(c, dismissals));
         m1Conflicts += active.length;
       }
+      let snapshotGrouped = null;
       return buildSnapshotBody({
         records: index.values(),
         projects,
@@ -681,6 +704,10 @@ export function createSlateEngine(ctx, options = {}) {
           const mode = manualModeOf(pid);
           const detectedMode = detectedModeOf(pid);
           const effectiveMode = effectiveProjectMode(mode, detectedMode, q?.projectMode?.() || null);
+          const snap = managedStore.getSnapshot(pid);
+          const repoRoot = snap?.meta?.repoRoot
+            || projectRootsOf(pid, snapshotGrouped || (snapshotGrouped = cwdsByProject([...index.values()])))[0]
+            || '';
           return {
             mode,
             detectedMode,
@@ -688,6 +715,9 @@ export function createSlateEngine(ctx, options = {}) {
             rulesCount: Array.isArray(q?.rules) ? q.rules.length : 0,
             suggestionsCount: learnRunner.suggestionsCountFor(pid),
             rulesFileError: Boolean(q?.fileError),
+            persistedName: persistedProjectNames.get(pid) || '',
+            name: snap?.meta?.name || '',
+            repoRoot,
           };
         },
         reminders,

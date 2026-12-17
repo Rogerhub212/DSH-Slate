@@ -805,11 +805,22 @@ test('review regressions P0-2/P1-8/P1-9/P1-10/P1-11: cross-project isolation, gi
     await engine.managedStore.addRule(pidA, { text: 'Rule with C:\\Users\\bob\\secret.key sk-secret1234567890abcd' });
     await engine.managedStore.appendInjection(pidA, { id: 'inj-sec', sessionId: 'sess-a', summary: 'Summary /Users/alice/p', body: 'Body token=sk-secret1234567890abcd /Users/alice/key', reason: 'handoff' });
     const overlay = await engine.endpoints.getOverlayState({ projectId: pidA });
+    assert.equal(overlay.projects.find((p) => p.projectId === pidA)?.name, 'SecretClientRepo', 'Issue #62: overlay.projects displays real project name');
     const serialized = JSON.stringify(overlay);
     assert.equal(serialized.includes('/Users/alice'), false);
+    assert.equal(serialized.includes('C:\\\\Users\\\\bob'), false);
     assert.equal(serialized.includes('C:\\Users\\bob'), false);
     assert.equal(serialized.includes('sk-secret1234567890abcd'), false);
-    assert.equal(serialized.includes('SecretClientRepo'), false, 'P1-8: zero private project name anywhere in overlay response');
+    const bodySerialized = JSON.stringify({
+      doc: overlay.doc,
+      edits: overlay.edits,
+      handoffs: overlay.handoffs,
+      conflicts: overlay.conflicts,
+      rules: overlay.rules,
+      injections: overlay.injections,
+      recurringRules: overlay.recurringRules,
+    });
+    assert.equal(bodySerialized.includes('SecretClientRepo'), false, 'P1-8: zero private project name inside overlay payload bodies');
 
     // P0-2 & P1-10 & P1-11: reinjectReminder cross-project / hidden / dedup / force & strict null checks.
     const ep = engine.endpoints;
@@ -1332,11 +1343,21 @@ test('round-3 regressions P0-1/P1-1..P1-9/P2-2..P2-5: tx recovery, evidence trut
       __rawHiddenField: 'HIDDEN',
     });
     const ov = await privEngine.endpoints.getOverlayState({ projectId: pidPriv });
-    const ovStr = JSON.stringify(ov);
-    assert.equal(ovStr.includes('TopSecretAlpha'), false, 'P1-7: private project name scrubbed in overlay state');
-    assert.equal(ovStr.includes('__secretExtra'), false, 'P1-7: unwhitelisted doc item fields stripped');
-    assert.equal(ovStr.includes('MUST_NOT_LEAK'), false);
-    assert.equal(ovStr.includes('__rawHiddenField'), false, 'P1-7: unwhitelisted handoff fields stripped');
+    assert.equal(ov.projects.find((p) => p.projectId === pidPriv)?.name, 'TopSecretAlpha', 'Issue #62: projectsList shows readable project name');
+    const ovStr = JSON.stringify({
+      doc: ov.doc,
+      edits: ov.edits,
+      handoffs: ov.handoffs,
+      conflicts: ov.conflicts,
+      rules: ov.rules,
+      injections: ov.injections,
+      recurringRules: ov.recurringRules,
+    });
+    assert.equal(ovStr.includes('TopSecretAlpha'), false, 'P1-7: private project name scrubbed in overlay payload bodies');
+    const rawOvStr = JSON.stringify(ov);
+    assert.equal(rawOvStr.includes('__secretExtra'), false, 'P1-7: unwhitelisted doc item fields stripped');
+    assert.equal(rawOvStr.includes('MUST_NOT_LEAK'), false);
+    assert.equal(rawOvStr.includes('__rawHiddenField'), false, 'P1-7: unwhitelisted handoff fields stripped');
     privEngine.dispose();
   });
 });
