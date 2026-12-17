@@ -825,11 +825,11 @@ function SlateAssistDialog({ t, locale, dialog, on }) {
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       if (event.shiftKey) {
-        if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+        if (document.activeElement === first || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
           event.preventDefault();
           last.focus();
         }
-      } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+      } else if (document.activeElement === last || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
         event.preventDefault();
         first.focus();
       }
@@ -2023,9 +2023,14 @@ function SlateBoardCard({ t, rdraft, setR, writable, projects, callRpc }) {
               h(
                 'span',
                 null,
-                project.checklist.section
-                  ? t('settings.checklistRow', { project: project.name || t('sidebar.project.unassigned'), file: project.checklist.file, section: project.checklist.section })
-                  : t('settings.checklistRowFile', { project: project.name || t('sidebar.project.unassigned'), file: project.checklist.file })
+                (() => {
+                  const projectLabel = project.projectId === 'unassigned'
+                    ? t('sidebar.project.unassigned')
+                    : (project.name || ovAnonymousProjectName(project.projectId, t('sidebar.project.unassigned')));
+                  return project.checklist.section
+                    ? t('settings.checklistRow', { project: projectLabel, file: project.checklist.file, section: project.checklist.section })
+                    : t('settings.checklistRowFile', { project: projectLabel, file: project.checklist.file });
+                })()
               ),
               status[project.projectId] === 'failed' ? h('span', { className: 'slate-error' }, t('settings.checklistFailed')) : null,
               h('button', { type: 'button', className: 'slate-secondary', disabled: status[project.projectId] === 'cleared', onClick: () => void clear(project) }, t('settings.checklistClear'))

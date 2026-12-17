@@ -45,11 +45,11 @@ function SlateFullDocModal({ open, doc, activeSection, onSelectSection, onOpenAr
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       if (e.shiftKey) {
-        if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+        if (document.activeElement === first || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
           e.preventDefault();
           last.focus();
         }
-      } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+      } else if (document.activeElement === last || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
         e.preventDefault();
         first.focus();
       }
@@ -200,11 +200,11 @@ function SlateArchiveModal({ open, loading, archiveRef, result, onClose, t, loca
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       if (e.shiftKey) {
-        if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+        if (document.activeElement === first || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
           e.preventDefault();
           last.focus();
         }
-      } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+      } else if (document.activeElement === last || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
         e.preventDefault();
         first.focus();
       }
@@ -313,11 +313,11 @@ function SlateInitWizardModal({
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       if (e.shiftKey) {
-        if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+        if (document.activeElement === first || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
           e.preventDefault();
           last.focus();
         }
-      } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+      } else if (document.activeElement === last || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
         e.preventDefault();
         first.focus();
       }

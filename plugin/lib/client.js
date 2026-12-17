@@ -1214,11 +1214,11 @@ function SlateFullDocModal({ open, doc, activeSection, onSelectSection, onOpenAr
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       if (e.shiftKey) {
-        if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+        if (document.activeElement === first || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
           e.preventDefault();
           last.focus();
         }
-      } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+      } else if (document.activeElement === last || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
         e.preventDefault();
         first.focus();
       }
@@ -1369,11 +1369,11 @@ function SlateArchiveModal({ open, loading, archiveRef, result, onClose, t, loca
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       if (e.shiftKey) {
-        if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+        if (document.activeElement === first || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
           e.preventDefault();
           last.focus();
         }
-      } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+      } else if (document.activeElement === last || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
         e.preventDefault();
         first.focus();
       }
@@ -1482,11 +1482,11 @@ function SlateInitWizardModal({
       const first = focusables[0];
       const last = focusables[focusables.length - 1];
       if (e.shiftKey) {
-        if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+        if (document.activeElement === first || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
           e.preventDefault();
           last.focus();
         }
-      } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+      } else if (document.activeElement === last || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
         e.preventDefault();
         first.focus();
       }
@@ -5575,11 +5575,11 @@ function SlateStatusOverlay({
             const first = focusables[0];
             const last = focusables[focusables.length - 1];
             if (event.shiftKey) {
-              if (document.activeElement === first || !modalRef.current.contains(document.activeElement)) {
+              if (document.activeElement === first || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
                 event.preventDefault();
                 last.focus();
               }
-            } else if (document.activeElement === last || !modalRef.current.contains(document.activeElement)) {
+            } else if (document.activeElement === last || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
               event.preventDefault();
               first.focus();
             }
@@ -6773,9 +6773,14 @@ function SlateStatusOverlay({
                     h(
                       'span',
                       null,
-                      project.checklist.section
-                        ? t('settings.checklistRow', { project: project.name || t('sidebar.project.unassigned'), file: project.checklist.file, section: project.checklist.section })
-                        : t('settings.checklistRowFile', { project: project.name || t('sidebar.project.unassigned'), file: project.checklist.file })
+                      (() => {
+                        const projectLabel = project.projectId === 'unassigned'
+                          ? t('sidebar.project.unassigned')
+                          : (project.name || ovAnonymousProjectName(project.projectId, t('sidebar.project.unassigned')));
+                        return project.checklist.section
+                          ? t('settings.checklistRow', { project: projectLabel, file: project.checklist.file, section: project.checklist.section })
+                          : t('settings.checklistRowFile', { project: projectLabel, file: project.checklist.file });
+                      })()
                     ),
                     status[project.projectId] === 'failed' ? h('span', { className: 'slate-error' }, t('settings.checklistFailed')) : null,
                     h('button', { type: 'button', className: 'slate-secondary', disabled: status[project.projectId] === 'cleared', onClick: () => void clear(project) }, t('settings.checklistClear'))

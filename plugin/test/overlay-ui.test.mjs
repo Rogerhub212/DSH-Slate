@@ -565,4 +565,19 @@ test('R8 P1-1 & P2-4: snapshot redacts secrets in project names/handoff and disa
   assert.equal(ovProjectDisplayName({ projectId: 'p_colon_a', snapshot: snapColon, overlayState: { projects: [{ projectId: 'p_colon_a', name: 'A:demo' }, { projectId: 'p_colon_b', name: 'demo' }] } }), 'A:demo');
   assert.equal(ovProjectDisplayName({ projectId: 'p_colon_a', snapshot: snapColon, overlayState: null }), 'A:demo');
   assert.equal(ovProjectDisplayName({ projectId: 'p_colon_b', snapshot: snapColon, overlayState: null }), 'demo');
+
+  // R19 P2-3: buildSnapshotBody consumes input.records once so Map.prototype.values() iterators preserve cwdByPid fallback
+  const iterRecs = new Map([
+    ['s_iter_1', { id: 's_iter_1', projectId: 'p_iter_alpha', cwd: '/projects/alpha', state: 'idle', updatedAt: now, evidence: [], pendingTools: [], folds: [] }],
+  ]);
+  const snapIter = buildSnapshotBody({
+    records: iterRecs.values(),
+    projects: new Map(),
+    settings: { ...DEFAULT_SETTINGS },
+    capabilities: {},
+    now,
+    reconciledAt: now,
+    eventAt: now,
+  });
+  assert.equal(snapIter.projects.find((p) => p.projectId === 'p_iter_alpha')?.name, 'alpha');
 });

@@ -118,9 +118,12 @@ export function buildSnapshotBody(input) {
   const reminders = input.reminders || null;
   const sessions = [];
   const counts = new Map();
+  const cwdByPid = new Map();
   for (const rec of input.records) {
+    if (!rec || !rec.projectId || rec.hidden) continue;
+    if (rec.cwd && !cwdByPid.has(rec.projectId)) cwdByPid.set(rec.projectId, rec.cwd);
     // AC-06 backstop (user 2026-12-02): a record marked as a subagent never reaches the board.
-    if (!rec.projectId || rec.hidden || rec.subagent) continue;
+    if (rec.subagent) continue;
     // 0.2.2 「知道了」 on a failing / error: the state reads idle until the next turn.
     const ack = reminders?.stateAckOf ? reminders.stateAckOf(rec) : null;
     const state = effectiveState(rec, now, settings.recentDoneHours, ack);
@@ -197,12 +200,6 @@ export function buildSnapshotBody(input) {
 
   for (const pid of input.extraProjectIds || []) {
     if (typeof pid === 'string' && pid && !counts.has(pid)) counts.set(pid, { attention: 0, running: 0, done: 0 });
-  }
-  const cwdByPid = new Map();
-  for (const rec of input.records || []) {
-    if (rec && !rec.hidden && rec.cwd && rec.projectId && !cwdByPid.has(rec.projectId)) {
-      cwdByPid.set(rec.projectId, rec.cwd);
-    }
   }
   const latestPid = input.latestHandoff && typeof input.latestHandoff === 'object' && input.latestHandoff.id
     ? String(input.latestHandoff.projectId || '')
