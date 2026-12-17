@@ -121,13 +121,18 @@ function SlateRecapCapsule({
 
   React.useEffect(() => {
     if (!open || typeof window === 'undefined') return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
+    document.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
+      document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, updatePosition]);
+  }, [open, updatePosition, onClose]);
 
   if (!open) return null;
 
@@ -323,7 +328,7 @@ function SlateStrataDrawer({
           'div',
           { className: 'sl-v3-modal-head' },
           h('h3', { id: 'sl-v3-drawer-title', className: 'sl-v3-modal-title' }, fold?.topic || t('ledger.drawer.title')),
-          h('button', { ref: closeBtnRef, type: 'button', className: 'sl-v3-close-x', 'data-slate-drawer-close': 'true', onClick: onClose }, '×')
+          h('button', { ref: closeBtnRef, type: 'button', className: 'sl-v3-close-x', 'data-slate-drawer-close': 'true', 'aria-label': t('ledger.action.close'), onClick: onClose }, '×')
         ),
         h(
           'div',
@@ -474,7 +479,7 @@ function SlateExportModal({
           'div',
           { className: 'sl-v3-modal-head' },
           h('h3', { id: 'sl-v3-export-title', className: 'sl-v3-modal-title' }, t('ledger.export.title')),
-          h('button', { ref: closeBtnRef, type: 'button', className: 'sl-v3-close-x', 'data-slate-export-close': 'true', onClick: onClose }, '×')
+          h('button', { ref: closeBtnRef, type: 'button', className: 'sl-v3-close-x', 'data-slate-export-close': 'true', 'aria-label': t('ledger.action.close'), onClick: onClose }, '×')
         ),
         h(
           'div',
@@ -714,13 +719,18 @@ function SlateStatusOverlay({
 
   React.useEffect(() => {
     if (!open || typeof window === 'undefined') return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape') onClose?.();
+    };
     window.addEventListener('resize', updatePosition);
     window.addEventListener('scroll', updatePosition, true);
+    document.addEventListener('keydown', onKeyDown);
     return () => {
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
+      document.removeEventListener('keydown', onKeyDown);
     };
-  }, [open, updatePosition]);
+  }, [open, updatePosition, onClose]);
 
   React.useEffect(() => {
     if (!open || typeof document === 'undefined') return undefined;
@@ -811,12 +821,15 @@ function SlateStatusOverlay({
       });
       if (res?.overlayState) setOverlayState(res.overlayState);
       if (res?.ok) {
+        setLoadErrorKey('');
         setUndoBar({
           type: 'delete',
           text: isTrio ? t('ledger.undo.deletedTrio') : t('ledger.undo.deletedSolo'),
           btnLabel: t('ledger.action.undo'),
           payload: res.undo,
         });
+      } else {
+        setLoadErrorKey('overlay.actionFailed');
       }
     } finally {
       setBusy(false);
@@ -836,12 +849,17 @@ function SlateStatusOverlay({
       });
       if (res?.overlayState) setOverlayState(res.overlayState);
       if (res?.ok) {
-        setUndoBar({
-          type: 'promote',
-          text: t('ledger.undo.promoted'),
-          btnLabel: t('ledger.action.recall'),
-          payload: { projectId: activePid, memoryId: res.memoryId || m.id },
-        });
+        setLoadErrorKey('');
+        if (res.event !== 'DEDUP') {
+          setUndoBar({
+            type: 'promote',
+            text: t('ledger.undo.promoted'),
+            btnLabel: t('ledger.action.recall'),
+            payload: { projectId: activePid, memoryId: res.memoryId || m.id },
+          });
+        }
+      } else {
+        setLoadErrorKey(ovActionFailureSpec(res)?.key || 'overlay.actionFailed');
       }
     } finally {
       setBusy(false);
@@ -1067,7 +1085,7 @@ function SlateStatusOverlay({
                     h(
                       'span',
                       { className: 'sl-v3-mem-acts' },
-                      isTrio
+                      isTrio && (m.strataRef || m.archiveRef)
                         ? h(
                             'button',
                             {
@@ -1097,21 +1115,23 @@ function SlateStatusOverlay({
                             t('ledger.action.promoteGlobal')
                           )
                         : null,
-                      h(
-                        'button',
-                        {
-                          type: 'button',
-                          className: 'sl-v3-row-del',
-                          'data-slate-mem-del': m.id,
-                          title: t('ledger.action.delete'),
-                          'aria-label': t('ledger.action.delete'),
-                          onClick: (e) => {
-                            e.stopPropagation();
-                            handleDeleteMemory(m);
-                          },
-                        },
-                        '×'
-                      )
+                      !m.readonlyFromRepoDocs
+                        ? h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'sl-v3-row-del',
+                              'data-slate-mem-del': m.id,
+                              title: t('ledger.action.delete'),
+                              'aria-label': t('ledger.action.delete'),
+                              onClick: (e) => {
+                                e.stopPropagation();
+                                handleDeleteMemory(m);
+                              },
+                            },
+                            '×'
+                          )
+                        : null
                     )
                   )
                 ),

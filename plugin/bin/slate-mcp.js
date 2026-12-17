@@ -10,12 +10,12 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { gitQuery, normalizePath, projectIdentity } from '../src/vendor/project-scope.js';
+import { normalizePath, projectIdentity } from '../src/vendor/project-scope.js';
 import { detectVetoText, safeProjectDirName } from '../src/docs/managed-store.js';
 import { readRepoDocsSync, readSlateConfigSync } from '../src/docs/repo-docs.js';
 import { sanitizeExportText } from '../src/slate-context.js';
@@ -148,8 +148,7 @@ async function resolveProjectFromCwdReadOnly({ dshHome, cwdInput, projectHint })
   const cwdCandidates = [...new Set([realCwd, resolvedCwd].filter(Boolean))];
   for (const candPath of cwdCandidates) {
     try {
-      const git = existsSync(candPath) ? await gitQuery(candPath).catch(() => null) : null;
-      const ident = projectIdentity({ cwd: candPath, git });
+      const ident = projectIdentity({ cwd: candPath });
       if (!computedIdentity && ident) computedIdentity = ident;
       if (ident?.projectId && ident.projectId !== 'unassigned') {
         candidateIds.push(ident.projectId, ...(ident.aliases || []));
@@ -316,7 +315,11 @@ async function resolveProjectFromCwdReadOnly({ dshHome, cwdInput, projectHint })
       createdAt: typeof f.createdAt === 'string' ? f.createdAt : '',
     }))
     .filter((f) => f.foldId)
-    .sort((a, b) => Date.parse(b.createdAt || '') - Date.parse(a.createdAt || ''));
+    .sort((a, b) => {
+      const ta = Date.parse(a.createdAt || '');
+      const tb = Date.parse(b.createdAt || '');
+      return (Number.isFinite(tb) ? tb : 0) - (Number.isFinite(ta) ? ta : 0);
+    });
 
   const progressList = [...(Array.isArray(doc?.progress) ? doc.progress : []), ...(Array.isArray(repoDocs?.doc?.progress) ? repoDocs.doc.progress : [])]
     .filter((p) => p && p.status !== 'superseded');
@@ -374,7 +377,7 @@ async function readFoldSummaryReadOnly({ dshHome, projectId, foldId }) {
         summary: ho.items?.map((i) => i.text).filter(Boolean).join('; ') || ho.archiveTopic || '',
         bullets: (ho.items || []).map((i) => i.text).filter(Boolean),
         archiveRef: ho.archiveRef || null,
-        createdAt: ho.at ? new Date(ho.at).toISOString() : '',
+        createdAt: Number.isFinite(Number(ho.at)) && Number(ho.at) > 0 ? new Date(Number(ho.at)).toISOString() : '',
       };
     }
   }
@@ -560,12 +563,17 @@ function runStdioServer() {
   let buffer = Buffer.alloc(0);
   let queue = Promise.resolve();
 
-  const writeMsg = (payload) => {
+  const writeMsg = (payload, framing = 'newline') => {
     if (!payload) return;
-    process.stdout.write(`${JSON.stringify(payload)}\n`);
+    const json = JSON.stringify(payload);
+    if (framing === 'content-length') {
+      process.stdout.write(`Content-Length: ${Buffer.byteLength(json, 'utf8')}\r\n\r\n${json}`);
+      return;
+    }
+    process.stdout.write(`${json}\n`);
   };
 
-  const enqueueRawJson = (rawText) => {
+  const enqueueRawJson = (rawText, framing = 'newline') => {
     const trimmed = rawText.trim();
     if (!trimmed) return;
     queue = queue.then(async () => {
@@ -573,15 +581,15 @@ function runStdioServer() {
       try {
         req = JSON.parse(trimmed);
       } catch {
-        writeMsg({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+        writeMsg({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } }, framing);
         return;
       }
       try {
         const res = await server.handleRequest(req);
-        writeMsg(res);
+        writeMsg(res, framing);
       } catch (err) {
         if (req?.id !== undefined && req?.id !== null) {
-          writeMsg({ jsonrpc: '2.0', id: req.id, error: { code: -32603, message: err?.message || 'Internal error' } });
+          writeMsg({ jsonrpc: '2.0', id: req.id, error: { code: -32603, message: err?.message || 'Internal error' } }, framing);
         }
       }
     });
@@ -604,7 +612,7 @@ function runStdioServer() {
         if (buffer.length < totalNeed) break;
         const bodyText = buffer.subarray(altHeaderEnd + sepLen, totalNeed).toString('utf8');
         buffer = buffer.subarray(totalNeed);
-        enqueueRawJson(bodyText);
+        enqueueRawJson(bodyText, 'content-length');
         continue;
       }
       // Otherwise newline-delimited JSON-RPC 2.0 (standard MCP stdio).
@@ -612,7 +620,7 @@ function runStdioServer() {
       if (nl < 0) break;
       const line = buffer.subarray(0, nl).toString('utf8');
       buffer = buffer.subarray(nl + 1);
-      enqueueRawJson(line);
+      enqueueRawJson(line, 'newline');
     }
   });
 
@@ -620,13 +628,20 @@ function runStdioServer() {
     if (buffer.length > 0) {
       const tail = buffer.toString('utf8').trim();
       buffer = Buffer.alloc(0);
-      if (tail && !/^Content-Length:/i.test(tail)) enqueueRawJson(tail);
+      if (tail && !/^Content-Length:/i.test(tail)) enqueueRawJson(tail, 'newline');
     }
     queue.finally(() => process.exit(0));
   });
 }
 
-const isEntry = process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+let isEntry = false;
+if (process.argv[1]) {
+  try {
+    isEntry = realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    isEntry = resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
 if (isEntry) {
   runStdioServer();
 }

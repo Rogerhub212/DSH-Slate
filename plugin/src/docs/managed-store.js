@@ -1255,7 +1255,6 @@ export function createManagedDocStore(options = {}) {
       if (entry && hasNonEmptyDocContent(entry.doc)) return true;
       if (entry && Array.isArray(entry.rules) && entry.rules.some((r) => r && r.active !== false)) return true;
       if (entry && Array.isArray(entry.todos) && entry.todos.length > 0) return true;
-      if (entry && Array.isArray(entry.folds) && entry.folds.length > 0) return true;
       const pres = docsPresence.get(canonicalId);
       if (pres?.hasDocsSlate) return true;
       if (entry?.meta?.mode === 'docs' && entry?.meta?.docsPath) return true;

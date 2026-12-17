@@ -252,8 +252,8 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, re
     try {
       const ov = await api?.getOverlayState?.({ ...(sessionIdRef.current ? { sessionId: sessionIdRef.current } : {}) });
       const pr = ov?.v3Ledger?.progressRecap;
-      if (pr && (pr.now || pr.next)) {
-        setRecapData({ now: pr.now || '', next: pr.next || '' });
+      if (ov?.v3Ledger) {
+        setRecapData({ now: pr?.now || '', next: pr?.next || '' });
       }
     } catch {
       // Keep fallback strings when state fetch fails.

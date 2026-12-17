@@ -3867,10 +3867,10 @@ body[data-ds-dark-theme] .sl-tab-icon-dark {
   word-break: normal;
 }
 
-body[data-ds-dark-theme="true"] .sl-v3-pop,
-body[data-ds-dark-theme="true"] .sl-v3-recap-cap,
-body[data-ds-dark-theme="true"] .sl-v3-drawer-backdrop,
-body[data-ds-dark-theme="true"] .sl-v3-modal-backdrop {
+body[data-ds-dark-theme] .sl-v3-pop,
+body[data-ds-dark-theme] .sl-v3-recap-cap,
+body[data-ds-dark-theme] .sl-v3-drawer-backdrop,
+body[data-ds-dark-theme] .sl-v3-modal-backdrop {
   --sl-bg-surface: var(--dsw-alias-bg-layer-1, #1c1c1f);
   --sl-bg-subtle: var(--dsw-alias-bg-layer-2, #242428);
   --sl-bg-hover: var(--dsw-alias-bg-layer-3, #2b2b30);

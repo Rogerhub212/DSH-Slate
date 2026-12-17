@@ -29,18 +29,33 @@ function runStdioMessages(args, chunks) {
     const proc = spawn(process.execPath, [BIN_PATH, ...args], {
       stdio: ['pipe', 'pipe', 'pipe'],
     });
-    let stdout = '';
+    let outBuf = Buffer.alloc(0);
     let stderr = '';
-    proc.stdout.on('data', (d) => { stdout += d.toString('utf8'); });
+    proc.stdout.on('data', (d) => { outBuf = Buffer.concat([outBuf, Buffer.isBuffer(d) ? d : Buffer.from(d)]); });
     proc.stderr.on('data', (d) => { stderr += d.toString('utf8'); });
     proc.on('error', reject);
     proc.on('close', (code) => {
-      const messages = stdout
-        .split('\n')
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .map((l) => JSON.parse(l));
-      resolvePromise({ code, stdout, stderr, messages });
+      const messages = [];
+      let buf = outBuf;
+      while (buf.length > 0) {
+        const head = buf.toString('utf8', 0, Math.min(buf.length, 64));
+        if (/^Content-Length:\s*\d+/i.test(head)) {
+          const sep = buf.indexOf('\r\n\r\n');
+          if (sep < 0) break;
+          const m = buf.subarray(0, sep).toString('utf8').match(/Content-Length:\s*(\d+)/i);
+          const len = m ? Number(m[1]) : 0;
+          const end = sep + 4 + len;
+          messages.push(JSON.parse(buf.subarray(sep + 4, end).toString('utf8')));
+          buf = buf.subarray(end);
+          continue;
+        }
+        const nl = buf.indexOf('\n');
+        const lineBuf = nl >= 0 ? buf.subarray(0, nl) : buf;
+        const line = lineBuf.toString('utf8').trim();
+        if (line) messages.push(JSON.parse(line));
+        buf = nl >= 0 ? buf.subarray(nl + 1) : Buffer.alloc(0);
+      }
+      resolvePromise({ code, stdout: outBuf.toString('utf8'), stderr, messages });
     });
     for (const chunk of chunks) {
       proc.stdin.write(chunk);

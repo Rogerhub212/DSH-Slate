@@ -1267,6 +1267,13 @@ export function createEngineEndpoints(engine) {
       }))
       .sort((a, b) => (b.at || 0) - (a.at || 0));
     const latestFold = strataFolds[0] || null;
+    const foldById = new Map(strataFolds.map((f) => [f.foldId, f]));
+    const localRuleIds = new Set((Array.isArray(state?.rules) ? state.rules : []).map((r) => r?.id).filter(Boolean));
+    const localDocIdsBySec = {
+      spec: new Set((Array.isArray(state?.doc?.spec) ? state.doc.spec : []).map((d) => d?.id).filter(Boolean)),
+      decision: new Set((Array.isArray(state?.doc?.decision) ? state.doc.decision : []).map((d) => d?.id).filter(Boolean)),
+      context: new Set((Array.isArray(state?.doc?.context) ? state.doc.context : []).map((d) => d?.id).filter(Boolean)),
+    };
 
     const memories = [];
     const seenMemoryTexts = new Set();
@@ -1277,14 +1284,17 @@ export function createEngineEndpoints(engine) {
       const normKey = text.toLowerCase();
       if (seenMemoryTexts.has(normKey)) continue;
       seenMemoryTexts.add(normKey);
+      const refFoldId = (typeof r.foldId === 'string' && r.foldId) || (typeof r.strataRef === 'string' && r.strataRef) || '';
+      const linkedFold = refFoldId ? foldById.get(refFoldId) || null : null;
       memories.push({
         id: safeOverlayId(r.id, 80) || `mem_${memories.length}`,
         text,
         veto: typeof r.veto === 'boolean' ? r.veto : detectVetoText(text),
         global: Boolean(promotedMap?.[r.id] && promotedMap[r.id].promoteStatus !== 'queued'),
-        strataRef: (typeof r.foldId === 'string' && r.foldId) || (typeof r.strataRef === 'string' && r.strataRef) || latestFold?.foldId || null,
-        archiveRef: latestFold?.archiveRef || null,
+        strataRef: linkedFold?.foldId || (refFoldId || null),
+        archiveRef: linkedFold?.archiveRef || null,
         sourceKind: 'rule',
+        readonlyFromRepoDocs: Boolean(snap?.docsDetected && !localRuleIds.has(r.id)),
         digest: ovTextDigest(text),
         createdAt: typeof r.createdAt === 'number' ? r.createdAt : 0,
       });
@@ -1298,15 +1308,18 @@ export function createEngineEndpoints(engine) {
         const normKey = text.toLowerCase();
         if (seenMemoryTexts.has(normKey)) continue;
         seenMemoryTexts.add(normKey);
+        const refFoldId = (typeof it.foldId === 'string' && it.foldId) || (typeof it.strataRef === 'string' && it.strataRef) || '';
+        const linkedFold = refFoldId ? foldById.get(refFoldId) || null : null;
         memories.push({
           id: safeOverlayId(it.id, 80) || `doc_${sec}_${memories.length}`,
           text,
           veto: detectVetoText(text),
           global: false,
-          strataRef: latestFold?.foldId || null,
-          archiveRef: latestFold?.archiveRef || null,
+          strataRef: linkedFold?.foldId || (refFoldId || null),
+          archiveRef: linkedFold?.archiveRef || null,
           sourceKind: 'doc',
           docSection: sec,
+          readonlyFromRepoDocs: Boolean(snap?.docsDetected && !localDocIdsBySec[sec].has(it.id)),
           digest: ovTextDigest(text),
           createdAt: typeof it.createdAt === 'number' ? it.createdAt : 0,
         });
@@ -3059,14 +3072,24 @@ export function createEngineEndpoints(engine) {
       const sourceKind = body.sourceKind === 'doc' ? 'doc' : 'rule';
       const docSection = typeof body.docSection === 'string' ? body.docSection.trim() : '';
       let oldSummary = '';
+      const stateBefore = await engine.managedStore.readProject(projectId);
+      const snapBefore = engine.managedStore.getSnapshot(projectId);
+      const wasPromoted = Boolean(stateBefore.meta?.promotedMem0Rules?.[memoryId] && stateBefore.meta.promotedMem0Rules[memoryId].promoteStatus !== 'queued');
       if (sourceKind === 'doc' && docSection) {
+        const localDocItem = (stateBefore.doc?.[docSection] || []).find((it) => it && it.id === memoryId);
+        if (!localDocItem) {
+          const inRepoDocs = Boolean(snapBefore?.docsDetected && (snapBefore?.doc?.[docSection] || []).some((it) => it && it.id === memoryId));
+          return { ok: false, reason: inRepoDocs ? 'repo-doc-readonly' : 'item-not-found' };
+        }
         const res = await engine.managedStore.setDocItemStatus(projectId, docSection, memoryId, 'superseded');
         if (!res.ok) return { ok: false, reason: res.reason || 'delete-failed' };
         oldSummary = res.item?.text || '';
       } else {
-        const stateBefore = await engine.managedStore.readProject(projectId);
         const targetRule = (stateBefore.rules || []).find((r) => r && r.id === memoryId);
-        if (!targetRule) return { ok: false, reason: 'memory-not-found' };
+        if (!targetRule) {
+          const inRepoDocs = Boolean(snapBefore?.docsDetected && (snapBefore?.rules || []).some((r) => r && r.id === memoryId));
+          return { ok: false, reason: inRepoDocs ? 'repo-doc-readonly' : 'memory-not-found' };
+        }
         oldSummary = targetRule.text || '';
         const res = await engine.managedStore.toggleRule(projectId, memoryId, false);
         if (!res.ok) return { ok: false, reason: res.reason || 'delete-failed' };
@@ -3095,7 +3118,13 @@ export function createEngineEndpoints(engine) {
       return {
         ok: true,
         mem0Superseded,
-        undo: { projectId, memoryId, sourceKind, ...(docSection ? { docSection } : {}) },
+        undo: {
+          projectId,
+          memoryId,
+          sourceKind,
+          ...(docSection ? { docSection } : {}),
+          ...(wasPromoted ? { wasPromoted: true } : {}),
+        },
         overlayState,
       };
     },
@@ -3113,6 +3142,19 @@ export function createEngineEndpoints(engine) {
       } else {
         const res = await engine.managedStore.toggleRule(projectId, memoryId, true);
         if (!res.ok) return { ok: false, reason: res.reason || 'restore-failed' };
+        const stateAfter = await engine.managedStore.readProject(projectId);
+        const restoredRule = (stateAfter.rules || []).find((r) => r && r.id === memoryId);
+        if (body.wasPromoted === true && restoredRule?.text) {
+          const { allRulePrivateList } = await collectRulePrivacyContext(projectId, stateAfter.meta);
+          const cleanText = cleanOverlayText(restoredRule.text, 500, allRulePrivateList);
+          await engine.managedStore.unmarkRulePromotedToMem0?.(projectId, memoryId);
+          await promoteRuleToMem0Handler({
+            projectId,
+            ruleId: memoryId,
+            expectedTextDigest: ovTextDigest(cleanText),
+            confirmedByUser: true,
+          }).catch(() => {});
+        }
       }
       await syncBriefForProject(projectId);
       engine.hub?.markDirty?.();
@@ -3167,6 +3209,30 @@ export function createEngineEndpoints(engine) {
       const body = requirePayloadObject(payload);
       const projectId = requireM1Project(body.projectId);
       const memoryId = requireNonEmptyString(body.memoryId, 'memoryId');
+      const stateBefore = await engine.managedStore.readProject(projectId);
+      const promoRecord = stateBefore.meta?.promotedMem0Rules?.[memoryId] || null;
+      if (promoRecord?.event === 'DEDUP') {
+        return {
+          ok: false,
+          reason: 'mem0-dedup-existing',
+          overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
+        };
+      }
+      const ruleObj = (stateBefore.rules || []).find((r) => r && r.id === memoryId);
+      const contracts = safeTrioContracts();
+      const mem0Available = Boolean(
+        (contracts.mem0Sync?.state && contracts.mem0Sync.state !== 'off')
+        || (contracts.mem0Context?.state && contracts.mem0Context.state !== 'off')
+      );
+      let mem0Superseded = false;
+      if (promoRecord?.event === 'ADD' && mem0Available && ruleObj?.text) {
+        mem0Superseded = emitDecisionSuperseded(engine.ctx, {
+          projectId,
+          decisionId: memoryId,
+          oldSummary: ruleObj.text,
+          at: now(),
+        });
+      }
       if (typeof engine.managedStore.unmarkRulePromotedToMem0 === 'function') {
         await engine.managedStore.unmarkRulePromotedToMem0(projectId, memoryId);
       }
@@ -3175,6 +3241,7 @@ export function createEngineEndpoints(engine) {
       engine.hub?.flushNow?.();
       return {
         ok: true,
+        mem0Superseded,
         overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
       };
     },
@@ -3244,10 +3311,14 @@ export function createEngineEndpoints(engine) {
       const state = await engine.managedStore.readProject(projectId);
       const privateNames = await readPrivateNames(projectId, state.meta);
       const folds = Array.isArray(state.folds) ? state.folds : [];
-      const fold = (foldId ? folds.find((f) => f && f.foldId === foldId) : null)
-        || (archiveRefArg ? folds.find((f) => f && f.archiveRef === archiveRefArg) : null)
-        || folds[folds.length - 1]
-        || null;
+      let fold = null;
+      if (foldId) {
+        fold = folds.find((f) => f && f.foldId === foldId) || null;
+      } else if (archiveRefArg) {
+        fold = folds.find((f) => f && f.archiveRef === archiveRefArg) || null;
+      } else {
+        fold = folds[folds.length - 1] || null;
+      }
       const resolvedRef = (fold?.archiveRef && parseArchiveRef(fold.archiveRef) ? fold.archiveRef : null)
         || (archiveRefArg && parseArchiveRef(archiveRefArg) ? archiveRefArg : null);
 
@@ -3312,10 +3383,13 @@ export function createEngineEndpoints(engine) {
       const res = await engine.managedStore.setBriefEnabled(projectId, enabled, { repoRoot, markdownText });
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
+      const safeSyncResult = res.syncResult
+        ? (({ absPath: _omit, ...rest }) => rest)(res.syncResult)
+        : null;
       return {
         ok: true,
         briefEnabled: res.briefEnabled,
-        syncResult: res.syncResult,
+        syncResult: safeSyncResult,
         hasRepoRoot: Boolean(repoRoot),
         overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
       };

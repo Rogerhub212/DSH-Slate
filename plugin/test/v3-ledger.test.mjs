@@ -135,34 +135,32 @@ test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 prom
       const ovNoStrip = await h.engine.endpoints.getOverlayState({ projectId: idA.projectId, sessionId: 'sess-a1' });
       assert.equal(ovNoStrip.v3Ledger.pendingSession, null);
 
-      // 2. Fire handleFoldLandedM3 (mounted by strata/fold-landed) -> persists scrubbed summary in folds.json and feeds handoff/brief.
+      // 2. Fire handleFoldLandedM3 (mounted by strata/fold-landed) -> persists scrubbed summary in folds.json WITHOUT marking unmanaged projects as managed.
       await h.engine.handleFoldLandedM3({
         projectId: idA.projectId,
         sessionId: 'sess-a1',
         foldId: 'fold-101',
         tier: 2,
+        auto: true,
         archiveRef: 'strata://archive/sess-a1/fold-101',
         topic: 'Designed SQLite schema & RPCs',
         summary: 'Implemented 3-section ledger and stdio MCP endpoints',
         bullets: ['Added folds.json', 'Added todos.json'],
       });
+      assert.equal(h.engine.managedStore.isManaged(idA.projectId), false, 'auto Strata fold does not flip unmanaged project to managed');
 
       const ovFold = await h.engine.endpoints.getOverlayState({ projectId: idA.projectId, sessionId: 'sess-a1' });
       assert.equal(ovFold.v3Ledger.progressRecap.now.includes('Implemented 3-section ledger'), true);
       assert.equal(ovFold.v3Ledger.progressRecap.strataRef, 'fold-101');
       assert.equal(ovFold.v3Ledger.strataFolds.length, 1);
 
-      // Cross-session silent relay brief uses persisted Strata fold summary.
-      const recA3 = h.engine.index.ensure('sess-a3');
-      Object.assign(recA3, { projectId: idA.projectId, cwd: repoA });
-      const brief = buildHandoffBrief({
-        sessionId: 'sess-a3',
-        managedStore: h.engine.managedStore,
-        identity: h.engine.identity,
-        index: h.engine.index,
-        nowMs: 1_800_000_010_000,
+      // Missing explicit foldId must return found: false rather than falling back to another fold.
+      const missingFold = await h.engine.endpoints.readStrataFoldDetail({
+        projectId: idA.projectId,
+        foldId: 'fold-does-not-exist',
+        includeRaw: false,
       });
-      assert.ok(brief?.text.includes('Implemented 3-section ledger'));
+      assert.equal(missingFold.found, false);
 
       // Lazy Strata Drawer inspection: includeRaw=false does NOT call strataArchive.get; includeRaw=true DOES.
       const detailSummary = await h.engine.endpoints.readStrataFoldDetail({
@@ -183,7 +181,7 @@ test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 prom
       assert.equal(detailRaw.rawArchive?.ok, true);
       assert.equal(detailRaw.rawArchive?.content?.includes('Raw excerpt'), true);
 
-      // 3. Project Memory: add veto rule, promote to Mem0, unpromote, delete (emits slate/decision-superseded), restore (undo).
+      // 3. Project Memory: add veto rule, promote to Mem0, unpromote, delete (emits slate/decision-superseded), restore (undo) & silent brief relay.
       const ovMem = await h.engine.endpoints.addLedgerMemory({
         projectId: idA.projectId,
         text: '禁止直接修改生产环境 SQLite 文件',
@@ -192,6 +190,19 @@ test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 prom
       assert.ok(mem);
       assert.equal(mem.veto, true, 'detects constraint prefix as veto');
       assert.equal(mem.global, false);
+      assert.equal(h.engine.managedStore.isManaged(idA.projectId), true);
+
+      // Cross-session silent relay brief uses persisted Strata fold summary once managed.
+      const recA3 = h.engine.index.ensure('sess-a3');
+      Object.assign(recA3, { projectId: idA.projectId, cwd: repoA });
+      const brief = buildHandoffBrief({
+        sessionId: 'sess-a3',
+        managedStore: h.engine.managedStore,
+        identity: h.engine.identity,
+        index: h.engine.index,
+        nowMs: 1_800_000_010_000,
+      });
+      assert.ok(brief?.text.includes('Implemented 3-section ledger'));
 
       const prom = await h.engine.endpoints.promoteLedgerMemory({
         projectId: idA.projectId,
@@ -207,22 +218,24 @@ test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 prom
         memoryId: mem.id,
       });
       assert.equal(unprom.ok, true);
+      assert.equal(unprom.mem0Superseded, true);
       assert.equal(unprom.overlayState.v3Ledger.memories.find((m) => m.id === mem.id)?.global, false);
 
+      // Re-promote, delete, then Undo-restore -> re-promotes so Mem0 and Slate stay in sync.
+      await h.engine.endpoints.promoteLedgerMemory({ projectId: idA.projectId, memoryId: mem.id, confirmedByUser: true });
       const delMem = await h.engine.endpoints.deleteLedgerMemory({
         projectId: idA.projectId,
         memoryId: mem.id,
       });
       assert.equal(delMem.ok, true);
+      assert.equal(delMem.undo.wasPromoted, true);
       assert.equal(delMem.overlayState.v3Ledger.memories.some((m) => m.id === mem.id), false);
       assert.ok(h.emitted.some((e) => e.name === 'slate/decision-superseded' && e.payload.decisionId === mem.id));
 
-      const restMem = await h.engine.endpoints.restoreLedgerMemory({
-        projectId: idA.projectId,
-        memoryId: mem.id,
-      });
+      const restMem = await h.engine.endpoints.restoreLedgerMemory(delMem.undo);
       assert.equal(restMem.ok, true);
       assert.equal(restMem.overlayState.v3Ledger.memories.some((m) => m.id === mem.id), true);
+      assert.equal(restMem.overlayState.v3Ledger.memories.find((m) => m.id === mem.id)?.global, true);
 
       // 4. Todos CRUD + progressRecap.next reflection.
       const addedTodo = await h.engine.endpoints.addLedgerTodo({
