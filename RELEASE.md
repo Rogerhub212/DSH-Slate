@@ -8,6 +8,22 @@ English is the default; the Chinese version follows below ([简体中文](#zh)).
 
 Creating a GitHub release publishes `plugin/` (`@lightcheng/dsh-slate`) to npm automatically (`.github/workflows/release.yml`, npm trusted publishing via OIDC, no npm token or secret). Tag the release `vX.Y.Z`, matching `plugin/package.json`'s `version`; a mismatch fails the workflow before anything is published. A release marked **pre-release** is published to the `next` dist-tag; a stable release goes to `latest`.
 
+### v0.3.1 — 2026-12-17
+
+Fixes four UI and display issues reported in Issue #62 (PR #63) alongside privacy/secret redaction and snapshot consistency hardening. No breaking changes or migration steps when upgrading from 0.3.0.
+
+#### What changes for you
+
+- **Readable project names across overlay, header, and toast (PR #63, Fixes #62).** Resolves real project names and folder basenames across POSIX, Windows (`\` / drive-relative), and UNC paths without exposing full OS paths; disambiguates duplicate names using parent folder or short ID suffix consistently across snapshots, handoff toasts, and overlay selectors, while hardening credential/secret redaction and private-name scrubbing.
+- **Bounded settings layout alongside the right Timeline sidebar (PR #63, Fixes #62).** Keeps `.slate-page`, segmented controls, step rails, save bars, and wake controls properly bounded and wrapped inside narrow containers (`<= 360px` / `220px`) so content never overflows behind the expanded Timeline sidebar.
+- **Full-viewport modals via `document.body` portal (PR #63, Fixes #62).** Mounts overlay and settings modals into `document.body` at `z-index: 1200` with guarded outside-click handling, Escape dismissal, and full `Tab`/`Shift+Tab` focus trapping and restoration.
+- **Left-aligned Docs tab "Documents & Autonomy" card (PR #63, Fixes #62).** Aligns description copy, mapped paths, autonomy selector, and action buttons consistently on the left edge with balanced vertical gaps in light/dark themes and EN/ZH locales.
+
+#### How it was checked
+
+- `cd plugin && npm run build && npm run verify`: `672/672` tests passed (`10` optional host/sibling checks skipped) across 59 suites and 855 i18n keys.
+- Playwright Chromium checks (`ui-stress-test.mjs` 20/20 across `zh`/`en` × `light`/`dark`, `dock-ui-test.mjs` 36/36) and GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`, `trio-contract`) passed.
+
 ### v0.3.0 — 2026-12-16
 
 Moves Slate to per-project documents (`Spec`, `Context`, `Decision`, `Progress`) with quiet first-turn handoffs, replaces the right-sidebar panel with a 4-tab status overlay (`Overview` / `Docs` / `Rules` / `Links`), adds an optional in-repo `docs/` mode, turns process reminders off by default, and wires live coordination with DSH-Strata and DSH-Mem0. Also brings DSH `0.3.x` compatibility and desktop live-test fixes merged since 0.2.9.
@@ -394,6 +410,17 @@ A rewrite. Slate no longer asks the model to report progress; it watches session
 ### 如何发布
 
 发布 GitHub Release 会通过 `.github/workflows/release.yml` 自动把 [plugin/](plugin/)（包名 `@lightcheng/dsh-slate`）发布到 npm（采用 npm OIDC Trusted Publishing，无需长期 `NPM_TOKEN`）。Release tag 需为 `vX.Y.Z`，且与 `plugin/package.json` 的 `version` 一致；勾选 **pre-release** 会发布到 `next` 标签，正式 Release 发布到 `latest`。
+
+### v0.3.1 — 2026-12-17
+
+修复 Issue #62 反馈的 4 项界面与显示问题（PR #63），并同步完善凭据脱敏、隐私词替换与快照一致性。从 0.3.0 升级无需迁移操作。
+
+#### 你能看到的变化
+
+- **浮窗、顶栏与轻提示显示真实项目名称（PR #63，Fixes #62）。** 支持从运行内存、已保存状态及项目目录名解析显示名称（兼容 macOS/Linux `/`、Windows `\` 与 UNC 路径），绝不暴露本机完整路径；同名项目按父目录或短 ID 区分，并确保快照、交接轻提示与浮窗下拉保持一致，同时强化路径/命令/URL 中的凭据脱敏与私有名称替换。
+- **窄容器与右侧时间线展开时的设置页排版（PR #63，Fixes #62）。** 为 `.slate-page`、分段按钮、步骤条、保存栏与唤醒配置补齐宽度约束与容器断点换行，避免内容在右侧时间线侧栏展开或窄宽度下溢出或被截断。
+- **全屏遮罩弹窗挂载到 `document.body`（PR #63，Fixes #62）。** 将浮窗与设置页弹窗统一通过 `document.body` Portal 渲染在 `z-index: 1200`，兼容主题 CSS 变量、Escape 关闭、完整 `Tab`/`Shift+Tab` 焦点循环与还原，且不会误触发外点关闭。
+- **「文档与自主度」卡片左对齐与间距统一（PR #63，Fixes #62）。** 修复文档页签内说明文字、映射路径、自主度切换与操作按钮的左对齐与纵向间距，在浅/深色和中/英文界面下均保持对齐。
 
 ### v0.3.0 — 2026-12-16
 

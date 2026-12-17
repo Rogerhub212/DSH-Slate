@@ -159,7 +159,7 @@ Slate 默认在托管目录里整理每个项目的文档，不改写工作区�
 ```sh
 cd plugin
 npm pack
-dsh plugin --profile web add ./lightcheng-dsh-slate-0.3.0.tgz
+dsh plugin --profile web add ./lightcheng-dsh-slate-0.3.1.tgz
 ```
 
 用 `link:` 方式安装时，设置页读不到配置 schema（可选依赖 `@deepseek-ai/schemastery` 无法从链接目录解析），设置会回退为默认值。请用 tarball 或 npm 包。
