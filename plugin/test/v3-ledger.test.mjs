@@ -136,6 +136,8 @@ test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 prom
       assert.equal(ovNoStrip.v3Ledger.pendingSession, null);
 
       // 2. Fire handleFoldLandedM3 (mounted by strata/fold-landed) -> persists scrubbed summary in folds.json WITHOUT marking unmanaged projects as managed.
+      const recA1 = h.engine.index.ensure('sess-a1');
+      Object.assign(recA1, { projectId: idA.projectId, cwd: repoA, listTitle: 'Build SQLite schema' });
       await h.engine.handleFoldLandedM3({
         projectId: idA.projectId,
         sessionId: 'sess-a1',
@@ -153,6 +155,7 @@ test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 prom
       assert.equal(ovFold.v3Ledger.progressRecap.now.includes('Implemented 3-section ledger'), true);
       assert.equal(ovFold.v3Ledger.progressRecap.strataRef, 'fold-101');
       assert.equal(ovFold.v3Ledger.strataFolds.length, 1);
+      assert.equal(ovFold.v3Ledger.strataFolds[0].sessionTitle, 'Build SQLite schema');
 
       // Missing explicit foldId must return found: false rather than falling back to another fold.
       const missingFold = await h.engine.endpoints.readStrataFoldDetail({
@@ -162,13 +165,14 @@ test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 prom
       });
       assert.equal(missingFold.found, false);
 
-      // Lazy Strata Drawer inspection: includeRaw=false does NOT call strataArchive.get; includeRaw=true DOES.
+      // Lazy Strata fold view: includeRaw=false does NOT call strataArchive.get; includeRaw=true DOES; resolves real sessionTitle.
       const detailSummary = await h.engine.endpoints.readStrataFoldDetail({
         projectId: idA.projectId,
         foldId: 'fold-101',
         includeRaw: false,
       });
       assert.equal(detailSummary.found, true);
+      assert.equal(detailSummary.fold.sessionTitle, 'Build SQLite schema');
       assert.deepEqual(detailSummary.fold.bullets, ['Added folds.json', 'Added todos.json']);
       assert.equal(archiveCalls.length, 0);
 
@@ -221,13 +225,30 @@ test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 prom
       assert.equal(unprom.mem0Superseded, true);
       assert.equal(unprom.overlayState.v3Ledger.memories.find((m) => m.id === mem.id)?.global, false);
 
-      // Re-promote, delete, then Undo-restore -> re-promotes so Mem0 and Slate stay in sync.
+      // Deleting an ordinary unpromoted rule MUST NOT emit slate/decision-superseded even in Trio mode.
+      const unpromAdded = await h.engine.endpoints.addLedgerMemory({
+        projectId: idA.projectId,
+        text: 'Ordinary local note never synced globally',
+      });
+      const localMem = unpromAdded.v3Ledger.memories.find((m) => m.text.includes('Ordinary local note never synced globally'));
+      assert.ok(localMem);
+      const emittedCountBefore = h.emitted.length;
+      const delLocal = await h.engine.endpoints.deleteLedgerMemory({
+        projectId: idA.projectId,
+        memoryId: localMem.id,
+      });
+      assert.equal(delLocal.ok, true);
+      assert.equal(delLocal.mem0Superseded, false, 'unpromoted memory delete does not trigger Mem0 supersede');
+      assert.equal(h.emitted.length, emittedCountBefore, 'zero slate/decision-superseded events emitted for unpromoted rule');
+
+      // Re-promote, delete, then Undo-restore -> emits Mem0 supersede and re-promotes so Mem0 and Slate stay in sync.
       await h.engine.endpoints.promoteLedgerMemory({ projectId: idA.projectId, memoryId: mem.id, confirmedByUser: true });
       const delMem = await h.engine.endpoints.deleteLedgerMemory({
         projectId: idA.projectId,
         memoryId: mem.id,
       });
       assert.equal(delMem.ok, true);
+      assert.equal(delMem.mem0Superseded, true);
       assert.equal(delMem.undo.wasPromoted, true);
       assert.equal(delMem.overlayState.v3Ledger.memories.some((m) => m.id === mem.id), false);
       assert.ok(h.emitted.some((e) => e.name === 'slate/decision-superseded' && e.payload.decisionId === mem.id));
@@ -237,13 +258,43 @@ test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 prom
       assert.equal(restMem.overlayState.v3Ledger.memories.some((m) => m.id === mem.id), true);
       assert.equal(restMem.overlayState.v3Ledger.memories.find((m) => m.id === mem.id)?.global, true);
 
-      // 4. Todos CRUD + progressRecap.next reflection.
+      // 4. Todos CRUD + progressRecap.next reflection + cross-session handoff injection (only !done todos, even alongside rules).
       const addedTodo = await h.engine.endpoints.addLedgerTodo({
         projectId: idA.projectId,
         text: 'Add Playwright visual check',
       });
       assert.equal(addedTodo.ok, true);
       assert.equal(addedTodo.overlayState.v3Ledger.progressRecap.next, 'Add Playwright visual check');
+      const doneTodo = await h.engine.endpoints.addLedgerTodo({
+        projectId: idA.projectId,
+        text: 'Completed legacy task should stay out',
+      });
+      await h.engine.endpoints.toggleLedgerTodo({
+        projectId: idA.projectId,
+        todoId: doneTodo.todo.id,
+        done: true,
+      });
+
+      // Add multiple bulky rules to ensure todo budget reservation prevents open todos from being crowded out of 800-char handoff.
+      for (let i = 1; i <= 5; i++) {
+        await h.engine.endpoints.addLedgerMemory({
+          projectId: idA.projectId,
+          text: `Must preserve strict contract invariant #${i} across all plugin layers and IPC endpoints without relaxing schema checks`,
+        });
+      }
+      const recA4 = h.engine.index.ensure('sess-a4');
+      Object.assign(recA4, { projectId: idA.projectId, cwd: repoA });
+      const briefWithTodos = buildHandoffBrief({
+        sessionId: 'sess-a4',
+        managedStore: h.engine.managedStore,
+        identity: h.engine.identity,
+        index: h.engine.index,
+        nowMs: 1_800_000_020_000,
+      });
+      assert.ok(briefWithTodos?.text.includes('Add Playwright visual check'), 'incomplete todo injected into cross-session handoff');
+      assert.equal(briefWithTodos?.text.includes('Completed legacy task should stay out'), false, 'completed todo excluded from handoff');
+      assert.ok(Array.from(briefWithTodos?.text || '').length <= 800);
+
       const toggled = await h.engine.endpoints.toggleLedgerTodo({
         projectId: idA.projectId,
         todoId: addedTodo.todo.id,
@@ -254,7 +305,7 @@ test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 prom
         projectId: idA.projectId,
         todoId: addedTodo.todo.id,
       });
-      assert.equal(deletedTodo.overlayState.v3Ledger.todos.length, 0);
+      assert.equal(deletedTodo.overlayState.v3Ledger.todos.some((td) => td.id === addedTodo.todo.id), false);
 
       // 5. Default-OFF .slate/brief.md sync toggle: zero writes until enabled!
       assert.equal(existsSync(join(repoA, BRIEF_REL_PATH)), false);

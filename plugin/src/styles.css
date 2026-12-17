@@ -3840,7 +3840,6 @@ body[data-ds-dark-theme] .sl-tab-icon-dark {
 
 .sl-v3-pop,
 .sl-v3-recap-cap,
-.sl-v3-drawer-backdrop,
 .sl-v3-modal-backdrop {
   --sl-bg-surface: var(--dsw-alias-bg-layer-1, #ffffff);
   --sl-bg-subtle: var(--dsw-alias-bg-layer-2, #f4f4f5);
@@ -3869,7 +3868,6 @@ body[data-ds-dark-theme] .sl-tab-icon-dark {
 
 body[data-ds-dark-theme] .sl-v3-pop,
 body[data-ds-dark-theme] .sl-v3-recap-cap,
-body[data-ds-dark-theme] .sl-v3-drawer-backdrop,
 body[data-ds-dark-theme] .sl-v3-modal-backdrop {
   --sl-bg-surface: var(--dsw-alias-bg-layer-1, #1c1c1f);
   --sl-bg-subtle: var(--dsw-alias-bg-layer-2, #242428);
@@ -3891,7 +3889,6 @@ body[data-ds-dark-theme] .sl-v3-modal-backdrop {
 
 .sl-v3-pop *,
 .sl-v3-recap-cap *,
-.sl-v3-drawer-backdrop *,
 .sl-v3-modal-backdrop * {
   box-sizing: border-box;
 }
@@ -3900,14 +3897,12 @@ body[data-ds-dark-theme] .sl-v3-modal-backdrop {
 .sl-v3-pop input,
 .sl-v3-pop select,
 .sl-v3-recap-cap button,
-.sl-v3-drawer-backdrop button,
 .sl-v3-modal-backdrop button {
   font-family: inherit;
 }
 
 .sl-v3-pop :focus-visible,
 .sl-v3-recap-cap :focus-visible,
-.sl-v3-drawer-backdrop :focus-visible,
 .sl-v3-modal-backdrop :focus-visible {
   outline: 2px solid var(--dsw-alias-border-l3, #9a9a9a);
   outline-offset: -2px;
@@ -4390,25 +4385,64 @@ body[data-ds-dark-theme] .sl-v3-modal-backdrop {
   flex-wrap: wrap;
 }
 
-/* ---- Strata Slide-Over Drawer ---- */
+/* ---- Inline Strata Fold Detail View ---- */
 
-.sl-v3-drawer-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 1220;
-  background: var(--sl-bg-mask);
-  display: flex;
-  justify-content: flex-end;
+.sl-v3-back-btn {
+  border: 0;
+  background: transparent;
+  padding: 4px 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--sl-text-1);
+  cursor: pointer;
 }
 
-.sl-v3-drawer-panel {
-  width: min(460px, 92vw);
-  height: 100%;
-  background: var(--sl-bg-surface);
-  border-left: 1px solid var(--sl-line-2);
-  box-shadow: var(--sl-shadow-modal);
+.sl-v3-back-btn:hover {
+  background: var(--sl-bg-subtle);
+}
+
+.sl-v3-empty-guide {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--sl-bg-subtle);
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--sl-text-2);
+}
+
+.sl-v3-fold-layer {
   display: flex;
   flex-direction: column;
+  gap: 5px;
+}
+
+.sl-v3-fold-topic {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--sl-text-1);
+}
+
+.sl-v3-fold-raw {
+  max-height: 165px;
+  overflow-y: auto;
+}
+
+.sl-v3-fold-foot {
+  flex: none;
+  padding: 9px 14px;
+  border-top: 1px solid var(--sl-line-1);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--sl-text-3);
+}
+
+.sl-v3-fold-foot > span:first-child {
+  flex: 1;
+  min-width: 0;
 }
 
 .sl-v3-modal-backdrop {

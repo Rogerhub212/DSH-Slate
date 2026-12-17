@@ -404,28 +404,90 @@ export function buildHandoffBrief({
     });
   }
 
-  if (items.length === 0) return null;
+  // 4. Incomplete todos (!done, up to 5 most recent; reserved budget so prior rules never crowd them out)
+  const todosRaw = Array.isArray(snap?.todos) ? snap.todos : [];
+  const openTodos = todosRaw
+    .filter((td) => td && !td.done && typeof td.text === 'string' && td.text.trim())
+    .slice(-5);
+  const todoItems = [];
+  for (const td of openTodos) {
+    const cleanTodo = sanitizeExportText(td.text, 120);
+    if (cleanTodo) {
+      todoItems.push({
+        section: 'todo',
+        text: cleanTodo,
+        sourceTag: 'todos',
+        isBackfill: false,
+      });
+    }
+  }
 
-  const sampleText = `${rec?.firstUserText || ''} ${items.map((i) => i.text).join(' ')}`;
+  if (items.length === 0 && todoItems.length === 0) return null;
+
+  const sampleText = `${rec?.firstUserText || ''} ${items.map((i) => i.text).join(' ')} ${todoItems.map((i) => i.text).join(' ')}`;
   const zh = hasCjk(sampleText);
   const lang = zh ? 'zh' : 'en';
   const labels = zh
-    ? { stage: '当前阶段', redline: '定死约定', issue: '未决与冲突' }
-    : { stage: 'Current stage', redline: 'Agreed rules', issue: 'Open & conflicts' };
+    ? { stage: '当前阶段', redline: '定死约定', issue: '未决与冲突', todo: '待办事项' }
+    : { stage: 'Current stage', redline: 'Agreed rules', issue: 'Open & conflicts', todo: 'Todos' };
 
   const header = HANDOFF_DECLARATION[lang];
   const lines = [header];
   const includedItems = [];
-  for (const it of items) {
+  const formatLine = (it) => {
     const cleanItemText = scrubPrivateNames(it.text, privateNames);
-    const line = `- [${labels[it.section]}] ${cleanItemText} (${it.sourceTag})`;
+    return {
+      cleanItemText,
+      line: `- [${labels[it.section]}] ${cleanItemText} (${it.sourceTag})`,
+    };
+  };
+
+  // Reserve space for open todos so earlier sections cannot crowd them out of the 800-char brief.
+  const todoReservedBudget = todoItems.length > 0 && effectiveMax > 260
+    ? Math.min(260, Math.max(96, todoItems.slice(0, 2).reduce((acc, it) => acc + Array.from(formatLine(it).line).length + 1, 0)))
+    : 0;
+  const preTodoCap = Math.max(Array.from(header).length + 24, effectiveMax - todoReservedBudget);
+
+  const overflowPrior = [];
+  for (const it of items) {
+    const { cleanItemText, line } = formatLine(it);
+    const candidate = `${lines.join('\n')}\n${line}`;
+    if (Array.from(candidate).length > preTodoCap) {
+      overflowPrior.push(it);
+      continue;
+    }
+    lines.push(line);
+    includedItems.push({ ...it, text: cleanItemText });
+  }
+  for (const it of todoItems) {
+    const { cleanItemText, line } = formatLine(it);
+    const candidate = `${lines.join('\n')}\n${line}`;
+    if (Array.from(candidate).length > effectiveMax) {
+      // If a single todo plus header/existing items barely exceeds effectiveMax, clamp its text if >= 16 chars fit.
+      const usedLen = Array.from(lines.join('\n')).length + 1;
+      const prefix = `- [${labels.todo}] `;
+      const suffix = ` (${it.sourceTag})`;
+      const avail = effectiveMax - usedLen - Array.from(prefix).length - Array.from(suffix).length;
+      if (avail >= 16) {
+        const clamped = clampChars(cleanItemText, avail);
+        lines.push(`${prefix}${clamped}${suffix}`);
+        includedItems.push({ ...it, text: clamped });
+      }
+      continue;
+    }
+    lines.push(line);
+    includedItems.push({ ...it, text: cleanItemText });
+  }
+  for (const it of overflowPrior) {
+    const { cleanItemText, line } = formatLine(it);
     const candidate = `${lines.join('\n')}\n${line}`;
     if (Array.from(candidate).length > effectiveMax) continue;
     lines.push(line);
     includedItems.push({ ...it, text: cleanItemText });
   }
   if (includedItems.length === 0) {
-    const first = { ...items[0], text: scrubPrivateNames(items[0].text, privateNames) };
+    const firstPool = items.length > 0 ? items : todoItems;
+    const first = { ...firstPool[0], text: scrubPrivateNames(firstPool[0].text, privateNames) };
     const avail = effectiveMax - Array.from(header).length - 1;
     if (avail < 12) return null;
     const prefix = `- [${labels[first.section]}] `;
