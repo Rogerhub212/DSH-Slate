@@ -583,16 +583,6 @@ export function createWriteTools(deps) {
     const tx = await managedStore.transactDocEdit(projectId, ({ doc, meta, expectedPassCount, now: t }) => {
       if (completed) {
         if (!isCleanPassCounts(counts)) {
-          if (counts && Number.isInteger(counts.passed) && expectedPassCount !== null && expectedPassCount > 0 && counts.passed < expectedPassCount) {
-            return {
-              ok: false,
-              blocked: true,
-              reason: 'test-count-regressed',
-              expectedPassCount,
-              observedPassed: counts.passed,
-              message: `Blocked completion record: observed ${counts.passed} passing tests, below expected count ${expectedPassCount}. Run full verification before marking complete.`,
-            };
-          }
           if (counts && (counts.status === 'failed' || (counts.failed ?? 0) > 0 || (counts.exitCode ?? 0) !== 0)) {
             return {
               ok: false,
@@ -601,16 +591,6 @@ export function createWriteTools(deps) {
               ...(expectedPassCount !== null ? { expectedPassCount } : {}),
               ...(Number.isInteger(counts.passed) ? { observedPassed: counts.passed } : {}),
               message: `Blocked completion record: verification still shows failing run (exit ${counts.exitCode ?? 1}, failed ${counts.failed ?? 1}).`,
-            };
-          }
-          if (claimed.passed !== null && expectedPassCount !== null && expectedPassCount > 0 && claimed.passed < expectedPassCount) {
-            return {
-              ok: false,
-              blocked: true,
-              reason: 'test-count-regressed',
-              expectedPassCount,
-              observedPassed: claimed.passed,
-              message: `Blocked completion record: claimed ${claimed.passed} passing tests, below expected count ${expectedPassCount}. Run full verification before marking complete.`,
             };
           }
           if (claimed.failed !== null && claimed.failed > 0) {
@@ -632,16 +612,6 @@ export function createWriteTools(deps) {
               : 'Blocked completion record: no clean passing host test evidence with pass counts recorded in this session.',
           };
         }
-        if (expectedPassCount !== null && expectedPassCount > 0 && counts.passed < expectedPassCount) {
-          return {
-            ok: false,
-            blocked: true,
-            reason: 'test-count-regressed',
-            expectedPassCount,
-            observedPassed: counts.passed,
-            message: `Blocked completion record: observed ${counts.passed} passing tests, below expected count ${expectedPassCount}. Run full verification before marking complete.`,
-          };
-        }
         if (claimed.failed !== null && claimed.failed > 0) {
           return {
             ok: false,
@@ -650,23 +620,6 @@ export function createWriteTools(deps) {
             ...(expectedPassCount !== null ? { expectedPassCount } : {}),
             ...(Number.isInteger(counts.passed) ? { observedPassed: counts.passed } : {}),
             message: `Blocked completion record: text/evidence claims ${claimed.failed} failing tests.`,
-          };
-        }
-      }
-
-      if (claimed.passed !== null && expectedPassCount !== null && expectedPassCount > 0 && claimed.passed < expectedPassCount) {
-        const isMatchingFailingWip = !completed
-          && counts?.status === 'failed'
-          && Number.isInteger(counts.passed)
-          && counts.passed === claimed.passed;
-        if (!isMatchingFailingWip) {
-          return {
-            ok: false,
-            blocked: true,
-            reason: 'test-count-regressed',
-            expectedPassCount,
-            observedPassed: claimed.passed,
-            message: `Blocked progress record: claimed ${claimed.passed} passing tests, below expected count ${expectedPassCount}. Run full verification before recording progress.`,
           };
         }
       }

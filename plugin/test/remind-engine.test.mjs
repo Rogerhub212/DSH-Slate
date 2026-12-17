@@ -26,7 +26,7 @@ async function turn(h, s, actions = [], { user } = {}) {
   s.turnEnd();
 }
 
-test('stale: code changed after a pass, no rerun by the turn end → 1; rerun answers it', async () => {
+test('stale: removed in 0.3.2 — code changes after a pass never raise stale reminders', async () => {
   const h = await remindHost();
   try {
     const s = h.session('session-a', { title: 'Cart' });
@@ -34,85 +34,31 @@ test('stale: code changed after a pass, no rerun by the turn end → 1; rerun an
     assert.deepEqual(kinds(h), []);
     h.advance(5 * MIN);
     await turn(h, s, [() => s.edit('src/cart.js'), () => s.bash('npm run lint', 0)]);
-    assert.deepEqual(kinds(h), ['stale']);
-    const e = byKind(h, 'stale')[0];
-    assert.equal(e.attempt, 1);
-    assert.match(e.summary, /src\/cart\.js/);
-    await turn(h, s, [() => s.bash('npm test', 0)]);
-    const done = byKind(h, 'stale')[0];
-    assert.equal(done.response, 'ok');
-    assert.equal(done.responseText, '已重跑，通过 ✓');
-    assert.equal(byKind(h, 'stale').length, 1, 'answered: no new reminder');
-  } finally {
-    await h.close();
-  }
-});
-
-test('stale: no change after the pass, or a rerun in the same turn → 0; failed rerun reads "未通过"', async () => {
-  const h = await remindHost();
-  try {
-    const s = h.session('session-a');
-    await turn(h, s, [() => s.edit('src/a.js'), () => s.bash('npm test', 0)], { user: 'fix a' });
-    await turn(h, s, [() => s.bash('npm test', 0)]);
-    await turn(h, s, [() => s.edit('src/a.js'), () => s.bash('npm test', 0)]);
-    assert.deepEqual(kinds(h), []);
-    await turn(h, s, [() => s.edit('src/b.js'), () => s.bash('npm run lint', 0)]);
-    assert.deepEqual(kinds(h), ['stale']);
-    await turn(h, s, [() => s.bash('npm test', 1, '3 failing')]);
-    assert.equal(byKind(h, 'stale')[0].responseCode, 'rerun-fail');
-    assert.equal(byKind(h, 'stale')[0].responseText, 'Rerun, failed', 'English session → English result');
-  } finally {
-    await h.close();
-  }
-});
-
-test('stale uses bash guesses as a helper (sed -i after a pass)', async () => {
-  const h = await remindHost();
-  try {
-    const s = h.session('session-a');
-    await turn(h, s, [() => s.bash('npm test', 0)], { user: 'go' });
     await turn(h, s, [() => s.bash("sed -i 's/1/2/' src/a.js", 0), () => s.bash('npm run lint', 0)]);
-    assert.deepEqual(kinds(h), ['stale']);
+    assert.deepEqual(kinds(h), []);
   } finally {
     await h.close();
   }
 });
 
-test('gap: code changed with no check afterwards → 1; a later check answers it; docs and checks before the edit do not count', async () => {
+test('gap: removed in 0.3.2 — code changes without a check never raise gap reminders', async () => {
   const h = await remindHost();
   try {
     const s = h.session('session-a');
-    await turn(h, s, [() => s.edit('README.md'), () => s.edit('docs/guide.json')], { user: 'docs only' });
-    assert.deepEqual(kinds(h), [], 'doc files only');
-    s.agent.inbox.length = 0;
-    await turn(h, s, [() => s.bash('npm test', 0), () => s.edit('src/a.js')]);
-    assert.deepEqual(kinds(h).sort(), ['gap', 'stale'], 'check before the last edit does not cover it (and that pass is now stale)');
-    assert.equal(s.agent.inbox.length, 1, 'one reminder handed over; the other waits in Slate\'s queue');
-    assert.match(s.agent.inbox[0].content[0].text, /No tests run/, 'rule 9: gap before stale');
-    await turn(h, s, [() => s.bash('npm test', 0)]);
-    assert.equal(byKind(h, 'gap')[0].responseText, 'Checked, passed ✓');
-    assert.equal(byKind(h, 'stale')[0].responseText, 'Rerun, passed ✓');
-    await turn(h, s, [() => s.edit('src/b.js'), () => s.bash('npm run build', 0)]);
-    assert.equal(byKind(h, 'gap').length, 1, 'checked after the edit: no new gap');
+    await turn(h, s, [() => s.bash('npm test', 0), () => s.edit('src/a.js')], { user: 'go' });
+    await turn(h, s, [() => s.edit('src/b.js'), () => s.bash('ls src', 1), () => s.bash('npm test || true', 0)]);
+    assert.deepEqual(kinds(h), []);
   } finally {
     await h.close();
   }
 });
 
-test('gap: inspection commands, masked exit codes and failed edits are not checks / changes', async () => {
+test('failed edit calls and non-check commands never count as checks or touches', async () => {
   const h = await remindHost();
   try {
-    const s = h.session('session-a');
-    await turn(h, s, [() => s.edit('src/a.js'), () => s.bash('ls src', 1), () => s.bash('npm test || true', 0), () => s.bash('cat src/a.js', 0)], { user: 'x' });
-    assert.deepEqual(kinds(h), ['gap']);
-    const h2 = await remindHost();
-    try {
-      const s2 = h2.session('session-b');
-      await turn(h2, s2, [() => s2.edit('src/a.js', { isError: true })], { user: 'x' });
-      assert.deepEqual(kinds(h2), [], 'a failed write changed nothing');
-    } finally {
-      await h2.close();
-    }
+    const s2 = h.session('session-b');
+    await turn(h, s2, [() => s2.edit('src/a.js', { isError: true }), () => s2.bash('ls src', 1), () => s2.bash('npm test || true', 0)], { user: 'x' });
+    assert.deepEqual(kinds(h), [], 'a failed write / non-check triggers nothing');
   } finally {
     await h.close();
   }
@@ -222,7 +168,7 @@ test('conflict: a different project or a different worktree root never conflicts
   }
 });
 
-test('regress (Light and up, user 2026-12-03): passed in another session of the project, fails here after a code change → 1', async () => {
+test('regress: removed in 0.3.2 — failing after another session passed raises failing, not regress', async () => {
   for (const level of ['restrained', 'standard']) {
     const h = await remindHost({ settings: { remindLevel: level } });
     try {
@@ -236,16 +182,7 @@ test('regress (Light and up, user 2026-12-03): passed in another session of the 
       await a.edit('src/cart.js');
       await a.step();
       await a.bash('npm test', 1);
-      const list = byKind(h, 'regress');
-      assert.equal(list.length, 1, level);
-      assert.match(list[0].summary, /Release/);
-      if (level === 'standard') {
-        const st = await a.step();
-        assert.equal(st.slate.length, 1, 'standard: appended in this very step (immediate)');
-        assert.equal(a.agent.inbox.length, 0, 'immediate delivery does not go through the inbox');
-        await a.bash('npm test', 0);
-        assert.equal(byKind(h, 'regress')[0].responseText, 'Fixed, passed ✓');
-      }
+      assert.equal(byKind(h, 'regress').length, 0, level);
     } finally {
       await h.close();
     }
@@ -451,56 +388,47 @@ test('Slate writes nothing into the project: the repo tree is unchanged (X19)', 
   }
 });
 
-test('turn diff (M12 live finding): a diff that arrives after the turn keeps the edit time; no false stale on the next turn', async () => {
+test('turn diff (M12 live finding): a diff that arrives after the turn records edit time cleanly without false stale reminders', async () => {
   const h = await remindHost();
   try {
     const s = h.session('session-a', { title: 'Cart' });
     const rec = h.engine.index.get('session-a');
     await turn(h, s, [() => s.bash('npm test', 0, '12/12 passed')], { user: 'fix cart' });
     h.advance(5 * MIN);
-    // edit, then lint passes; the per-turn diff for src/cart.js only arrives after the turn
     await turn(h, s, [() => s.edit('src/cart.js'), () => s.bash('npm run lint', 0)]);
+    const verifyAt = rec.rm.lastVerifyAt;
     h.advance(2000);
     h.reminders.onTurnDiff(rec, ['src/cart.js']);
-    assert.deepEqual(kinds(h), ['stale'], 'npm test is stale (edited after its pass)');
-    await turn(h, s, [() => s.bash('npm test', 0)]);
-    h.advance(2000);
-    h.reminders.onTurnDiff(rec, []);
-    await turn(h, s, [() => s.bash('echo hi', 0)]);
-    assert.deepEqual(kinds(h), ['stale'], 'no second stale for npm run lint: the edit came before the lint pass');
-    // a bash-only edit seen only in the diff is dated to the turn's last shell call
+    assert.ok(rec.rm.lastCodeEditAt <= verifyAt, 'existing touch timestamp preserved');
+    assert.deepEqual(kinds(h), []);
     await turn(h, s, [() => s.bash('node scripts/gen.js', 0), () => s.bash('npm run lint', 0)]);
+    const shellVerifyAt = rec.rm.lastVerifyAt;
     h.advance(3000);
     h.reminders.onTurnDiff(rec, ['src/gen.js']);
-    await turn(h, s, [() => s.bash('echo hi', 0)]);
-    // npm test (passed two turns ago) is stale now; npm run lint (passed at the last shell call) is not
-    const stale = byKind(h, 'stale').map((e) => e.summary);
-    assert.equal(stale.length, 2, JSON.stringify(stale));
-    assert.match(stale[0], /npm test/);
-    assert.ok(!stale.some((t) => /lint/.test(t)), 'a diff path dated to the last shell call (lint) is not after the lint pass');
+    assert.ok(rec.rm.lastCodeEditAt <= shellVerifyAt, 'bash-only diff dated to shell call');
+    assert.deepEqual(kinds(h), []);
   } finally {
     await h.close();
   }
 });
 
 test('performance (M12, AC-22): a turn end that raises a reminder is judged in < 0.5 ms, synchronously', async () => {
-  const h = await remindHost();
+  const h = await remindHost({ settings: { remindTypes: { failing: false }, remindLoopThreshold: 2 } });
   try {
     const samples = [];
     for (let i = 0; i < 60; i += 1) {
       const s = h.session(`session-p${i}`, { title: `P${i}` });
-      await turn(h, s, [() => s.bash('npm test', 0)], { user: 'fix it' });
+      await turn(h, s, [() => s.bash('npm test', 1)], { user: 'fix it' });
       h.advance(MIN);
       s.turnStart();
-      await s.edit(`src/f${i}.js`);
-      await s.bash('npm run lint', 0);
+      await s.bash('npm test', 1);
       // Only the event dispatch is timed: the judging runs inside it (no await, no I/O).
       const t0 = process.hrtime.bigint();
       s.emit({ type: 'turn/end', data: { turn: s.turn, reason: { kind: 'completed' } } });
       samples.push(Number(process.hrtime.bigint() - t0) / 1e6);
       s.agent.status = 'idle';
     }
-    assert.equal(byKind(h, 'stale').length, 60, 'every timed turn end raised its reminder');
+    assert.equal(byKind(h, 'loop').length, 60, 'every timed turn end raised its reminder');
     const warm = samples.slice(10).sort((a, b) => a - b);
     const p50 = warm[Math.floor(warm.length / 2)];
     console.log(`[AC-22] triggering turn end: p50 ${p50.toFixed(3)} ms, max ${warm.at(-1).toFixed(3)} ms`);

@@ -304,7 +304,7 @@ async function main() {
       assert.deepEqual(kinds, ['Tests not passing', 'Not retested after changes', 'No tests run', 'Retrying over and over', 'Same file, several sessions', 'Tests failing again', 'Time to tick the checklist'], 'hand-offs hidden without Strata v2');
       assert.equal(await sp.getByRole('switch', { name: 'Tests not passing' }).getAttribute('aria-checked'), 'true', 'failing is on at Active');
       await sp.getByRole('switch', { name: 'Time to tick the checklist' }).click();
-      assert.match(await sp.locator('[data-slate-level-line]').innerText(), /^Custom \(from Active\): tests not passing; not retested after changes; no tests run; retrying over and over; same file, several sessions; tests failing again · retries after 2 · at most 3\.$/);
+      assert.match(await sp.locator('[data-slate-level-line]').innerText(), /^Custom \(from Active\): tests not passing; retrying over and over; same file, several sessions · retries after 2 · at most 3\.$/);
       assert.deepEqual(await sp.locator('[data-slate-custom] .slate-segment').allInnerTexts(), ['2 times', '3 times', '4 times', '1 time', '2 times', '3 times']);
       assert.deepEqual((await sp.locator('[data-slate-custom] .slate-field > .slate-label').allInnerTexts()).slice(-1), ['Hand a problem to you after reminding it']);
       await sp.locator('[data-slate-back-to-preset]').click();
@@ -436,26 +436,26 @@ async function main() {
         await sp.locator('.slate-step[data-level=restrained]').click();
         await sp.getByRole('radio', { name: 'Board only' }).click();
         await sp.getByRole('switch', { name: 'Show a summary when you come back' }).click();
-        hot.level = await saveAndWait('level restrained', (s) => s.remind?.enabled === true && s.remind?.level === 'restrained' && s.remind.types.regress === true && s.remind.types.recon === false && s.remind.types.relay === false && s.remind.custom === false && s.otherSessionAction === 'board' && s.awaySummary === false);
+        hot.level = await saveAndWait('level restrained', (s) => s.remind?.enabled === true && s.remind?.level === 'restrained' && s.remind.types.loop === true && s.remind.types.recon === false && s.remind.types.relay === false && s.remind.custom === false && s.otherSessionAction === 'board' && s.awaySummary === false);
         let patch = await readFile(patchPath, 'utf8');
         assert.match(patch, /remindLevel: restrained/);
         assert.match(patch, /otherSessionAction: board/);
         assert.match(patch, /awaySummary: false/);
 
-        // Custom: one kind off and the loop threshold changed → remindTypes.gap and remindLoopThreshold.
+        // Custom: one kind off and the loop threshold changed → remindTypes.loop and remindLoopThreshold.
         await sp.locator('[data-slate-custom-toggle]').click();
-        await sp.getByRole('switch', { name: 'No tests run' }).click();
+        await sp.getByRole('switch', { name: 'Retrying over and over' }).click();
         await sp.locator('[data-slate-custom] .slate-segment', { hasText: '4 times' }).click();
-        hot.custom = await saveAndWait('custom', (s) => s.remind?.custom === true && s.remind.types.gap === false && s.remind.types.stale === true && s.remind.loopThreshold === 4 && s.remind.level === 'restrained');
+        hot.custom = await saveAndWait('custom', (s) => s.remind?.custom === true && s.remind.types.loop === false && s.remind.types.failing === true && s.remind.loopThreshold === 4 && s.remind.level === 'restrained');
         patch = await readFile(patchPath, 'utf8');
-        assert.match(patch, /remindTypes:\s*\n\s+gap: false/, `remindTypes.gap written:\n${patch}`);
+        assert.match(patch, /remindTypes:\s*\n\s+loop: false/, `remindTypes.loop written:\n${patch}`);
         assert.match(patch, /remindLoopThreshold: 4/);
 
         // Back to the preset: the overrides are unset, the Host is back on the plain level.
         await sp.locator('[data-slate-back-to-preset]').click();
-        hot.preset = await saveAndWait('back to preset', (s) => s.remind?.custom === false && s.remind.types.gap === true && s.remind.loopThreshold === 3 && s.remind.level === 'restrained');
+        hot.preset = await saveAndWait('back to preset', (s) => s.remind?.custom === false && s.remind.types.loop === true && s.remind.loopThreshold === 3 && s.remind.level === 'restrained');
         patch = await readFile(patchPath, 'utf8');
-        assert.equal(/gap: false|remindLoopThreshold: 4/.test(patch), false, `overrides unset:\n${patch}`);
+        assert.equal(/loop: false|remindLoopThreshold: 4/.test(patch), false, `overrides unset:\n${patch}`);
         await sp.locator('[data-slate-custom-toggle]').click();
 
         // Active-level waking (user 2026-12-03): 15 minutes, +0 (fixed), up to 2 hours, 8 wakes.
@@ -1596,10 +1596,10 @@ async function main() {
       assert.equal(await page.locator('.slate-dock-text').innerText(), '2 pending');
       await dock.click();
       await page.locator('[data-slate-overlay]').waitFor({ state: 'visible', timeout: 5000 });
-      assert.equal(await page.locator('[data-slate-ov-tab]').count(), 4, 'overlay has 4 tabs');
+      assert.equal(await page.locator('[data-slate-v3-sec]').count(), 3, 'overlay has 3 v3 ledger sections');
       await page.keyboard.press('Escape');
       await page.locator('[data-slate-overlay]').waitFor({ state: 'detached', timeout: 5000 });
-      note('M1 overlay smoke: m1Attention red dot, dock click opens 4-tab overlay, Escape closes, no right sidebar tab');
+      note('v3 overlay smoke: m1Attention red dot, dock click opens 3-section ledger, Escape closes, no right sidebar tab');
 
       // 0.2.2 (user 2026-12-05, E2): a failing Slate still handles (`failingOwned`, not escalated)
       // is neither red nor counted; one that came straight to you is. Only the failing session

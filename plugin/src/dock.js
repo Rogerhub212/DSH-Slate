@@ -209,7 +209,7 @@ function useDockLocale(getLocale, subscribeLocale) {
   return locale;
 }
 
-function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, sessionId }) {
+function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, recapTracker, sessionId }) {
   const locale = useDockLocale(getLocale, subscribeLocale);
   const t = React.useMemo(() => SLATE_I18N.createTranslator(locale), [locale]);
   const tRef = React.useRef(t);
@@ -223,15 +223,19 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, se
   const reduced = useDockReducedMotion();
   const [, setTick] = React.useState(0);
   const [overlayOpen, setOverlayOpen] = React.useState(false);
-  const [overlayTab, setOverlayTab] = React.useState('overview');
-  const [highlightHandoffId, setHighlightHandoffId] = React.useState(null);
   const [overlayTargetProjectId, setOverlayTargetProjectId] = React.useState(null);
-  const [handoffToast, setHandoffToast] = React.useState(null);
+  const [recapOpen, setRecapOpen] = React.useState(false);
+  const [recapExpanded, setRecapExpanded] = React.useState(false);
+  const [recapAwayMinutes, setRecapAwayMinutes] = React.useState(0);
+  const [recapData, setRecapData] = React.useState({ now: '', next: '' });
   const hovered = React.useRef(false);
   const memo = React.useRef(null);
   const seenSnapshot = React.useRef(null);
-  const lastHandoffId = React.useRef(null);
   const dockBtnRef = React.useRef(null);
+  const feedStateRef = React.useRef(feedState);
+  feedStateRef.current = feedState;
+  const sessionIdRef = React.useRef(sessionId);
+  sessionIdRef.current = sessionId;
 
   React.useEffect(() => {
     const sync = () => setFeedState(feed.getState());
@@ -239,6 +243,100 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, se
     sync();
     return unsubscribe;
   }, [feed]);
+
+  const loadAndShowRecap = React.useCallback(async ({ awayMinutes = 0, expanded = false } = {}) => {
+    setOverlayOpen(false);
+    setRecapAwayMinutes(awayMinutes);
+    setRecapExpanded(Boolean(expanded));
+    setRecapOpen(true);
+    try {
+      const ov = await api?.getOverlayState?.({ ...(sessionIdRef.current ? { sessionId: sessionIdRef.current } : {}) });
+      const pr = ov?.v3Ledger?.progressRecap;
+      if (ov?.v3Ledger) {
+        setRecapData({ now: pr?.now || '', next: pr?.next || '' });
+      }
+    } catch {
+      // Keep fallback strings when state fetch fails.
+    }
+  }, [api]);
+
+  // Trigger Recap capsule when returning after >= 3 min away on a substantive session.
+  React.useEffect(() => {
+    if (!recapTracker || typeof recapTracker.subscribe !== 'function') return undefined;
+    const maybeShow = (mins) => {
+      if (mins < 3) return;
+      const snap = feedStateRef.current?.snapshot;
+      if (typeof ovSessionHasSubstantiveConversation === 'function'
+        && !ovSessionHasSubstantiveConversation(snap, sessionIdRef.current)) {
+        return;
+      }
+      loadAndShowRecap({ awayMinutes: mins, expanded: false });
+    };
+    const pendingMins = recapTracker.getAwayMinutes?.() || 0;
+    if (pendingMins >= 3) maybeShow(pendingMins);
+    return recapTracker.subscribe(maybeShow);
+  }, [recapTracker, loadAndShowRecap]);
+
+  // Intercept `/recap` command in the composer input (without sending to the model).
+  React.useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    const findComposerRoot = () => {
+      let cur = dockBtnRef.current?.parentElement || null;
+      while (cur && cur !== document.body) {
+        if (cur.querySelector?.('[contenteditable], textarea')) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+    const readEditorText = (el) => {
+      if (!el) return '';
+      if (el.isContentEditable) return String(el.textContent || '');
+      return String(el.value || '');
+    };
+    const clearEditor = (el) => {
+      if (!el) return;
+      if (el.isContentEditable) {
+        el.textContent = '';
+      } else {
+        const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
+        if (setter) setter.call(el, '');
+        else el.value = '';
+      }
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    const onKeyDown = (e) => {
+      if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+      const root = findComposerRoot();
+      if (!root || !root.contains(e.target)) return;
+      const editor = e.target.matches?.('[contenteditable], textarea') ? e.target : root.querySelector('[contenteditable], textarea');
+      if (!editor) return;
+      if (readEditorText(editor).trim().toLowerCase() !== '/recap') return;
+      e.preventDefault();
+      e.stopPropagation();
+      clearEditor(editor);
+      loadAndShowRecap({ awayMinutes: 0, expanded: true });
+    };
+    const onClickCapture = (e) => {
+      const btn = e.target?.closest?.('button');
+      if (!btn || btn === dockBtnRef.current) return;
+      const root = findComposerRoot();
+      if (!root || !root.contains(btn)) return;
+      const editor = root.querySelector?.('[contenteditable], textarea');
+      if (!editor || readEditorText(editor).trim().toLowerCase() !== '/recap') return;
+      if (btn.type === 'submit' || /send|发送/i.test(btn.getAttribute('aria-label') || btn.textContent || '')) {
+        e.preventDefault();
+        e.stopPropagation();
+        clearEditor(editor);
+        loadAndShowRecap({ awayMinutes: 0, expanded: true });
+      }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    document.addEventListener('click', onClickCapture, true);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown, true);
+      document.removeEventListener('click', onClickCapture, true);
+    };
+  }, [loadAndShowRecap]);
 
   // Another session in this composer: start over silently.
   React.useEffect(() => {
@@ -256,18 +354,6 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, se
     if (!snapshot || snapshot === seenSnapshot.current) return;
     seenSnapshot.current = snapshot;
     const now = Date.now();
-    if (typeof ovDetectHandoffToast === 'function') {
-      const detected = ovDetectHandoffToast({
-        snapshot,
-        lastSeenId: lastHandoffId.current,
-        now,
-        fallbackName: tRef.current('overlay.defaultProject'),
-      });
-      if (detected) {
-        lastHandoffId.current = detected.id;
-        setHandoffToast(detected);
-      }
-    }
     const observed = dockObserve(memo.current, snapshot, { t: tRef.current, currentSessionId: sessionId || null, now });
     memo.current = observed.memo;
     if (observed.flash) setFlashUntil(now + DOCK_SHOW_MS);
@@ -295,30 +381,19 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, se
     return () => clearTimeout(timer);
   }, [dwell, flashUntil]);
 
-  // Auto-hide the 4-second handoff light toast pill.
-  React.useEffect(() => {
-    if (!handoffToast) return undefined;
-    const ms = typeof HANDOFF_TOAST_MS === 'number' ? HANDOFF_TOAST_MS : 4000;
-    const timer = setTimeout(() => setHandoffToast(null), ms);
-    return () => clearTimeout(timer);
-  }, [handoffToast]);
-
   const now = Date.now();
   const view = dockView(t, { snapshot: feedState.snapshot, currentSessionId: sessionId || null, failures: feedState.failures, now, dwell, lastTrigger, flashUntil });
   if (view.hidden) return null;
 
   const toggleOverlay = () => {
-    setHandoffToast(null);
-    setHighlightHandoffId(null);
+    setRecapOpen(false);
     setOverlayTargetProjectId(null);
-    setOverlayTab('overview');
     setOverlayOpen((prev) => !prev);
   };
-  const openOverlay = (targetTab = 'overview', handoffId = null, targetProjectId = null) => {
-    setHandoffToast(null);
-    setHighlightHandoffId(handoffId);
-    setOverlayTargetProjectId(targetProjectId || null);
-    setOverlayTab(targetTab);
+  const openOverlayFromCapsule = () => {
+    setRecapOpen(false);
+    recapTracker?.clearAway?.();
+    setOverlayTargetProjectId(null);
     setOverlayOpen(true);
   };
   const openSettings = () => {
@@ -374,23 +449,33 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, se
       h('span', { key: view.label, className: 'slate-dock-text', 'aria-hidden': 'true' }, view.label)
     ),
     h('span', { className: 'slate-sr', role: 'status', 'aria-live': 'polite' }, announce),
-    !overlayOpen && typeof SlateHandoffToast === 'function'
-      ? h(SlateHandoffToast, {
-          toast: handoffToast,
+    !overlayOpen && typeof SlateRecapCapsule === 'function'
+      ? h(SlateRecapCapsule, {
+          open: recapOpen,
+          awayMinutes: recapAwayMinutes,
+          expanded: recapExpanded,
+          recapNow: recapData.now,
+          recapNext: recapData.next,
+          onToggleExpand: () => setRecapExpanded((prev) => !prev),
+          onOpenLedger: openOverlayFromCapsule,
+          onClose: () => {
+            setRecapOpen(false);
+            recapTracker?.clearAway?.();
+          },
+          anchorRef: dockBtnRef,
+          locale,
           t,
-          onClick: () => openOverlay('overview', handoffToast?.id || null, handoffToast?.projectId || null),
         })
       : null,
     typeof SlateStatusOverlay === 'function'
       ? h(SlateStatusOverlay, {
           open: overlayOpen,
-          initialTab: overlayTab,
           initialProjectId: overlayTargetProjectId,
-          highlightHandoffId,
           onClose: () => {
             setOverlayOpen(false);
             setOverlayTargetProjectId(null);
           },
+          onJumpSession: openSession,
           onOpenSettings: openSettings,
           sessionId,
           feedState,
@@ -422,7 +507,7 @@ function dictionariesWithPrefix(prefix) {
 }
 
 /** `conversation.composer.dock`, order 0: after Mem0 (-1) and Strata (-0.5). */
-function mountSlateDock(ctx, { feed, api, openSession, getLocale, subscribeLocale }) {
+function mountSlateDock(ctx, { feed, api, openSession, getLocale, subscribeLocale, recapTracker }) {
   mountSlateStyles(ctx, 'dsh-slate/dock.css', typeof DOCK_CSS === 'string' ? DOCK_CSS : '', 'dsh-slate: dock and settings styles');
   try {
     const localeService = ctx.get?.('locale');
@@ -437,7 +522,7 @@ function mountSlateDock(ctx, { feed, api, openSession, getLocale, subscribeLocal
       ctx.slots.inject('conversation.composer.dock', () =>
         ctx.slots.register(
           { name: 'conversation.composer.dock', id: DOCK_SLOT_ID, order: 0, locale: DOCK_LOCALE_NS },
-          (props) => h(SlateDock, { ctx, feed, api, openSession, getLocale, subscribeLocale, sessionId: props?.sessionId })
+          (props) => h(SlateDock, { ctx, feed, api, openSession, getLocale, subscribeLocale, recapTracker, sessionId: props?.sessionId })
         )
       ),
     'dsh-slate: composer dock'

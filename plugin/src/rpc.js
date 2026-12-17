@@ -13,6 +13,7 @@
  */
 
 import { basename, dirname, posix, win32 } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createSingleFlight } from './single-flight.js';
 import { DEFAULT_SETTINGS, snapshotSettings } from './settings.js';
 import { archivedSessionIds, getLiveSession, listHostSessions } from './discovery.js';
@@ -24,7 +25,7 @@ import { learnedRuleId, userRuleId, validateRule } from './rules/schema.js';
 import { sessionWorkingDirectory } from './vendor/project-scope.js';
 import { buildDecisionSetupPrompt, listAssistWorkspaces } from './dispatch.js';
 import { isProjectId } from './store.js';
-import { sanitizeExternalEdits } from './docs/managed-store.js';
+import { detectVetoText, sanitizeExternalEdits } from './docs/managed-store.js';
 import { resolveWorkspaceRepoRoot } from './docs/repo-docs.js';
 import { emitDecisionSuperseded, sanitizeExportText } from './slate-context.js';
 import { interopContracts, parseArchiveRef, promoteRuleToMem0, readStrataArchive } from './interop.js';
@@ -1087,17 +1088,28 @@ export function createEngineEndpoints(engine) {
 
   function buildVisibleCwdsByPid() {
     const out = new Map();
-    if (!engine.index) {
-      out._sortedRecs = [];
-      return out;
-    }
-    const sorted = [...engine.index.values()]
-      .filter((rec) => rec && !rec.hidden && rec.cwd && rec.projectId)
-      .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0));
+    const sorted = engine.index
+      ? [...engine.index.values()]
+          .filter((rec) => rec && !rec.hidden && rec.cwd && rec.projectId)
+          .sort((a, b) => (engine.index.activityOf?.(b) || 0) - (engine.index.activityOf?.(a) || 0))
+      : [];
     for (const rec of sorted) {
       const list = out.get(rec.projectId);
       if (list) list.push(rec.cwd);
       else out.set(rec.projectId, [rec.cwd]);
+    }
+    if (engine.workspaceCwdsByProject instanceof Map) {
+      for (const [pid, set] of engine.workspaceCwdsByProject.entries()) {
+        for (const wsCwd of set || []) {
+          if (!wsCwd) continue;
+          const list = out.get(pid);
+          if (list) {
+            if (!list.includes(wsCwd)) list.push(wsCwd);
+          } else {
+            out.set(pid, [wsCwd]);
+          }
+        }
+      }
     }
     out._sortedRecs = sorted;
     return out;
@@ -1221,15 +1233,289 @@ export function createEngineEndpoints(engine) {
     return disambiguateProjectEntries(raw);
   }
 
+  function buildV3Ledger({
+    projectId,
+    projectName,
+    state,
+    snap,
+    effectiveDoc,
+    effectiveRules,
+    promotedMap,
+    privateNames,
+    allRulePrivateList,
+    trioContracts,
+    projSessions: providedProjSessions = null,
+    currentSessionId = '',
+  }) {
+    const foldsRaw = Array.isArray(state?.folds) && state.folds.length > 0
+      ? state.folds
+      : (Array.isArray(snap?.folds) ? snap.folds : []);
+    const strataFolds = foldsRaw
+      .filter(Boolean)
+      .map((f) => ({
+        foldId: safeOverlayId(f.foldId, 80) || 'fold',
+        sessionId: safeOverlayId(f.sessionId, 120) || '',
+        tier: Number.isInteger(f.tier) && f.tier > 0 ? f.tier : 1,
+        topic: cleanOverlayText(f.topic || '', 120, privateNames),
+        summary: cleanOverlayText(f.summary || '', 500, privateNames),
+        bullets: Array.isArray(f.bullets)
+          ? f.bullets.map((b) => cleanOverlayText(b, 200, privateNames)).filter(Boolean).slice(0, 6)
+          : [],
+        archiveRef: typeof f.archiveRef === 'string' && parseArchiveRef(f.archiveRef) ? f.archiveRef : null,
+        createdAt: typeof f.createdAt === 'string' ? f.createdAt : '',
+        at: typeof f.at === 'number' && Number.isFinite(f.at) ? f.at : 0,
+      }))
+      .sort((a, b) => (b.at || 0) - (a.at || 0));
+    const latestFold = strataFolds[0] || null;
+    const foldById = new Map(strataFolds.map((f) => [f.foldId, f]));
+    const localRuleIds = new Set((Array.isArray(state?.rules) ? state.rules : []).map((r) => r?.id).filter(Boolean));
+    const localDocIdsBySec = {
+      spec: new Set((Array.isArray(state?.doc?.spec) ? state.doc.spec : []).map((d) => d?.id).filter(Boolean)),
+      decision: new Set((Array.isArray(state?.doc?.decision) ? state.doc.decision : []).map((d) => d?.id).filter(Boolean)),
+      context: new Set((Array.isArray(state?.doc?.context) ? state.doc.context : []).map((d) => d?.id).filter(Boolean)),
+    };
+
+    const memories = [];
+    const seenMemoryTexts = new Set();
+    for (const r of [...(effectiveRules || [])].reverse()) {
+      if (!r || r.active === false) continue;
+      const text = cleanOverlayText(r.text, 300, allRulePrivateList);
+      if (!text) continue;
+      const normKey = text.toLowerCase();
+      if (seenMemoryTexts.has(normKey)) continue;
+      seenMemoryTexts.add(normKey);
+      const refFoldId = (typeof r.foldId === 'string' && r.foldId) || (typeof r.strataRef === 'string' && r.strataRef) || '';
+      const linkedFold = refFoldId ? foldById.get(refFoldId) || null : null;
+      memories.push({
+        id: safeOverlayId(r.id, 80) || `mem_${memories.length}`,
+        text,
+        veto: typeof r.veto === 'boolean' ? r.veto : detectVetoText(text),
+        global: Boolean(promotedMap?.[r.id] && promotedMap[r.id].promoteStatus !== 'queued'),
+        strataRef: linkedFold?.foldId || (refFoldId || null),
+        archiveRef: linkedFold?.archiveRef || null,
+        sourceKind: 'rule',
+        readonlyFromRepoDocs: Boolean(snap?.docsDetected && !localRuleIds.has(r.id)),
+        digest: ovTextDigest(text),
+        createdAt: typeof r.createdAt === 'number' ? r.createdAt : 0,
+      });
+    }
+    for (const sec of ['spec', 'decision', 'context']) {
+      const list = Array.isArray(effectiveDoc?.[sec]) ? effectiveDoc[sec] : [];
+      for (const it of [...list].reverse()) {
+        if (!it || it.status === 'superseded') continue;
+        const text = cleanOverlayText(it.text, 300, privateNames);
+        if (!text) continue;
+        const normKey = text.toLowerCase();
+        if (seenMemoryTexts.has(normKey)) continue;
+        seenMemoryTexts.add(normKey);
+        const refFoldId = (typeof it.foldId === 'string' && it.foldId) || (typeof it.strataRef === 'string' && it.strataRef) || '';
+        const linkedFold = refFoldId ? foldById.get(refFoldId) || null : null;
+        memories.push({
+          id: safeOverlayId(it.id, 80) || `doc_${sec}_${memories.length}`,
+          text,
+          veto: detectVetoText(text),
+          global: false,
+          strataRef: linkedFold?.foldId || (refFoldId || null),
+          archiveRef: linkedFold?.archiveRef || null,
+          sourceKind: 'doc',
+          docSection: sec,
+          readonlyFromRepoDocs: Boolean(snap?.docsDetected && !localDocIdsBySec[sec].has(it.id)),
+          digest: ovTextDigest(text),
+          createdAt: typeof it.createdAt === 'number' ? it.createdAt : 0,
+        });
+      }
+    }
+
+    const todosRaw = Array.isArray(state?.todos) && state.todos.length > 0
+      ? state.todos
+      : (Array.isArray(snap?.todos) ? snap.todos : []);
+    const todos = todosRaw
+      .filter(Boolean)
+      .map((td) => ({
+        id: safeOverlayId(td.id, 80) || `td_${Math.random().toString(36).slice(2, 8)}`,
+        text: cleanOverlayText(td.text, 240, privateNames),
+        done: Boolean(td.done),
+        createdAt: typeof td.createdAt === 'number' ? td.createdAt : 0,
+        updatedAt: typeof td.updatedAt === 'number' ? td.updatedAt : 0,
+      }))
+      .filter((td) => td.text);
+
+    const activeProg = (Array.isArray(effectiveDoc?.progress) ? effectiveDoc.progress : [])
+      .filter((p) => p && p.status !== 'superseded');
+    const latestProg = activeProg[activeProg.length - 1] || null;
+    const latestHandoff = Array.isArray(state?.handoffs) && state.handoffs.length > 0
+      ? state.handoffs[state.handoffs.length - 1]
+      : null;
+
+    let sessionBestNow = '';
+    const rawProjSessions = Array.isArray(providedProjSessions)
+      ? providedProjSessions
+      : (engine.index
+        ? [...engine.index.values()].filter((rec) => rec && !rec.hidden && rec.projectId === projectId)
+        : []);
+    const projSessions = [...rawProjSessions].sort(
+      (a, b) => (b.lastEventAt || b.updatedAt || 0) - (a.lastEventAt || a.updatedAt || 0),
+    );
+    const activeRec = (currentSessionId && projSessions.find((s) => s.id === currentSessionId)) || projSessions[0] || null;
+    if (activeRec?.progress) {
+      sessionBestNow = cleanOverlayText(activeRec.progress, 200, privateNames);
+    }
+
+    const recapNow = cleanOverlayText(
+      (latestFold && (latestFold.summary || latestFold.topic))
+      || (latestProg && latestProg.text)
+      || sessionBestNow
+      || (latestHandoff?.items?.[0]?.text)
+      || '',
+      240,
+      privateNames,
+    );
+    const firstOpenTodo = todos.find((td) => !td.done);
+    const recapNext = firstOpenTodo
+      ? cleanOverlayText(firstOpenTodo.text, 200, privateNames)
+      : cleanOverlayText(latestHandoff?.items?.find((it) => it.section === 'issue')?.text || '', 200, privateNames);
+
+    // 100% certain multi-session state only: another visible session awaiting approval/question or just finished.
+    let pendingSession = null;
+    const tNow = now();
+    for (const s of projSessions) {
+      if (currentSessionId && s.id === currentSessionId) continue;
+      const st = typeof engine.effectiveState === 'function' ? engine.effectiveState(s) : s.state;
+      const title = cleanOverlayText(s.eventTitle || s.listTitle || s.firstUserText || '', 60, privateNames);
+      if (st === 'approval' || st === 'question') {
+        pendingSession = {
+          sessionId: s.id,
+          title,
+          kind: st,
+        };
+        break;
+      }
+      if (st === 'done' && !pendingSession) {
+        const doneAt = Number(s.doneAt || s.lastEventAt || 0);
+        if (doneAt > 0 && tNow - doneAt <= 120_000) {
+          pendingSession = {
+            sessionId: s.id,
+            title,
+            kind: 'done',
+          };
+        }
+      }
+    }
+
+    const trioActive = Boolean(
+      (trioContracts?.strataBudget?.state && trioContracts.strataBudget.state !== 'off')
+      || (trioContracts?.strataArchive?.state && trioContracts.strataArchive.state !== 'off')
+      || (trioContracts?.mem0Context?.state && trioContracts.mem0Context.state !== 'off')
+      || (trioContracts?.mem0Sync?.state && trioContracts.mem0Sync.state !== 'off')
+    );
+
+    const summaryLines = [
+      projectName || projectId,
+      '',
+      recapNow ? `- ${recapNow}` : '',
+      recapNext ? `- ${recapNext}` : '',
+      ...memories.map((m) => `- ${m.text}${m.global && trioActive ? ' (global)' : ''}`),
+      ...todos.filter((td) => !td.done).map((td) => `- [ ] ${td.text}`),
+    ].filter((l, i, arr) => !(l === '' && arr[i - 1] === ''));
+
+    return {
+      projectId,
+      projectName: projectName || projectId,
+      sessionCount: projSessions.length,
+      hasActiveSession: projSessions.length > 0,
+      hasSubstantiveSession: Boolean(activeRec && (activeRec.turn >= 1 || activeRec.live || activeRec.firstUserText || (activeRec.lastEventAt || 0) > 0)),
+      progressRecap: {
+        now: recapNow,
+        next: recapNext,
+        strataRef: latestFold?.foldId || null,
+        archiveRef: latestFold?.archiveRef || null,
+        updatedAt: Math.max(latestFold?.at || 0, state?.meta?.progressUpdatedAt || 0, activeRec?.lastEventAt || 0),
+      },
+      memories,
+      todos,
+      strataFolds,
+      pendingSession,
+      briefEnabled: state?.meta?.briefEnabled === true,
+      trioActive,
+      summaryPlainText: summaryLines.join('\n').trim(),
+    };
+  }
+
+  function formatReadOnlyBriefMarkdown({ projectName, ledger, updatedIso }) {
+    const lines = [
+      `# ${projectName || 'Slate Project Brief'}`,
+      '',
+      `> Read-only snapshot exported by DSH-Slate (${updatedIso}).`,
+      '',
+      '## Progress Recap',
+      ledger?.progressRecap?.now ? `- ${ledger.progressRecap.now}` : '- Ready to continue.',
+      ...(ledger?.progressRecap?.next ? [`- Next: ${ledger.progressRecap.next}`] : []),
+      '',
+      '## Project Memory',
+      ...(ledger?.memories?.length
+        ? ledger.memories.map((m) => `- ${m.veto ? '[Constraint] ' : ''}${m.text}${m.global ? ' (synced to Mem0)' : ''}`)
+        : ['- None recorded yet.']),
+      '',
+      '## Todos',
+      ...(ledger?.todos?.length
+        ? ledger.todos.map((td) => `- [${td.done ? 'x' : ' '}] ${td.text}`)
+        : ['- None']),
+      '',
+    ];
+    return lines.join('\n');
+  }
+
+  async function syncBriefForProject(projectId, opts = {}) {
+    if (!engine.managedStore || typeof engine.managedStore.syncBriefIfEnabled !== 'function') return;
+    const state = await engine.managedStore.readProject(projectId);
+    if (!state?.meta?.briefEnabled) return;
+    const snap = engine.managedStore.getSnapshot(projectId);
+    const cwdsByPid = buildVisibleCwdsByPid();
+    const repoRoot = resolveProjectRepoRoot(projectId, state, snap, { cwdsByPid });
+    if (!repoRoot) return;
+    const { privateNames, allRulePrivateList } = await collectRulePrivacyContext(projectId, state.meta, { cwdsByPid });
+    const display = await resolveProjectDisplayEntries([projectId], { getCwdsByPid: () => cwdsByPid });
+    const projectName = display[0]?.name || projectId;
+    const ledger = buildV3Ledger({
+      projectId,
+      projectName,
+      state,
+      snap,
+      effectiveDoc: snap?.docsDetected && snap?.doc ? snap.doc : state.doc,
+      effectiveRules: snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : state.rules,
+      promotedMap: state.meta?.promotedMem0Rules || {},
+      privateNames,
+      allRulePrivateList,
+      trioContracts: safeTrioContracts(),
+      currentSessionId: opts.currentSessionId || '',
+    });
+    const md = formatReadOnlyBriefMarkdown({
+      projectName,
+      ledger,
+      updatedIso: new Date(now()).toISOString(),
+    });
+    await engine.managedStore.syncBriefIfEnabled(projectId, md, repoRoot).catch(() => {});
+  }
+
   async function getOverlayStateHandler(payload) {
     if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
     const body = requirePayloadObject(payload);
     const settings = engine.getSettings ? engine.getSettings() : DEFAULT_SETTINGS;
+    if (typeof engine.refreshHostWorkspaces === 'function') {
+      await engine.refreshHostWorkspaces().catch(() => []);
+    }
+    const currentSessionId = typeof body.sessionId === 'string' ? body.sessionId.trim() : '';
     let projectId = '';
     if (body.projectId !== undefined) {
       projectId = requireM1Project(body.projectId);
     }
     const projectIds = knownProjectIdsSet();
+    if (!projectId && currentSessionId && engine.index) {
+      const curRec = engine.index.get(currentSessionId);
+      if (curRec?.projectId && isProjectId(curRec.projectId) && projectIds.has(curRec.projectId)) {
+        projectId = curRec.projectId;
+      }
+    }
     if (!projectId) {
       for (const pid of projectIds) {
         if (engine.managedStore.isManaged(pid)) {
@@ -1250,12 +1536,31 @@ export function createEngineEndpoints(engine) {
       storedProjCache,
       getCwdsByPid,
     });
-    const projectsList = displayEntries.map(({ projectId: pid, name }) => ({
-      projectId: pid,
-      name,
-      managed: engine.managedStore.isManaged(pid),
-      autonomy: engine.managedStore.getAutonomy(pid, settings.autonomyLevel || 'default'),
-    }));
+    const sessionCountByPid = new Map();
+    const sessionsByPid = new Map();
+    if (engine.index) {
+      for (const rec of engine.index.values()) {
+        if (!rec || rec.hidden || !rec.projectId) continue;
+        sessionCountByPid.set(rec.projectId, (sessionCountByPid.get(rec.projectId) || 0) + 1);
+        let arr = sessionsByPid.get(rec.projectId);
+        if (!arr) {
+          arr = [];
+          sessionsByPid.set(rec.projectId, arr);
+        }
+        arr.push(rec);
+      }
+    }
+    const projectsList = displayEntries.map(({ projectId: pid, name }) => {
+      const sc = sessionCountByPid.get(pid) || 0;
+      return {
+        projectId: pid,
+        name,
+        managed: engine.managedStore.isManaged(pid),
+        autonomy: engine.managedStore.getAutonomy(pid, settings.autonomyLevel || 'default'),
+        sessionCount: sc,
+        hasActiveSession: sc > 0,
+      };
+    });
     const trioContracts = safeTrioContracts();
     if (!projectId) {
       return {
@@ -1322,6 +1627,21 @@ export function createEngineEndpoints(engine) {
       const cleanRec = sanitizePromotedRecord(rec);
       if (cleanRec) sanitizedPromotedMem0Rules[rid] = cleanRec;
     }
+    const currentDisplayName = displayEntries.find((d) => d.projectId === projectId)?.name || projectId;
+    const v3Ledger = buildV3Ledger({
+      projectId,
+      projectName: currentDisplayName,
+      state,
+      snap,
+      effectiveDoc,
+      effectiveRules,
+      promotedMap: sanitizedPromotedMem0Rules,
+      privateNames,
+      allRulePrivateList,
+      trioContracts,
+      projSessions: sessionsByPid.get(projectId) || [],
+      currentSessionId,
+    });
     return {
       projectId,
       managed: engine.managedStore.isManaged(projectId),
@@ -1347,7 +1667,163 @@ export function createEngineEndpoints(engine) {
       trioContracts,
       conflicts,
       projects: projectsList,
+      v3Ledger,
     };
+  }
+
+  async function inspectStrataArchiveHandler(payload) {
+    if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+    const body = requirePayloadObject(payload);
+    const projectId = requireM1Project(body.projectId);
+    const rawRef = requireNonEmptyString(body.archiveRef, 'archiveRef');
+    const parsed = parseArchiveRef(rawRef);
+    if (!parsed) {
+      return { ok: false, status: 'invalid-ref' };
+    }
+    const state = await engine.managedStore.readProject(projectId);
+    const snap = engine.managedStore.getSnapshot(projectId);
+    const liveSession = engine.ctx?.get?.('sessions')?.get?.(parsed.sessionId);
+    const ownerCandidates = [
+      engine.index?.get?.(parsed.sessionId)?.projectId,
+      liveSession?.projectId,
+      engine.identity?.peekIdentity
+        ? engine.identity.peekIdentity({ session: liveSession, sessionId: parsed.sessionId })?.projectId
+        : '',
+    ];
+    let resolvedSessionOwner = '';
+    for (const rawOwner of ownerCandidates) {
+      if (!rawOwner) continue;
+      const canonical = engine.managedStore.resolveId?.(rawOwner) || rawOwner;
+      if (canonical && canonical !== projectId) {
+        return { ok: false, status: 'forbidden' };
+      }
+      if (canonical === projectId) {
+        resolvedSessionOwner = canonical;
+      }
+    }
+    if (!resolvedSessionOwner && typeof engine.managedStore.findSessionProject === 'function') {
+      const otherStoreOwner = engine.managedStore.findSessionProject(parsed.sessionId, parsed.ref, projectId);
+      if (otherStoreOwner && otherStoreOwner !== projectId) {
+        return { ok: false, status: 'forbidden' };
+      }
+    }
+    if (!resolvedSessionOwner) {
+      const hasSessionInState = (st) => Boolean(
+        st
+        && ((st.handoffs || []).some((h) => h && (h.sessionId === parsed.sessionId || h.archiveRef === parsed.ref))
+          || (st.folds || []).some((f) => f && (f.sessionId === parsed.sessionId || f.archiveRef === parsed.ref))
+          || (st.doc?.progress || []).some((it) => it && (it.sessionId === parsed.sessionId || it.archiveRef === parsed.ref))
+          || (st.edits || []).some((e) => e && e.sessionId === parsed.sessionId)
+          || (st.injections || []).some((inj) => inj && inj.sessionId === parsed.sessionId))
+      );
+      for (const otherPid of knownProjectIdsSet()) {
+        const canonicalOther = engine.managedStore.resolveId?.(otherPid) || otherPid;
+        if (!canonicalOther || canonicalOther === projectId) continue;
+        const otherSnap = engine.managedStore.getSnapshot(canonicalOther)
+          || await engine.managedStore.readProject(canonicalOther).catch(() => null);
+        if (hasSessionInState(otherSnap)) {
+          return { ok: false, status: 'forbidden' };
+        }
+      }
+    }
+    const hasLinkedProgress = (state.doc?.progress || []).some((it) => it && it.archiveRef === parsed.ref)
+      || (snap?.doc?.progress || []).some((it) => it && it.archiveRef === parsed.ref)
+      || (state.folds || []).some((f) => f && f.archiveRef === parsed.ref);
+    const hasLinkedHandoff = (state.handoffs || []).some((h) => h && h.archiveRef === parsed.ref);
+    const sessionBelongsToProject = resolvedSessionOwner === projectId;
+    if (!hasLinkedProgress && !hasLinkedHandoff && !sessionBelongsToProject) {
+      return { ok: false, status: 'forbidden' };
+    }
+    return readStrataArchive(engine.ctx, parsed.ref, { maxChars: 12_000 });
+  }
+
+  async function promoteRuleToMem0Handler(payload) {
+    if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+    const body = requirePayloadObject(payload);
+    const projectId = requireM1Project(body.projectId);
+    const ruleId = requireNonEmptyString(body.ruleId, 'ruleId');
+    const expectedTextDigest = requireNonEmptyString(body.expectedTextDigest, 'expectedTextDigest');
+    if (body.confirmedByUser !== true) {
+      return { ok: false, reason: 'unconfirmed' };
+    }
+
+    const flightKey = `${projectId}:${ruleId}:${expectedTextDigest}`;
+    return promoteFlight.run(flightKey, async () => {
+      const state = await engine.managedStore.readProject(projectId);
+      const snap = engine.managedStore.getSnapshot(projectId);
+      const effectiveRules = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : (state.rules || []);
+      const rule = effectiveRules.find((r) => r && r.id === ruleId);
+      if (!rule || !rule.text) {
+        return { ok: false, reason: 'rule-not-found' };
+      }
+      if (rule.active === false) {
+        return { ok: false, reason: 'rule-inactive' };
+      }
+      const recurringGroups = typeof engine.managedStore.findRecurringRules === 'function'
+        ? engine.managedStore.findRecurringRules(projectId)
+        : [];
+      const recurring = recurringGroups.find((g) => g.sourceProjects?.some((p) => p.projectId === projectId && p.ruleId === ruleId)) || null;
+      const snapCache = new Map();
+      snapCache.set(projectId, snap);
+      const { privateNames, allRulePrivateList: recurringNames } = await collectRulePrivacyContext(projectId, state.meta, {
+        snapCache,
+        recurringGroups,
+      });
+      const cleanText = cleanOverlayText(rule.text, 500, privateNames);
+      const cleanRecurringText = cleanOverlayText(rule.text, 500, recurringNames);
+      if (ovTextDigest(cleanText) !== expectedTextDigest && ovTextDigest(cleanRecurringText) !== expectedTextDigest) {
+        return { ok: false, reason: 'rule-text-mismatch' };
+      }
+
+      const existingPromoted = state.meta?.promotedMem0Rules?.[rule.id];
+      if (
+        existingPromoted
+        && existingPromoted.promoteStatus !== 'queued'
+        && (!existingPromoted.textDigest || existingPromoted.textDigest === expectedTextDigest)
+      ) {
+        return {
+          ok: true,
+          event: existingPromoted.event || 'DEDUP',
+          ruleId: rule.id,
+          idempotent: true,
+        };
+      }
+
+      const sourceProjects = recurring?.sourceProjects?.length
+        ? recurring.sourceProjects.map((p) => p.projectId)
+        : [projectId];
+
+      const res = await promoteRuleToMem0(engine.ctx, {
+        ruleId: rule.id,
+        text: cleanRecurringText,
+        sourceProjects,
+        confirmedByUser: true,
+        at: now(),
+      });
+      if (!res.ok) {
+        return res;
+      }
+      try {
+        if (typeof engine.managedStore.markRulePromotedToMem0 === 'function') {
+          await engine.managedStore.markRulePromotedToMem0(projectId, rule.id, res, sourceProjects, expectedTextDigest);
+        }
+        engine.hub?.markDirty?.();
+        engine.hub?.flushNow?.();
+      } catch {
+        return {
+          ok: false,
+          remotePromoted: true,
+          event: res.event,
+          reason: 'promoted-local-save-failed',
+          ruleId: rule.id,
+        };
+      }
+      return {
+        ...res,
+        ruleId: rule.id,
+        promoteStatus: res.event === 'QUEUED' ? 'queued' : 'synced',
+      };
+    });
   }
 
   return {
@@ -2527,160 +3003,9 @@ export function createEngineEndpoints(engine) {
       };
     },
 
-    async inspectStrataArchive(payload) {
-      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const body = requirePayloadObject(payload);
-      const projectId = requireM1Project(body.projectId);
-      const rawRef = requireNonEmptyString(body.archiveRef, 'archiveRef');
-      const parsed = parseArchiveRef(rawRef);
-      if (!parsed) {
-        return { ok: false, status: 'invalid-ref' };
-      }
-      // P1-3: Unconditionally reject if sessionId is known to belong to another project,
-      // even when editable docs/PROGRESS.md contains a crafted archiveRef.
-      const state = await engine.managedStore.readProject(projectId);
-      const snap = engine.managedStore.getSnapshot(projectId);
-      const liveSession = engine.ctx?.get?.('sessions')?.get?.(parsed.sessionId);
-      const ownerCandidates = [
-        engine.index?.get?.(parsed.sessionId)?.projectId,
-        liveSession?.projectId,
-        engine.identity?.peekIdentity
-          ? engine.identity.peekIdentity({ session: liveSession, sessionId: parsed.sessionId })?.projectId
-          : '',
-      ];
-      let resolvedSessionOwner = '';
-      for (const rawOwner of ownerCandidates) {
-        if (!rawOwner) continue;
-        const canonical = engine.managedStore.resolveId?.(rawOwner) || rawOwner;
-        if (canonical && canonical !== projectId) {
-          return { ok: false, status: 'forbidden' };
-        }
-        if (canonical === projectId) {
-          resolvedSessionOwner = canonical;
-        }
-      }
-      if (!resolvedSessionOwner && typeof engine.managedStore.findSessionProject === 'function') {
-        const otherStoreOwner = engine.managedStore.findSessionProject(parsed.sessionId, parsed.ref, projectId);
-        if (otherStoreOwner && otherStoreOwner !== projectId) {
-          return { ok: false, status: 'forbidden' };
-        }
-      }
-      if (!resolvedSessionOwner) {
-        const hasSessionInState = (st) => Boolean(
-          st
-          && ((st.handoffs || []).some((h) => h && (h.sessionId === parsed.sessionId || h.archiveRef === parsed.ref))
-            || (st.doc?.progress || []).some((it) => it && (it.sessionId === parsed.sessionId || it.archiveRef === parsed.ref))
-            || (st.edits || []).some((e) => e && e.sessionId === parsed.sessionId)
-            || (st.injections || []).some((inj) => inj && inj.sessionId === parsed.sessionId))
-        );
-        for (const otherPid of knownProjectIdsSet()) {
-          const canonicalOther = engine.managedStore.resolveId?.(otherPid) || otherPid;
-          if (!canonicalOther || canonicalOther === projectId) continue;
-          const otherSnap = engine.managedStore.getSnapshot(canonicalOther)
-            || await engine.managedStore.readProject(canonicalOther).catch(() => null);
-          if (hasSessionInState(otherSnap)) {
-            return { ok: false, status: 'forbidden' };
-          }
-        }
-      }
-      const hasLinkedProgress = (state.doc?.progress || []).some((it) => it && it.archiveRef === parsed.ref)
-        || (snap?.doc?.progress || []).some((it) => it && it.archiveRef === parsed.ref);
-      const hasLinkedHandoff = (state.handoffs || []).some((h) => h && h.archiveRef === parsed.ref);
-      const sessionBelongsToProject = resolvedSessionOwner === projectId;
-      if (!hasLinkedProgress && !hasLinkedHandoff && !sessionBelongsToProject) {
-        return { ok: false, status: 'forbidden' };
-      }
-      return readStrataArchive(engine.ctx, parsed.ref, { maxChars: 12_000 });
-    },
+    inspectStrataArchive: inspectStrataArchiveHandler,
 
-    async promoteRuleToMem0(payload) {
-      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const body = requirePayloadObject(payload);
-      const projectId = requireM1Project(body.projectId);
-      const ruleId = requireNonEmptyString(body.ruleId, 'ruleId');
-      const expectedTextDigest = requireNonEmptyString(body.expectedTextDigest, 'expectedTextDigest');
-      if (body.confirmedByUser !== true) {
-        return { ok: false, reason: 'unconfirmed' };
-      }
-
-      const flightKey = `${projectId}:${ruleId}:${expectedTextDigest}`;
-      return promoteFlight.run(flightKey, async () => {
-        const state = await engine.managedStore.readProject(projectId);
-        const snap = engine.managedStore.getSnapshot(projectId);
-        const effectiveRules = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : (state.rules || []);
-        const rule = effectiveRules.find((r) => r && r.id === ruleId);
-        if (!rule || !rule.text) {
-          return { ok: false, reason: 'rule-not-found' };
-        }
-        if (rule.active === false) {
-          return { ok: false, reason: 'rule-inactive' };
-        }
-        const recurringGroups = typeof engine.managedStore.findRecurringRules === 'function'
-          ? engine.managedStore.findRecurringRules(projectId)
-          : [];
-        const recurring = recurringGroups.find((g) => g.sourceProjects?.some((p) => p.projectId === projectId && p.ruleId === ruleId)) || null;
-        const snapCache = new Map();
-        snapCache.set(projectId, snap);
-        const { privateNames, allRulePrivateList: recurringNames } = await collectRulePrivacyContext(projectId, state.meta, {
-          snapCache,
-          recurringGroups,
-        });
-        const cleanText = cleanOverlayText(rule.text, 500, privateNames);
-        const cleanRecurringText = cleanOverlayText(rule.text, 500, recurringNames);
-        if (ovTextDigest(cleanText) !== expectedTextDigest && ovTextDigest(cleanRecurringText) !== expectedTextDigest) {
-          return { ok: false, reason: 'rule-text-mismatch' };
-        }
-
-        const existingPromoted = state.meta?.promotedMem0Rules?.[rule.id];
-        if (
-          existingPromoted
-          && existingPromoted.promoteStatus !== 'queued'
-          && (!existingPromoted.textDigest || existingPromoted.textDigest === expectedTextDigest)
-        ) {
-          return {
-            ok: true,
-            event: existingPromoted.event || 'DEDUP',
-            ruleId: rule.id,
-            idempotent: true,
-          };
-        }
-
-        const sourceProjects = recurring?.sourceProjects?.length
-          ? recurring.sourceProjects.map((p) => p.projectId)
-          : [projectId];
-
-        const res = await promoteRuleToMem0(engine.ctx, {
-          ruleId: rule.id,
-          text: cleanRecurringText,
-          sourceProjects,
-          confirmedByUser: true,
-          at: now(),
-        });
-        if (!res.ok) {
-          return res;
-        }
-        try {
-          if (typeof engine.managedStore.markRulePromotedToMem0 === 'function') {
-            await engine.managedStore.markRulePromotedToMem0(projectId, rule.id, res, sourceProjects, expectedTextDigest);
-          }
-          engine.hub?.markDirty?.();
-          engine.hub?.flushNow?.();
-        } catch {
-          return {
-            ok: false,
-            remotePromoted: true,
-            event: res.event,
-            reason: 'promoted-local-save-failed',
-            ruleId: rule.id,
-          };
-        }
-        return {
-          ...res,
-          ruleId: rule.id,
-          promoteStatus: res.event === 'QUEUED' ? 'queued' : 'synced',
-        };
-      });
-    },
+    promoteRuleToMem0: promoteRuleToMem0Handler,
 
     async setMutePolicy(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
@@ -2706,6 +3031,390 @@ export function createEngineEndpoints(engine) {
         key: res.key,
         muted: Boolean(res.muted),
         mutedRules: (res.mutedRules || []).map((m) => sanitizeMutedRuleForOverlay(m, privateNames)).filter(Boolean),
+      };
+    },
+
+    // ---- 0.3.2 v3 Invisible Ledger + Recap + Strata Drawer + Export/MCP ----
+
+    async addLedgerMemory(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const rawText = requireNonEmptyString(body.text, 'text');
+      const cleanText = sanitizeExportText(rawText, 300);
+      if (!cleanText) throw rpcError('slate/invalid-params', 'text cannot be empty after sanitization');
+      const display = await resolveProjectDisplayEntries([projectId]);
+      const pname = display[0]?.name || '';
+      await engine.managedStore.ensureProject(projectId, pname ? { name: pname } : {});
+      const state = await engine.managedStore.readProject(projectId);
+      const latestFold = Array.isArray(state.folds) && state.folds.length > 0 ? state.folds[state.folds.length - 1] : null;
+      const veto = typeof body.veto === 'boolean' ? body.veto : detectVetoText(cleanText);
+      const id = userRuleId(cleanText);
+      await engine.managedStore.addRule(projectId, {
+        id,
+        text: cleanText,
+        active: true,
+        veto,
+        source: 'manual',
+        ...(latestFold?.foldId ? { foldId: latestFold.foldId } : {}),
+      });
+      await syncBriefForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) });
+    },
+
+    async deleteLedgerMemory(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const memoryId = requireNonEmptyString(body.memoryId, 'memoryId');
+      const sourceKind = body.sourceKind === 'doc' ? 'doc' : 'rule';
+      const docSection = typeof body.docSection === 'string' ? body.docSection.trim() : '';
+      let oldSummary = '';
+      const stateBefore = await engine.managedStore.readProject(projectId);
+      const snapBefore = engine.managedStore.getSnapshot(projectId);
+      const wasPromoted = Boolean(stateBefore.meta?.promotedMem0Rules?.[memoryId] && stateBefore.meta.promotedMem0Rules[memoryId].promoteStatus !== 'queued');
+      if (sourceKind === 'doc' && docSection) {
+        const localDocItem = (stateBefore.doc?.[docSection] || []).find((it) => it && it.id === memoryId);
+        if (!localDocItem) {
+          const inRepoDocs = Boolean(snapBefore?.docsDetected && (snapBefore?.doc?.[docSection] || []).some((it) => it && it.id === memoryId));
+          return { ok: false, reason: inRepoDocs ? 'repo-doc-readonly' : 'item-not-found' };
+        }
+        const res = await engine.managedStore.setDocItemStatus(projectId, docSection, memoryId, 'superseded');
+        if (!res.ok) return { ok: false, reason: res.reason || 'delete-failed' };
+        oldSummary = res.item?.text || '';
+      } else {
+        const targetRule = (stateBefore.rules || []).find((r) => r && r.id === memoryId);
+        if (!targetRule) {
+          const inRepoDocs = Boolean(snapBefore?.docsDetected && (snapBefore?.rules || []).some((r) => r && r.id === memoryId));
+          return { ok: false, reason: inRepoDocs ? 'repo-doc-readonly' : 'memory-not-found' };
+        }
+        oldSummary = targetRule.text || '';
+        const res = await engine.managedStore.toggleRule(projectId, memoryId, false);
+        if (!res.ok) return { ok: false, reason: res.reason || 'delete-failed' };
+      }
+      const contracts = safeTrioContracts();
+      const mem0Available = Boolean(
+        (contracts.mem0Sync?.state && contracts.mem0Sync.state !== 'off')
+        || (contracts.mem0Context?.state && contracts.mem0Context.state !== 'off')
+      );
+      let mem0Superseded = false;
+      if (mem0Available && oldSummary) {
+        mem0Superseded = emitDecisionSuperseded(engine.ctx, {
+          projectId,
+          decisionId: memoryId,
+          oldSummary,
+          at: now(),
+        });
+        if (mem0Superseded && typeof engine.managedStore.recordTrioStat === 'function') {
+          await engine.managedStore.recordTrioStat(projectId, 'supersededSyncedCount', 1).catch(() => {});
+        }
+      }
+      await syncBriefForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      const overlayState = await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) });
+      return {
+        ok: true,
+        mem0Superseded,
+        undo: {
+          projectId,
+          memoryId,
+          sourceKind,
+          ...(docSection ? { docSection } : {}),
+          ...(wasPromoted ? { wasPromoted: true } : {}),
+        },
+        overlayState,
+      };
+    },
+
+    async restoreLedgerMemory(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const memoryId = requireNonEmptyString(body.memoryId, 'memoryId');
+      const sourceKind = body.sourceKind === 'doc' ? 'doc' : 'rule';
+      const docSection = typeof body.docSection === 'string' ? body.docSection.trim() : '';
+      if (sourceKind === 'doc' && docSection) {
+        const res = await engine.managedStore.setDocItemStatus(projectId, docSection, memoryId, 'active');
+        if (!res.ok) return { ok: false, reason: res.reason || 'restore-failed' };
+      } else {
+        const res = await engine.managedStore.toggleRule(projectId, memoryId, true);
+        if (!res.ok) return { ok: false, reason: res.reason || 'restore-failed' };
+        const stateAfter = await engine.managedStore.readProject(projectId);
+        const restoredRule = (stateAfter.rules || []).find((r) => r && r.id === memoryId);
+        if (body.wasPromoted === true && restoredRule?.text) {
+          const { allRulePrivateList } = await collectRulePrivacyContext(projectId, stateAfter.meta);
+          const cleanText = cleanOverlayText(restoredRule.text, 500, allRulePrivateList);
+          await engine.managedStore.unmarkRulePromotedToMem0?.(projectId, memoryId);
+          await promoteRuleToMem0Handler({
+            projectId,
+            ruleId: memoryId,
+            expectedTextDigest: ovTextDigest(cleanText),
+            confirmedByUser: true,
+          }).catch(() => {});
+        }
+      }
+      await syncBriefForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: true,
+        overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
+      };
+    },
+
+    async promoteLedgerMemory(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const memoryId = requireNonEmptyString(body.memoryId, 'memoryId');
+      if (body.confirmedByUser !== true) return { ok: false, reason: 'unconfirmed' };
+      const state = await engine.managedStore.readProject(projectId);
+      const snap = engine.managedStore.getSnapshot(projectId);
+      const effectiveRules = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : (state.rules || []);
+      let rule = effectiveRules.find((r) => r && r.id === memoryId);
+      if (!rule) {
+        const effectiveDoc = snap?.docsDetected && snap?.doc ? snap.doc : state.doc;
+        const docItem = ['spec', 'decision', 'context']
+          .flatMap((sec) => (effectiveDoc?.[sec] || []))
+          .find((it) => it && it.id === memoryId);
+        if (!docItem?.text) return { ok: false, reason: 'memory-not-found' };
+        const cleanDocText = sanitizeExportText(docItem.text, 300);
+        const rid = userRuleId(cleanDocText);
+        await engine.managedStore.addRule(projectId, { id: rid, text: cleanDocText, active: true, source: 'manual' });
+        rule = { id: rid, text: cleanDocText, active: true };
+      }
+      const { privateNames } = await collectRulePrivacyContext(projectId, state.meta);
+      const cleanText = cleanOverlayText(rule.text, 500, privateNames);
+      const expectedTextDigest = typeof body.expectedTextDigest === 'string' && body.expectedTextDigest
+        ? body.expectedTextDigest
+        : ovTextDigest(cleanText);
+      const res = await promoteRuleToMem0Handler({
+        projectId,
+        ruleId: rule.id,
+        expectedTextDigest,
+        confirmedByUser: true,
+      });
+      await syncBriefForProject(projectId);
+      return {
+        ...res,
+        memoryId: rule.id,
+        overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
+      };
+    },
+
+    async unpromoteLedgerMemory(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const memoryId = requireNonEmptyString(body.memoryId, 'memoryId');
+      const stateBefore = await engine.managedStore.readProject(projectId);
+      const promoRecord = stateBefore.meta?.promotedMem0Rules?.[memoryId] || null;
+      if (promoRecord?.event === 'DEDUP') {
+        return {
+          ok: false,
+          reason: 'mem0-dedup-existing',
+          overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
+        };
+      }
+      const snapBefore = engine.managedStore.getSnapshot(projectId);
+      const effectiveRules = snapBefore?.docsDetected && Array.isArray(snapBefore?.rules)
+        ? snapBefore.rules
+        : (stateBefore.rules || []);
+      const ruleObj = effectiveRules.find((r) => r && r.id === memoryId);
+      const contracts = safeTrioContracts();
+      const mem0Available = Boolean(
+        (contracts.mem0Sync?.state && contracts.mem0Sync.state !== 'off')
+        || (contracts.mem0Context?.state && contracts.mem0Context.state !== 'off')
+      );
+      let mem0Superseded = false;
+      if (promoRecord?.event === 'ADD' && mem0Available && ruleObj?.text) {
+        mem0Superseded = emitDecisionSuperseded(engine.ctx, {
+          projectId,
+          decisionId: memoryId,
+          oldSummary: ruleObj.text,
+          at: now(),
+        });
+      }
+      if (typeof engine.managedStore.unmarkRulePromotedToMem0 === 'function') {
+        await engine.managedStore.unmarkRulePromotedToMem0(projectId, memoryId);
+      }
+      await syncBriefForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: true,
+        mem0Superseded,
+        overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
+      };
+    },
+
+    async addLedgerTodo(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const rawText = requireNonEmptyString(body.text, 'text');
+      const cleanText = sanitizeExportText(rawText, 240);
+      if (!cleanText) throw rpcError('slate/invalid-params', 'text cannot be empty');
+      const display = await resolveProjectDisplayEntries([projectId]);
+      const pname = display[0]?.name || '';
+      await engine.managedStore.ensureProject(projectId, pname ? { name: pname } : {});
+      const res = await engine.managedStore.addTodoItem(projectId, { text: cleanText });
+      if (!res.ok) return { ok: false, reason: res.reason || 'add-todo-failed' };
+      await syncBriefForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: true,
+        todo: res.todo,
+        overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
+      };
+    },
+
+    async toggleLedgerTodo(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const todoId = requireNonEmptyString(body.todoId, 'todoId');
+      const res = await engine.managedStore.toggleTodoItem(projectId, todoId, body.done === true);
+      if (!res.ok) return { ok: false, reason: res.reason || 'toggle-todo-failed' };
+      await syncBriefForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: true,
+        todo: res.todo,
+        overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
+      };
+    },
+
+    async deleteLedgerTodo(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const todoId = requireNonEmptyString(body.todoId, 'todoId');
+      const res = await engine.managedStore.deleteTodoItem(projectId, todoId);
+      if (!res.ok) return { ok: false, reason: res.reason || 'delete-todo-failed' };
+      await syncBriefForProject(projectId);
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: true,
+        overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
+      };
+    },
+
+    async readStrataFoldDetail(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const foldId = typeof body.foldId === 'string' ? body.foldId.trim() : '';
+      const archiveRefArg = typeof body.archiveRef === 'string' ? body.archiveRef.trim() : '';
+      const includeRaw = body.includeRaw === true;
+      const state = await engine.managedStore.readProject(projectId);
+      const privateNames = await readPrivateNames(projectId, state.meta);
+      const folds = Array.isArray(state.folds) ? state.folds : [];
+      let fold = null;
+      if (foldId) {
+        fold = folds.find((f) => f && f.foldId === foldId) || null;
+      } else if (archiveRefArg) {
+        fold = folds.find((f) => f && f.archiveRef === archiveRefArg) || null;
+      } else {
+        fold = folds[folds.length - 1] || null;
+      }
+      const resolvedRef = (fold?.archiveRef && parseArchiveRef(fold.archiveRef) ? fold.archiveRef : null)
+        || (archiveRefArg && parseArchiveRef(archiveRefArg) ? archiveRefArg : null);
+
+      let rawArchive = null;
+      if (includeRaw && resolvedRef) {
+        rawArchive = await inspectStrataArchiveHandler({ projectId, archiveRef: resolvedRef });
+      }
+      if (!fold && !rawArchive) {
+        return { ok: true, found: false, fold: null, rawArchive: null };
+      }
+      const bullets = fold?.bullets?.length
+        ? fold.bullets.map((b) => cleanOverlayText(b, 200, privateNames)).filter(Boolean)
+        : (fold?.summary ? [cleanOverlayText(fold.summary, 280, privateNames)].filter(Boolean) : []);
+      return {
+        ok: true,
+        found: true,
+        fold: fold
+          ? {
+              foldId: safeOverlayId(fold.foldId, 80) || 'fold',
+              sessionId: safeOverlayId(fold.sessionId, 120) || '',
+              tier: fold.tier || 1,
+              topic: cleanOverlayText(fold.topic || '', 120, privateNames),
+              summary: cleanOverlayText(fold.summary || '', 500, privateNames),
+              bullets,
+              archiveRef: resolvedRef,
+              createdAt: fold.createdAt || '',
+              at: fold.at || 0,
+            }
+          : null,
+        rawArchive,
+      };
+    },
+
+    async setBriefSync(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const enabled = body.enabled === true;
+      const display = await resolveProjectDisplayEntries([projectId]);
+      const projectName = display[0]?.name || projectId;
+      await engine.managedStore.ensureProject(projectId, projectName ? { name: projectName } : {});
+      const state = await engine.managedStore.readProject(projectId);
+      const snap = engine.managedStore.getSnapshot(projectId);
+      const cwdsByPid = buildVisibleCwdsByPid();
+      const repoRoot = resolveProjectRepoRoot(projectId, state, snap, { cwdsByPid });
+      const { privateNames, allRulePrivateList } = await collectRulePrivacyContext(projectId, state.meta, { cwdsByPid });
+      const ledger = buildV3Ledger({
+        projectId,
+        projectName,
+        state,
+        snap,
+        effectiveDoc: snap?.docsDetected && snap?.doc ? snap.doc : state.doc,
+        effectiveRules: snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : state.rules,
+        promotedMap: state.meta?.promotedMem0Rules || {},
+        privateNames,
+        allRulePrivateList,
+        trioContracts: safeTrioContracts(),
+      });
+      const markdownText = enabled
+        ? formatReadOnlyBriefMarkdown({ projectName, ledger, updatedIso: new Date(now()).toISOString() })
+        : '';
+      const res = await engine.managedStore.setBriefEnabled(projectId, enabled, { repoRoot, markdownText });
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      const safeSyncResult = res.syncResult
+        ? (({ absPath: _omit, ...rest }) => rest)(res.syncResult)
+        : null;
+      return {
+        ok: true,
+        briefEnabled: res.briefEnabled,
+        syncResult: safeSyncResult,
+        hasRepoRoot: Boolean(repoRoot),
+        overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
+      };
+    },
+
+    async getMcpSetup(payload) {
+      const body = requirePayloadObject(payload || {});
+      const projectId = body.projectId ? requireM1Project(body.projectId) : '';
+      const scriptPath = fileURLToPath(new URL('../bin/slate-mcp.js', import.meta.url));
+      let projectName = projectId;
+      if (projectId) {
+        const display = await resolveProjectDisplayEntries([projectId]);
+        projectName = display[0]?.name || projectId;
+      }
+      return {
+        ok: true,
+        command: 'node',
+        scriptPath,
+        projectId,
+        projectName,
       };
     },
   };

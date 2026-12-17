@@ -233,16 +233,17 @@ test('no trigger: pre-step / post-execute return exactly next()\'s result; 0 inj
 });
 
 test('trigger: exactly one notice is appended, at the end, with the declaration first', async () => {
-  const h = await remindHost({ settings: { remindLevel: 'standard' } });
+  const h = await remindHost({ settings: { remindLevel: 'restrained' } });
   try {
     const s = h.session('session-a');
     s.turnStart();
     s.user('Fix the cart total');
     await s.step();
-    await s.edit('src/cart.js');
-    await s.step();
+    await s.bash('npm test -- --a', 1);
+    await s.bash('npm test -- --b', 1);
+    await s.bash('npm test -- --c', 1);
     s.turnEnd();
-    // gap reminder sent to the (now idle) session: queued, delivered with its next turn
+    // loop reminder sent to the (now idle) session under restrained: queued, delivered with its next turn
     assert.equal(s.agent.inbox.length, 1);
     assert.equal(s.agent.woke.length, 0, 'standard never wakes an idle session');
     s.turnStart();

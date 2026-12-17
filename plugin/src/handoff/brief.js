@@ -291,8 +291,27 @@ export function buildHandoffBrief({
 
   const items = [];
   let specUsedAsStage = false;
-  // 1. Stage
-  if (latestProg && !needsBackfill) {
+  const folds = Array.isArray(snap?.folds) ? snap.folds : [];
+  const latestFold = [...folds].reverse().find((f) => f && (f.summary || f.topic));
+  const latestFoldAt = latestFold ? (latestFold.at || Date.parse(latestFold.createdAt || '') || 0) : 0;
+  const newestBackfillAt = backfill.reduce((mx, b) => Math.max(mx, Number(b?.at) || 0), 0);
+
+  // 1. Stage (prefer newer Strata fold summary for cross-session relay, else doc.progress / backfill)
+  if (
+    latestFold
+    && (latestFold.summary || latestFold.topic)
+    && latestFoldAt >= Math.max(latestProg ? progressUpdatedAt : 0, newestBackfillAt)
+  ) {
+    const foldText = sanitizeExportText(latestFold.summary || latestFold.topic, 180);
+    if (foldText) {
+      items.push({
+        section: 'stage',
+        text: foldText,
+        sourceTag: 'strata-fold',
+        isBackfill: false,
+      });
+    }
+  } else if (latestProg && !needsBackfill) {
     items.push({
       section: 'stage',
       text: sanitizeExportText(latestProg.text, 180),

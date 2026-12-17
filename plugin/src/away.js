@@ -28,8 +28,47 @@
 
 export const AWAY_STORAGE_KEY = 'dsh-slate:away';
 export const AWAY_MS = 30 * 60_000;
+export const RECAP_STORAGE_KEY = 'dsh-slate:recap-away';
+export const RECAP_AWAY_MS = 3 * 60_000;
 export const AWAY_HEARTBEAT_MS = 60_000;
 export const AWAY_WINDOW_STALE_MS = 3 * 60_000;
+
+/** Track window hide/return for >= 3 min Recap capsule (0.3.2). */
+export function recapParse(raw) {
+  try {
+    const s = typeof raw === 'string' ? JSON.parse(raw) : null;
+    if (!s || typeof s !== 'object' || s.v !== 1) return { v: 1, hiddenAt: 0, lastAwayMinutes: 0, dismissedAt: 0 };
+    return {
+      v: 1,
+      hiddenAt: Number.isFinite(s.hiddenAt) && s.hiddenAt > 0 ? s.hiddenAt : 0,
+      lastAwayMinutes: Number.isFinite(s.lastAwayMinutes) && s.lastAwayMinutes > 0 ? Math.floor(s.lastAwayMinutes) : 0,
+      dismissedAt: Number.isFinite(s.dismissedAt) && s.dismissedAt > 0 ? s.dismissedAt : 0,
+    };
+  } catch {
+    return { v: 1, hiddenAt: 0, lastAwayMinutes: 0, dismissedAt: 0 };
+  }
+}
+
+export function recapOnHidden(state, now = Date.now()) {
+  const prev = state && typeof state === 'object' ? state : recapParse(null);
+  return { ...prev, v: 1, hiddenAt: prev.hiddenAt > 0 ? prev.hiddenAt : now };
+}
+
+export function recapOnVisible(state, now = Date.now()) {
+  const prev = state && typeof state === 'object' ? state : recapParse(null);
+  if (!prev.hiddenAt || now <= prev.hiddenAt) {
+    return { state: { ...prev, v: 1, hiddenAt: 0 }, awayMinutes: 0 };
+  }
+  const elapsed = now - prev.hiddenAt;
+  if (elapsed >= RECAP_AWAY_MS) {
+    const awayMinutes = Math.max(3, Math.floor(elapsed / 60_000));
+    return {
+      state: { v: 1, hiddenAt: 0, lastAwayMinutes: awayMinutes, dismissedAt: 0 },
+      awayMinutes,
+    };
+  }
+  return { state: { ...prev, v: 1, hiddenAt: 0 }, awayMinutes: 0 };
+}
 const AWAY_HIDDEN_KEEP_MS = 7 * 24 * 3_600_000;
 const AWAY_WINDOWS_MAX = 20;
 

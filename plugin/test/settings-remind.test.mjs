@@ -20,11 +20,10 @@ test('presets follow §2.11.3', () => {
   assert.deepEqual([...R.REMIND_DISPLAY_KINDS].sort(), [...REMIND_KINDS].sort(), 'same eight kinds as the engine');
   const on = (level) => R.REMIND_DISPLAY_KINDS.filter((kind) => R.remindPreset(level).types[kind]);
   assert.deepEqual(on('off'), []);
-  // user 2026-12-03: regress moves down to Light; recon and relay to Standard (the new default).
-  // user 2026-12-05: failing (测试未通过) is on at every level but off.
-  assert.deepEqual(on('restrained'), ['failing', 'stale', 'gap', 'loop', 'conflict', 'regress']);
-  assert.deepEqual(on('standard'), R.REMIND_DISPLAY_KINDS);
-  assert.deepEqual(on('active'), R.REMIND_DISPLAY_KINDS);
+  // 0.3.2: speculative stale, gap, regress removed from presets.
+  assert.deepEqual(on('restrained'), ['failing', 'loop', 'conflict']);
+  assert.deepEqual(on('standard'), ['failing', 'loop', 'conflict', 'relay', 'recon']);
+  assert.deepEqual(on('active'), ['failing', 'loop', 'conflict', 'relay', 'recon']);
   assert.deepEqual([R.remindPreset('restrained').loopThreshold, R.remindPreset('restrained').maxRepeats], [3, 2]);
   assert.deepEqual([R.remindPreset('standard').loopThreshold, R.remindPreset('standard').maxRepeats], [3, 2]);
   assert.deepEqual([R.remindPreset('active').loopThreshold, R.remindPreset('active').maxRepeats], [2, 3]);
@@ -37,7 +36,7 @@ test('presets follow §2.11.3', () => {
 test('resolve: defaults, invalid values fall back, overrides equal to the preset are dropped', () => {
   assert.deepEqual(R.resolveRemindDraft({}), R.remindDefaultDraft());
   assert.deepEqual(R.resolveRemindDraft({ remindLevel: 'loud', otherSessionAction: 'x', remindEnabled: 'yes', remindLoopThreshold: 9 }), R.remindDefaultDraft());
-  const d = R.resolveRemindDraft({ remindLevel: 'restrained', remindTypes: { stale: true, recon: true, relay: false }, remindLoopThreshold: 3, remindMaxRepeats: 1 });
+  const d = R.resolveRemindDraft({ remindLevel: 'restrained', remindTypes: { failing: true, recon: true, relay: false }, remindLoopThreshold: 3, remindMaxRepeats: 1 });
   assert.deepEqual(d.overrides, { types: { recon: true }, maxRepeats: 1 });
   assert.equal(R.remindIsCustom(d), true);
   assert.equal(R.remindIsCustom(R.resolveRemindDraft({ remindLevel: 'active', remindTypes: { recon: true }, remindLoopThreshold: 2 })), false, 'same as the preset → back to the level');
@@ -46,12 +45,12 @@ test('resolve: defaults, invalid values fall back, overrides equal to the preset
 
 test('custom edits normalise; picking a level or "back to preset" clears overrides', () => {
   let d = R.remindDefaultDraft();
-  d = R.remindSetType(d, 'regress', false);
+  d = R.remindSetType(d, 'conflict', false);
   assert.equal(R.remindIsCustom(d), true);
-  d = R.remindSetType(d, 'regress', true);
+  d = R.remindSetType(d, 'conflict', true);
   assert.equal(R.remindIsCustom(d), false, 'toggled back → not custom');
-  d = R.remindSetNumber(R.remindSetType(d, 'gap', false), 'loopThreshold', 4);
-  assert.deepEqual(R.remindEffective(d), { types: { failing: true, stale: true, gap: false, loop: true, conflict: true, regress: true, relay: true, recon: true }, loopThreshold: 4, maxRepeats: 2 });
+  d = R.remindSetNumber(R.remindSetType(d, 'recon', false), 'loopThreshold', 4);
+  assert.deepEqual(R.remindEffective(d), { types: { failing: true, stale: false, gap: false, loop: true, conflict: true, regress: false, relay: true, recon: false }, loopThreshold: 4, maxRepeats: 2 });
   const switched = R.remindSetLevel(d, 'active');
   assert.equal(switched.remindLevel, 'active');
   assert.equal(R.remindIsCustom(switched), false);
@@ -101,8 +100,8 @@ test('level line copy (§4.9.4), relay hidden without Strata v2, custom line', (
   assert.match(line(at('standard'), te), /^Standard \(default\): Everything in Light\. /);
   assert.match(line(at('restrained'), te), /^Light: Reminds the model in these cases: code changed but not tested; /);
   const custom = R.remindSetNumber(R.remindSetType(at('restrained'), 'recon', true), 'loopThreshold', 4);
-  assert.equal(line(custom), '自定义（基于克制）：测试未通过、改后没重测、没跑测试、反复重试、多个会话改同一文件、测试又失败、该勾清单了 · 反复重试 4 次 · 最多 2 次。');
-  assert.equal(line(custom, te), 'Custom (from Light): tests not passing; not retested after changes; no tests run; retrying over and over; same file, several sessions; tests failing again; time to tick the checklist · retries after 4 · at most 2.');
+  assert.equal(line(custom), '自定义（基于克制）：测试未通过、反复重试、多个会话改同一文件、该勾清单了 · 反复重试 4 次 · 最多 2 次。');
+  assert.equal(line(custom, te), 'Custom (from Light): tests not passing; retrying over and over; same file, several sessions; time to tick the checklist · retries after 4 · at most 2.');
   assert.deepEqual(R.remindVisibleKinds(false), ['failing', 'stale', 'gap', 'loop', 'conflict', 'regress', 'recon']);
   assert.deepEqual(R.remindVisibleKinds(true), R.REMIND_DISPLAY_KINDS);
   assert.equal(R.remindSnapshotEnvLevel({ remind: { envOverride: 'off' } }), 'off');

@@ -22,7 +22,7 @@ import { createRemindStore } from './src/remind/store.js';
 import { effectiveState } from './src/state-machine.js';
 import { createOutputRing, createSessionIndex, createTracker } from './src/tracker.js';
 import { dshDefaultWorkspaces } from './src/vendor/project-scope.js';
-import { archivedSessionIds } from './src/discovery.js';
+import { archivedSessionIds, listWorkspaces, workspacePathOf } from './src/discovery.js';
 import * as dispatch from './src/dispatch.js';
 import { checklistSnapshot, checklistTextHash, createChecklistService, itemOrdinal } from './src/checklist.js';
 import { createChecklistEndpoints } from './src/checklist-rpc.js';
@@ -165,11 +165,36 @@ export function createSlateEngine(ctx, options = {}) {
   /** projectId -> 'auto' | 'code' | 'general' (persisted user override). */
   const manualModes = new Map();
 
+  const workspaceCwdsByProject = new Map();
+  async function refreshHostWorkspaces() {
+    const workspaces = listWorkspaces(ctx);
+    const out = [];
+    for (const ws of workspaces) {
+      const wsPath = workspacePathOf(ws);
+      if (!wsPath) continue;
+      try {
+        const id = await identity.resolveCwd(wsPath);
+        if (!id || id.projectId === UNASSIGNED_ID) continue;
+        if (!projects.has(id.projectId)) {
+          projects.set(id.projectId, { name: id.name, kind: id.kind, mode: 'auto', goal: null, revision: 0 });
+        }
+        let set = workspaceCwdsByProject.get(id.projectId);
+        if (!set) workspaceCwdsByProject.set(id.projectId, (set = new Set()));
+        set.add(wsPath);
+        out.push({ projectId: id.projectId, cwd: wsPath, name: id.name, kind: id.kind });
+      } catch {
+        // Fail open per workspace.
+      }
+    }
+    return out;
+  }
+
   function projectRootsOf(projectId, grouped = null) {
     const roots = checklistRoots(projectId, grouped);
     if (roots.length > 0) return roots;
     const cwds = [...((grouped || cwdsByProject([...index.values()])).get(projectId) || [])];
     if (mountedCwds.has(projectId)) cwds.unshift(mountedCwds.get(projectId));
+    if (workspaceCwdsByProject.has(projectId)) cwds.push(...workspaceCwdsByProject.get(projectId));
     return [...new Set(cwds.filter(Boolean))].slice(0, CHECKLIST_ROOTS_MAX);
   }
 
@@ -358,7 +383,7 @@ export function createSlateEngine(ctx, options = {}) {
     onPrepared: () => hub?.markDirty(),
   });
 
-  function resolveSessionManagedProjectId(sessionId, rec = null) {
+  function resolveSessionKnownProjectId(sessionId, rec = null) {
     const record = rec || (sessionId ? index.get(sessionId) : null);
     let pid = record?.projectId && record.projectId !== UNASSIGNED_ID ? record.projectId : '';
     if ((!pid || pid === UNASSIGNED_ID) && identity?.peekIdentity) {
@@ -366,6 +391,11 @@ export function createSlateEngine(ctx, options = {}) {
       const peeked = identity.peekIdentity({ session: liveSession, sessionId, cwd: record?.cwd || liveSession?.cwd || '' });
       if (peeked?.projectId && peeked.projectId !== UNASSIGNED_ID) pid = peeked.projectId;
     }
+    return pid && pid !== UNASSIGNED_ID ? pid : '';
+  }
+
+  function resolveSessionManagedProjectId(sessionId, rec = null) {
+    const pid = resolveSessionKnownProjectId(sessionId, rec);
     return pid && managedStore.isManaged(pid) ? pid : '';
   }
 
@@ -386,14 +416,22 @@ export function createSlateEngine(ctx, options = {}) {
       }
       inFlightFolds.add(foldKey);
 
-      const pid = resolveSessionManagedProjectId(norm.sessionId);
+      const pid = resolveSessionKnownProjectId(norm.sessionId);
       if (!pid) {
         return { ok: true, skipped: 'unmanaged-or-unknown-session', auto: norm.auto };
       }
+      const wasManaged = managedStore.isManaged(pid);
 
       let hadFailure = false;
       let failureReason = '';
-      if (norm.archiveRef) {
+      const foldPersistRes = await managedStore.recordStrataFold(pid, norm);
+      if (!foldPersistRes || foldPersistRes.ok === false) {
+        hadFailure = true;
+        failureReason = foldPersistRes?.reason || 'fold-save-failed';
+      } else {
+        hub?.markDirty();
+      }
+      if (wasManaged && norm.archiveRef) {
         const attachRes = await managedStore.attachArchiveRef(pid, {
           foldId: norm.foldId,
           sessionId: norm.sessionId,
@@ -404,13 +442,13 @@ export function createSlateEngine(ctx, options = {}) {
         });
         if (!attachRes || attachRes.ok === false) {
           hadFailure = true;
-          failureReason = attachRes?.reason || 'attach-failed';
+          failureReason ||= attachRes?.reason || 'attach-failed';
         } else {
           hub?.markDirty();
         }
       }
       // Hard guard (P2-10): non-manual folds NEVER trigger LLM calls or speculative writes.
-      if (norm.auto !== false) {
+      if (!wasManaged || norm.auto !== false) {
         if (hadFailure) {
           return { ok: false, reason: failureReason, auto: true, archiveRef: norm.archiveRef || null };
         }
@@ -752,6 +790,8 @@ export function createSlateEngine(ctx, options = {}) {
     presence,
     identity,
     mountedProjects,
+    workspaceCwdsByProject,
+    refreshHostWorkspaces,
     now,
     getSettings,
     refreshNow: () => scheduler.refreshNow(),
@@ -857,6 +897,8 @@ export function createSlateEngine(ctx, options = {}) {
     identity,
     coldlog,
     projects,
+    workspaceCwdsByProject,
+    refreshHostWorkspaces,
     endpoints,
     store,
     reminders,

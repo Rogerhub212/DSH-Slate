@@ -6,15 +6,20 @@
   "type": "module",
   "icon": "./icon.png",
   "main": "./index.js",
+  "bin": {
+    "dsh-slate-mcp": "./bin/slate-mcp.js"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./lib/client.js",
+    "./mcp": "./bin/slate-mcp.js",
     "./icon": "./icon.png",
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
+    "bin/",
     "icon.png",
     "icon.svg",
     "assets/",

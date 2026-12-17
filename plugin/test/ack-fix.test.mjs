@@ -195,50 +195,52 @@ test('dispatchFixInPlace: two clicks at once send one prompt (review item 7)', a
   }
 });
 
-test('在原会话处理 on an escalated stale: the handle-here prompt names the command; the cause closes as replied', async () => {
-  const h = await remindHost({ settings: { remindLevel: 'standard', remindMaxRepeats: 1 } });
+test('在原会话处理 on an escalated loop: the handle-here prompt names the command; the cause closes as replied', async () => {
+  const h = await remindHost({ settings: { remindLevel: 'standard', remindTypes: { failing: false }, remindLoopThreshold: 2, remindMaxRepeats: 1 } });
   try {
     const rpc = h.engine.endpoints;
     const s = h.session('session-pack');
-    await turn(h, s, { user: '打包', actions: [() => s.bash('npm test', 0)] });
-    await turn(h, s, { user: '再改一下', actions: [() => s.edit('src/start.js'), () => s.bash('npm run lint', 0)] });
-    const esc = ofKind(h, 'stale')[0];
+    await turn(h, s, { user: '打包', actions: [() => s.bash('npm test', 1)] });
+    await turn(h, s, { user: '再试一次', actions: [() => s.bash('npm test', 1)] });
+    await turn(h, s, { user: '还是失败', actions: [() => s.bash('npm test', 1)] });
+    const esc = ofKind(h, 'loop')[0];
     assert.equal(esc.response, 'escalated');
     const snap = snapOf(h, s.id);
     assert.ok(sbHandleHere(snap, snap.reminder, { protocol: 'http:', capabilities: { dispatch: true } }));
     const p = await rpc.dispatchFixInPlace({ sessionId: s.id, causeId: esc.causeId, preview: true });
     assert.match(p.prompt, /npm test/);
-    assert.match(p.prompt, /前面已经提醒过/);
+    assert.match(p.prompt, /换了参数还是一直失败/);
     assert.equal(/Slate|插件/.test(p.prompt), false);
     const res = await rpc.dispatchFixInPlace({ sessionId: s.id, causeId: esc.causeId });
     assert.equal(res.replied, true);
-    assert.equal(ofKind(h, 'stale')[0].response, 'replied');
+    assert.equal(ofKind(h, 'loop')[0].response, 'replied');
     assert.equal(s.rec.escalated, false);
   } finally {
     await h.close();
   }
 });
 
-test('在原会话修复 on an error handles the error only: an escalated stale of the session stays escalated', async () => {
-  const h = await remindHost({ settings: { remindLevel: 'standard', remindMaxRepeats: 1 } });
+test('在原会话修复 on an error handles the error only: an escalated loop of the session stays escalated', async () => {
+  const h = await remindHost({ settings: { remindLevel: 'standard', remindTypes: { failing: false }, remindLoopThreshold: 2, remindMaxRepeats: 1 } });
   try {
     const rpc = h.engine.endpoints;
     const s = h.session('session-pack');
-    await turn(h, s, { user: '打包', actions: [() => s.bash('npm test', 0)] });
-    await turn(h, s, { user: '再改一下', actions: [() => s.edit('src/start.js'), () => s.bash('npm run lint', 0)] });
-    assert.equal(ofKind(h, 'stale')[0].response, 'escalated');
+    await turn(h, s, { user: '打包', actions: [() => s.bash('npm test', 1)] });
+    await turn(h, s, { user: '再试一次', actions: [() => s.bash('npm test', 1)] });
+    await turn(h, s, { user: '还是失败', actions: [() => s.bash('npm test', 1)] });
+    assert.equal(ofKind(h, 'loop')[0].response, 'escalated');
     // The next turn (the model running on, no user message) ends in an API error.
     s.turnStart();
     await s.step();
     s.emit({ type: 'turn/end', data: { turn: s.turn, reason: { kind: 'error', error: { code: '529', message: 'API Error: 529 Overloaded' } } } });
     assert.equal(s.rec.state, 'error');
-    assert.equal(ofKind(h, 'stale')[0].response, 'escalated', 'fixture: still escalated before the click');
+    assert.equal(ofKind(h, 'loop')[0].response, 'escalated', 'fixture: still escalated before the click');
     const p = await rpc.dispatchFixInPlace({ sessionId: s.id, preview: true });
-    assert.equal(/npm test/.test(p.prompt), false, 'the error prompt does not name the stale');
+    assert.equal(/npm test/.test(p.prompt), false, 'the error prompt does not name the loop');
     const res = await rpc.dispatchFixInPlace({ sessionId: s.id });
     assert.equal(res.replied, false);
     assert.equal(res.escalated, true);
-    assert.equal(ofKind(h, 'stale')[0].response, 'escalated', 'the stale is not recorded as replied');
+    assert.equal(ofKind(h, 'loop')[0].response, 'escalated', 'the loop is not recorded as replied');
     assert.equal(s.rec.escalated, true);
   } finally {
     await h.close();
@@ -325,9 +327,8 @@ test('hidden temp path: 在原会话处理 / 在原会话修复 previews carry t
   try {
     const rpc = h.engine.endpoints;
     const s = h.session('session-tmp');
-    await turn(h, s, { user: '打包', actions: [() => s.bash('node /tmp/dsh-x/check.test.mjs', 0)] });
-    await turn(h, s, { user: '再改一下', actions: [() => s.edit('src/start.js'), () => s.bash('npm run lint', 0)] });
-    const esc = ofKind(h, 'stale')[0];
+    await turn(h, s, { user: '打包', actions: [() => s.bash('node /tmp/dsh-x/check.test.mjs', 1)] });
+    const esc = ofKind(h, 'failing')[0];
     assert.equal(esc.response, 'escalated');
     const p = await rpc.dispatchFixInPlace({ sessionId: s.id, causeId: esc.causeId, preview: true });
     assert.equal(p.prompt.includes('/tmp/'), false, p.prompt);

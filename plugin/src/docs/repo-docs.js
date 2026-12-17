@@ -2261,6 +2261,33 @@ export async function applyRepoDocsInit({
  * Prioritizes the active session/worktree first (when valid `.slate.json` or initializing),
  * falling back cleanly to linked main worktree or preferred stored root without disagreement.
  */
+export const BRIEF_REL_PATH = '.slate/brief.md';
+
+/**
+ * Synchronize the single read-only `.slate/brief.md` file inside `repoRoot`.
+ * Enforces `resolveSafeRepoPath` (symlink & traversal checks) and atomic write,
+ * and never touches git or any other file in the repository.
+ */
+export async function syncReadOnlyBriefFile(repoRoot, markdownText) {
+  const checked = await resolveSafeRepoPath(repoRoot, BRIEF_REL_PATH, { allowMarkdownOnly: true });
+  if (!checked.ok) {
+    return { ok: false, reason: checked.reason || 'invalid-path', relPath: BRIEF_REL_PATH };
+  }
+  const content = String(markdownText ?? '');
+  try {
+    const prev = await openNoFollowRead(checked.abs);
+    if (prev.existed && prev.text === content) {
+      return { ok: true, unchanged: true, relPath: checked.rel, absPath: checked.abs };
+    }
+    await writeAtomicText(checked.realRoot, checked.rel, content, {
+      ...(prev.existed ? { expectedBeforeHash: prev.hash } : {}),
+    });
+    return { ok: true, unchanged: false, relPath: checked.rel, absPath: checked.abs };
+  } catch (err) {
+    return { ok: false, reason: err?.code === 'SLATE_PREWRITE_CONFLICT' ? 'write-conflict' : (err?.message || 'write-failed'), relPath: checked.rel };
+  }
+}
+
 export function resolveWorkspaceRepoRoot({ cwd = '', roots = null, candidateRoots = [], preferredRepoRoot = '' } = {}) {
   const rawList = [
     roots?.worktree,
