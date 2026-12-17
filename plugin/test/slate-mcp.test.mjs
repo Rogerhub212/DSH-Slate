@@ -63,7 +63,7 @@ test('slate-mcp stdio newline-delimited JSON-RPC 2.0: read-only lookup, redactio
     const repo = join(dir, 'my-alpha-repo');
     const linkRepo = join(dir, 'alpha-symlink');
     mkdirSync(repo, { recursive: true });
-    symlinkSync(repo, linkRepo);
+    symlinkSync(repo, linkRepo, process.platform === 'win32' ? 'junction' : 'dir');
 
     const pid = cwdPid(repo);
     const projDir = join(dshHome, 'storages', 'dsh-slate', 'v3', 'docs', pid);

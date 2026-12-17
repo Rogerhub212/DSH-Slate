@@ -133,9 +133,10 @@ async function resolveProjectFromCwdReadOnly({ dshHome, cwdInput, projectHint })
   if (typeof cwdInput === 'string' && cwdInput.trim()) {
     resolvedCwd = cwdInput.trim();
     try {
-      const st = await stat(resolvedCwd);
+      const rp = await realpath(resolvedCwd);
+      const st = await stat(rp);
       if (st.isDirectory()) {
-        realCwd = await realpath(resolvedCwd);
+        realCwd = rp;
       }
     } catch {
       realCwd = '';
