@@ -1173,6 +1173,32 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       assert.equal(r16Undo.doc.contextMeta.notes, 'Verify [project]', 'undoDocEdit must scrub disambiguated parent Alpha identically to getOverlayState');
       assert.equal(r16Approve.doc.contextMeta.notes, 'Verify [project]', 'approvePendingEdit must scrub disambiguated parent Alpha identically to getOverlayState');
 
+      // R17 P1-3 & P2-1: double-quoted URL query secret rejected, and A:demo preserved when root only lives in managed snapshot or visible session cwd
+      const pidR17QuotedQuery = 'p9700000000170001';
+      const pidR17SnapColon = 'p9700000000170002';
+      const pidR17SessColon = 'p9700000000170003';
+      const r17Idx = new Map([
+        ['s_r17_colon', { id: 's_r17_colon', projectId: pidR17SessColon, cwd: '/work/A:demo' }],
+      ]);
+      const r17Rpc = createEngineEndpoints({
+        index: r17Idx,
+        projects: new Map([
+          [pidR17QuotedQuery, { name: 'https://h/?key="SecretSuffix"' }],
+          [pidR17SnapColon, { name: 'A:demo' }],
+          [pidR17SessColon, { name: 'A:demo' }],
+        ]),
+        managedStore: {
+          getSnapshot: (pid) => (pid === pidR17SnapColon ? { meta: { repoRoot: '/work/A:demo' } } : null),
+          isManaged: () => true,
+          getAutonomy: () => 'default',
+          readProject: async () => ({ doc: { version: 1, spec: [], context: [], decision: [], progress: [] }, rules: [] }),
+        },
+      });
+      const r17Ov = await r17Rpc.getOverlayState({ projectId: pidR17SnapColon });
+      assert.equal(r17Ov.projects.find((p) => p.projectId === pidR17QuotedQuery)?.name, `Project ${pidR17QuotedQuery.slice(-6)}`);
+      assert.equal(r17Ov.projects.find((p) => p.projectId === pidR17SnapColon)?.name, 'A:demo (0002)');
+      assert.equal(r17Ov.projects.find((p) => p.projectId === pidR17SessColon)?.name, 'A:demo (0003)');
+
       mem0Engine.dispose();
     } finally {
       rmSync(mem0Dir, { recursive: true, force: true });

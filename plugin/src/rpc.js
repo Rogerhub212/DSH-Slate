@@ -1127,8 +1127,18 @@ export function createEngineEndpoints(engine) {
     for (const pid of projectIds) {
       const projEntry = engine.projects?.get?.(pid) || null;
       const storedProj = storedProjCache.get(pid) || null;
+      const rawPreName = (typeof storedProj?.name === 'string' && storedProj.name.trim())
+        || (typeof projEntry?.name === 'string' && projEntry.name.trim())
+        || '';
+      const hasQuickRoot = Boolean([
+        storedProj?.repoRoot,
+        storedProj?.root,
+        projEntry?.repoRoot,
+        projEntry?.root,
+      ].find((v) => typeof v === 'string' && v.trim()));
       const explicitPreCheck = ovResolveSafeLabelParts([storedProj?.name, projEntry?.name], [], isSafeStr);
-      const snap = !explicitPreCheck.baseName ? getCachedSnap(pid) : null;
+      const maybeDrivePrefixed = Boolean(rawPreName && !/[\\/]/.test(rawPreName) && /^[A-Za-z]:/.test(rawPreName) && !hasQuickRoot);
+      const snap = (!explicitPreCheck.baseName || maybeDrivePrefixed) ? getCachedSnap(pid) : null;
       const { baseName: safeBase, parent: safeParent } = ovResolveSafeLabelParts(
         [storedProj?.name, projEntry?.name, snap?.meta?.name],
         [storedProj?.repoRoot, storedProj?.root, projEntry?.repoRoot, projEntry?.root, snap?.meta?.repoRoot, snap?.meta?.root],
@@ -1142,6 +1152,7 @@ export function createEngineEndpoints(engine) {
         hasSnap: snap !== null,
         baseName: safeBase,
         parent: safeParent,
+        maybeDrivePrefixed,
         isFallback: false,
       });
     }
@@ -1170,13 +1181,23 @@ export function createEngineEndpoints(engine) {
       ].find((v) => typeof v === 'string' && v.trim() && isSafeStr(v.trim()))?.trim() || '';
       const rawResolved = resolveProjectRepoRoot(item.projectId, null, snap, { cwdsByPid, aliasCache, snapCache });
       const resolvedRoot = (rawResolved && isSafeStr(rawResolved) ? rawResolved : '') || fallbackRoot;
+      if (item.maybeDrivePrefixed && resolvedRoot) {
+        const { baseName: resolvedBase, parent: resolvedParent } = ovResolveSafeLabelParts(
+          [item.storedProj?.name, item.projEntry?.name, snap?.meta?.name],
+          [resolvedRoot],
+          isSafeStr,
+        );
+        if (resolvedBase) item.baseName = resolvedBase;
+        if (!item.parent && resolvedParent) item.parent = resolvedParent;
+        return;
+      }
       const { folder, parent } = ovExtractFolderInfo(resolvedRoot);
       if (!item.baseName && folder && isSafeStr(folder)) item.baseName = folder;
       if (!item.parent && parent && isSafeStr(parent)) item.parent = parent;
     };
 
     for (const item of raw) {
-      if (!item.baseName || ((countsBefore.get(item.baseName) || 0) > 1 && !item.parent)) {
+      if (!item.baseName || (item.maybeDrivePrefixed && !item.parent) || ((countsBefore.get(item.baseName) || 0) > 1 && !item.parent)) {
         hydrateRoot(item);
       }
     }
