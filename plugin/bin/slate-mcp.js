@@ -10,7 +10,7 @@
  */
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { readdir, readFile, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -199,7 +199,7 @@ async function resolveProjectFromCwdReadOnly({ dshHome, cwdInput, projectHint })
         if (!meta) continue;
         let realMetaRoot = '';
         if (meta.repoRoot && existsSync(meta.repoRoot)) {
-          try { realMetaRoot = realpathSync(meta.repoRoot); } catch { realMetaRoot = ''; }
+          try { realMetaRoot = await realpath(meta.repoRoot); } catch { realMetaRoot = ''; }
         }
         const normRoots = [...new Set([meta.repoRoot, realMetaRoot].map((p) => (p ? normalizePath(p) : '')).filter(Boolean))];
         const hit = normTargets.some((nt) => normRoots.some((nr) => nt === nr || nt.startsWith(`${nr}/`) || nt.startsWith(`${nr}\\`)));
