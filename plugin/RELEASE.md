@@ -8,6 +8,22 @@ A short version. The complete notes are in the repository root [RELEASE.md](http
 
 Creating a GitHub release in `light-cheng/DSH-Slate` publishes `plugin/` (`@lightcheng/dsh-slate`) to npm automatically via `.github/workflows/release.yml` (npm OIDC trusted publishing, no npm token). Tag the release `vX.Y.Z`, matching `version` in `package.json`.
 
+### v0.3.1 — 2026-12-17
+
+Fixes four UI and display issues reported in Issue #62 (PR #63) alongside secret-redaction and snapshot-consistency hardening.
+
+#### What changes for you
+
+- **Readable project names in overlay, header & toast (PR #63, Fixes #62).** Resolves project display names and folder basenames across POSIX/Windows/UNC paths without exposing full OS paths, disambiguates duplicate names consistently across snapshots and overlay, and hardens credential redaction.
+- **Settings page overflow guard (PR #63, Fixes #62).** Keeps `.slate-page` controls, step rails, segments, and save bar bounded and wrapped when the Timeline sidebar is open or container width is narrow.
+- **Full-viewport modals via `document.body` portal (PR #63, Fixes #62).** Portals overlay and settings modals to `document.body` (`z-index: 1200`) with guarded outside clicks, Escape close, and full `Tab`/`Shift+Tab` focus trap.
+- **Docs tab "Documents & Autonomy" alignment (PR #63, Fixes #62).** Aligns description, mapped paths, autonomy controls, and buttons cleanly on the left edge across light/dark and EN/ZH.
+- **Checked by** `npm run verify` (672 pass / 0 fail, 10 skipped across 59 suites, 855 i18n keys) and Chromium `ui-stress` (20/20).
+
+#### Included PRs
+
+#63 fix Issue #62 project display names, settings overflow, body-portaled modals & Docs tab alignment
+
 ### v0.3.0 — 2026-12-16
 
 Pivots Slate to per-project documents (`Spec`, `Context`, `Decision`, `Progress`) with quiet first-turn handoffs, replaces the right-sidebar panel with the 4-tab status overlay (`Overview` / `Docs` / `Rules` / `Links`), adds optional repo `docs/` mode (`docs/.slate.json` + 5-step `slate_init` wizard), sets process reminders off by default, integrates DSH-Strata and DSH-Mem0 coordination, and includes DSH `0.3.x` compatibility and desktop live-test fixes since 0.2.9.
@@ -264,6 +280,21 @@ A rewrite: Slate watches sessions from the host side. Nothing is added to any re
 ### 如何发布
 
 在 `light-cheng/DSH-Slate` 发布 GitHub Release 会通过 `.github/workflows/release.yml` 自动把 `plugin/`（`@lightcheng/dsh-slate`）发布到 npm（npm OIDC Trusted Publishing，不用 npm token）。Release tag 写成 `vX.Y.Z`，和 `package.json` 的 `version` 一致。
+
+### v0.3.1 — 2026-12-17
+
+修复 Issue #62 反馈的 4 项界面与显示问题（PR #63），并完善凭据脱敏与快照一致性。
+
+#### 你能看到的变化
+
+- **真实项目名显示与同名区分（PR #63，Fixes #62）。** 兼容 POSIX/Windows/UNC 路径解析目录名且绝不暴露本机完整路径，统一快照、轻提示与浮窗的同名区分，并强化凭据脱敏。
+- **窄容器与右侧时间线侧栏设置页自适应（PR #63，Fixes #62）。** 修复 `.slate-page` 内部控件在窄宽下溢出或分段按钮截断的问题。
+- **全屏弹窗挂载至 `document.body`（PR #63，Fixes #62）。** 统一以 `z-index: 1200` 挂载全屏遮罩弹窗，完善外点判定、Escape 关闭与 `Tab`/`Shift+Tab` 焦点循环。
+- **「文档与自主度」左对齐与间距对齐（PR #63，Fixes #62）。** 统一中英文与浅深色下的左边缘对齐和垂直间距。
+
+#### 包含的 PR
+
+#63 修复 Issue #62 项目名显示、设置页窄宽溢出、全屏弹窗 Portal 与文档页卡片对齐
 
 ### v0.3.0 — 2026-12-16
 

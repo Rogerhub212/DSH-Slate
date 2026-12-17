@@ -159,7 +159,7 @@ To try a local build, install its tarball:
 ```sh
 cd plugin
 npm pack
-dsh plugin --profile web add ./lightcheng-dsh-slate-0.3.0.tgz
+dsh plugin --profile web add ./lightcheng-dsh-slate-0.3.1.tgz
 ```
 
 A `link:` install cannot load the settings page's schema (the optional `@deepseek-ai/schemastery` peer is not resolved from a linked folder), so settings fall back to the defaults. Use the tarball or the npm package.
