@@ -32,9 +32,9 @@ const MEM0_SECRET_PATTERNS = [
 
 const SLATE_SECRET_PATTERNS = [
   // `--password=x`, `--token x`, `--token="x"`, `--token="abc"SecretSuffix`, `--api-key=x`, `--secret=x`
-  [/(--(?:password|passwd|token|api[-_]?key|secret|auth[-_]?token)(?:=|\s+))(?!(?:["']?)\[REDACTED\](?:["']?)(?:$|[\s;,)\]}]))(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'`;,)\]}]+)+/gi, '$1[REDACTED]'],
+  [/(--(?:password|passwd|token|api[-_]?key|secret|auth[-_]?token)(?:=|\s+))(?!(?:["']?)\[REDACTED\](?:["']?)(?:$|[\s;]))(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'`;])+/gi, '$1[REDACTED]'],
   // `NPM_TOKEN=x`, `_TOKEN=x`, `_API_TOKEN="x"`, `GH_TOKEN='abc\'`, `export GH_TOKEN="x"`
-  [/((?<![A-Za-z0-9])(?:[A-Za-z_][A-Za-z0-9_]*)?_(?:KEY|TOKEN|SECRET|PASSWORD)\s*=\s*)(?!(?:["']?)\[REDACTED\](?:["']?)(?:$|[\s;,)\]}]))(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"'`;,)\]}]+)+/g, '$1[REDACTED]'],
+  [/((?<![A-Za-z0-9])(?:[A-Za-z_][A-Za-z0-9_]*)?_(?:KEY|TOKEN|SECRET|PASSWORD)\s*=\s*)(?!(?:["']?)\[REDACTED\](?:["']?)(?:$|[\s;]))(?:"(?:[^"\\]|\\.)*"|'[^']*'|\\.|[^\s"'`;])+/g, '$1[REDACTED]'],
   // URL credentials including empty-username (`redis://:pass@host`), empty-password (`https://token:@host`), token-only userinfo (`https://token@github.com`), and underscore-prefixed (`demo_https://...`) forms.
   [/(?<![A-Za-z0-9])([a-z][a-z0-9+.-]*:\/\/(?:[^\s:/@]+)?:)[^\s@/]+(@)/gi, '$1[REDACTED]$2'],
   [/(?<![A-Za-z0-9])([a-z][a-z0-9+.-]*:\/\/)(?!(?:[^\s/@]*:)?\[REDACTED\]@)[^\s/@]+(@)/gi, '$1[REDACTED]$2'],

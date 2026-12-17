@@ -71,6 +71,15 @@ test('underscore-prefixed vendor tokens are redacted', () => {
     "https://h/?token=foo'SecretSuffix",
     "https://h/?key='SecretSuffix'",
     '_TOKEN=demoSecret',
+    '--token=abc,SecretSuffix',
+    'GH_TOKEN=abc]SecretSuffix',
+    'GH_TOKEN=,SecretSuffix',
+    '--password=abc"SecretSuffix"',
+    'API_SECRET=abc"SecretSuffix"',
+    'GH_TOKEN=sk-1234567890+SecretSuffix',
+    '--token=abc\\;SecretSuffix',
+    'GH_TOKEN=abc\\;SecretSuffix',
+    'API_TOKEN=abc\\ SecretSuffix',
   ]) {
     const out = redactSecrets(sample);
     assert.notEqual(out, sample, `must redact ${sample}`);

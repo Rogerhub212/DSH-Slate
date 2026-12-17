@@ -1141,6 +1141,38 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       assert.equal(r13Ov.projects.find((p) => p.projectId === pidR14Pending)?.name, 'demo (pending)');
       assert.equal(r13Ov.edits[0]?.status, 'pending', 'parent folder named pending must not corrupt edit.status');
 
+      // R16 P1-1 & P2-1: comma-prefixed secret project rejected, and undoDocEdit / approvePendingEdit use same disambiguated parent privacy set as getOverlayState
+      const pidR16Comma = 'p9600000000160001';
+      mem0Engine.projects.set(pidR16Comma, { name: 'GH_TOKEN=,SecretSuffix', kind: 'git', mode: 'auto', goal: null, revision: 0 });
+      const r16CommaOv = await mem0Engine.endpoints.getOverlayState({ projectId: pidR16Comma });
+      assert.equal(r16CommaOv.projects.find((p) => p.projectId === pidR16Comma)?.name, `Project ${pidR16Comma.slice(-6)}`);
+
+      const pidR16Alpha = 'p9600000000160002';
+      const pidR16Beta = 'p9600000000160003';
+      const r16Doc = { contextMeta: { notes: 'Verify Alpha' } };
+      const r16State = { doc: r16Doc, rules: [] };
+      const r16Rpc = createEngineEndpoints({
+        index: new Map(),
+        projects: new Map([
+          [pidR16Alpha, { name: '/work/Alpha/Repo' }],
+          [pidR16Beta, { name: '/work/Beta/Repo' }],
+        ]),
+        managedStore: {
+          getSnapshot: () => r16State,
+          isManaged: () => true,
+          getAutonomy: () => 'default',
+          readProject: async () => r16State,
+          undoLastEdit: async () => ({ ok: true, doc: r16Doc }),
+          approvePendingEdit: async () => ({ ok: true, doc: r16Doc }),
+        },
+      });
+      const r16Ov = await r16Rpc.getOverlayState({ projectId: pidR16Alpha });
+      const r16Undo = await r16Rpc.undoDocEdit({ projectId: pidR16Alpha, editId: 'edit_12345' });
+      const r16Approve = await r16Rpc.approvePendingEdit({ projectId: pidR16Alpha, editId: 'edit_12345' });
+      assert.equal(r16Ov.doc.contextMeta.notes, 'Verify [project]');
+      assert.equal(r16Undo.doc.contextMeta.notes, 'Verify [project]', 'undoDocEdit must scrub disambiguated parent Alpha identically to getOverlayState');
+      assert.equal(r16Approve.doc.contextMeta.notes, 'Verify [project]', 'approvePendingEdit must scrub disambiguated parent Alpha identically to getOverlayState');
+
       mem0Engine.dispose();
     } finally {
       rmSync(mem0Dir, { recursive: true, force: true });

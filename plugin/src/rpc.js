@@ -937,19 +937,12 @@ export function createEngineEndpoints(engine) {
   }
 
   async function readPrivateNames(projectId, meta = null, extraPids = []) {
-    const storedProjCache = new Map();
-    const snapCache = new Map();
-    const allPids = [projectId, ...extraPids].filter(Boolean);
-    await ensureStoredProjects(allPids, storedProjCache);
-    const cwdsByPid = buildVisibleCwdsByPid();
-    const out = new Set(privateNamesForProject(projectId, meta, { snapCache, storedProjCache, cwdsByPid }));
-    for (const pid of extraPids) {
-      if (!pid) continue;
-      for (const n of privateNamesForProject(pid, null, { snapCache, storedProjCache, cwdsByPid })) {
-        out.add(n);
-      }
-    }
-    return [...out];
+    const knownPids = [...new Set([...knownProjectIdsSet(), ...extraPids])].filter(Boolean);
+    const { privateNames, allRulePrivateList } = await collectRulePrivacyContext(projectId, meta, {
+      knownPids,
+      recurringGroups: [],
+    });
+    return extraPids.length > 0 ? allRulePrivateList : privateNames;
   }
 
   function aliasesSetOf(projectId, snapCache = null) {
