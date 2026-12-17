@@ -286,6 +286,12 @@ export function normalizeFoldLandedFull(payload, now = Date.now()) {
   const auto = payload.auto !== false;
   const topic = sanitizeExportText(typeof payload.topic === 'string' ? payload.topic : '', 60);
   const summary = sanitizeExportText(typeof payload.summary === 'string' ? payload.summary : '', 600);
+  const bullets = Array.isArray(payload.bullets)
+    ? payload.bullets
+        .map((b) => sanitizeExportText(typeof b === 'string' ? b : '', 200))
+        .filter(Boolean)
+        .slice(0, 8)
+    : [];
   const range = payload.range && typeof payload.range === 'object'
     ? {
         start: Number.isInteger(payload.range.start) ? payload.range.start : null,
@@ -301,6 +307,7 @@ export function normalizeFoldLandedFull(payload, now = Date.now()) {
     auto,
     archiveRef: parsedRef ? parsedRef.ref : null,
     summary,
+    ...(bullets.length > 0 ? { bullets } : {}),
     range,
     createdAt: typeof payload.createdAt === 'string' && payload.createdAt.trim()
       ? toIsoTimestamp(payload.createdAt, now)

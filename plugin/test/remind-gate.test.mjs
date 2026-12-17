@@ -36,10 +36,10 @@ async function turn(h, s, actions = [], { user } = {}) {
 
 // ---------------------------------------------------------------- B: levels
 
-test('levels: Light = failing, gap, stale, loop, conflict, regress; Standard adds recon + relay and is the default; Active adds waking', () => {
+test('levels: Restrained = failing, loop, conflict; Standard adds recon + relay and is the default; Active adds waking', () => {
   const on = (level) => Object.entries(REMIND_PRESETS[level].types).filter(([, v]) => v).map(([k]) => k).sort();
-  assert.deepEqual(on('restrained'), ['conflict', 'failing', 'gap', 'loop', 'regress', 'stale']);
-  assert.deepEqual(on('standard'), ['conflict', 'failing', 'gap', 'loop', 'recon', 'regress', 'relay', 'stale']);
+  assert.deepEqual(on('restrained'), ['conflict', 'failing', 'loop']);
+  assert.deepEqual(on('standard'), ['conflict', 'failing', 'loop', 'recon', 'relay']);
   assert.deepEqual(on('active'), on('standard'));
   assert.deepEqual([REMIND_PRESETS.restrained.loopThreshold, REMIND_PRESETS.restrained.maxRepeats], [3, 2]);
   assert.deepEqual([REMIND_PRESETS.standard.loopThreshold, REMIND_PRESETS.standard.maxRepeats], [3, 2]);
@@ -54,19 +54,20 @@ test('levels: Light = failing, gap, stale, loop, conflict, regress; Standard add
 // ---------------------------------------------------------------- C: the gate
 
 for (const level of ['restrained', 'standard', 'active']) {
-  test(`gate (${level}): gap > stale > recon, one per step, each cause once a turn, then the turn may end`, async () => {
+  test(`gate (${level}): failing > recon, one per step, each cause once a turn, then the turn may end`, async () => {
     const h = await remindHost({ settings: { remindLevel: level } });
     try {
       await withChecklist(h);
       const s = h.session('session-a');
-      // An earlier turn passed `npm test`.
-      await turn(h, s, [() => s.bash('npm test', 0)], { user: 'x' });
       s.turnStart();
       await s.step();
-      await s.bash('npm run lint', 0); // a pass this turn (recon), not the same runner (stale stays)
+      await s.bash('npm run lint', 0); // a pass this turn (recon if enabled)
       h.advance(1000);
       await s.step();
-      await s.edit('src/a.js'); // code changed after every check: gap and stale hold
+      await s.edit('src/a.js');
+      h.advance(1000);
+      await s.step();
+      await s.bash('npm test', 1); // failing holds (highest priority)
       h.advance(1000);
       await s.step();
       const order = [];
@@ -79,14 +80,13 @@ for (const level of ['restrained', 'standard', 'active']) {
         const st = await s.step();
         assert.equal(st.slate.length, 1, 'the gate notice is claimed by the very next step');
       }
-      // 0.2.x (FR-34 / AC-42): single-turn global gate cap = 1; highest-priority cause (gap) wins,
+      // 0.2.x (FR-34 / AC-42): single-turn global gate cap = 1; failing wins,
       // and subsequent turnStopping calls in the same turn are let go so the model never loops.
-      const expected = ['gap'];
-      assert.deepEqual(order, expected, 'priority order, capped at 1 gate stop per turn (AC-42)');
+      assert.deepEqual(order, ['failing'], 'priority order, capped at 1 gate stop per turn (AC-42)');
       assert.equal(s.turnStopping().length, 0, 'the model still ends: let go, never held again this turn');
       s.turnEnd();
-      assert.equal(byKind(h, 'gap').length, 1, 'gap: the turn-end fallback skips what the gate held');
-      assert.equal(byKind(h, 'gap')[0].response, 'pending', 'unanswered stays open (no response) for the next judging point');
+      assert.equal(byKind(h, 'failing').length, 1, 'failing: the turn-end fallback skips what the gate held');
+      assert.equal(byKind(h, 'failing')[0].responseCode, 'model-replied', 'below cap: turn-end records model-replied (E1)');
     } finally {
       await h.close();
     }
@@ -99,7 +99,7 @@ test('gate: off never holds a turn; a cause gated and ignored is reminded again 
     const s = off.session('session-a');
     s.turnStart();
     await s.step();
-    await s.edit('src/a.js');
+    await s.bash('npm test', 1);
     assert.equal(s.turnStopping().length, 0);
   } finally {
     await off.close();
@@ -107,57 +107,66 @@ test('gate: off never holds a turn; a cause gated and ignored is reminded again 
   const h = await remindHost({ settings: { remindLevel: 'standard' } });
   try {
     const s = h.session('session-a');
-    await turn(h, s, [() => s.bash('npm test', 0)], { user: 'x' });
-    const staleTurn = async () => {
+    const failTurn = async (withFail) => {
       s.turnStart();
       await s.step();
-      await s.edit('src/cart.js');
-      h.advance(1000);
-      await s.step();
-      await s.bash('npm run lint', 0);
-      h.advance(1000);
-      await s.step();
+      if (withFail) {
+        await s.bash('npm test', 1);
+        h.advance(1000);
+        await s.step();
+      }
       const gated = s.turnStopping();
       await s.step();
       await s.step();
       s.turnEnd();
       return gated;
     };
-    assert.equal((await staleTurn()).length, 1, 'turn 1: stale gated');
-    assert.equal(byKind(h, 'stale').length, 1);
-    assert.equal((await staleTurn()).length, 1, 'turn 2: a new turn, the same cause may be held once more');
-    assert.equal(byKind(h, 'stale').length, 2);
-    assert.equal(byKind(h, 'stale')[0].attempt, 2);
-    assert.equal(byKind(h, 'stale')[0].response, 'escalated', 'the gate gave the last reminder and the model ended: escalated at this turn end (user 2026-12-04)');
+    assert.equal((await failTurn(true)).length, 1, 'turn 1: failing gated');
+    assert.equal(byKind(h, 'failing').length, 1);
+    assert.equal((await failTurn(true)).length, 1, 'turn 2: a new turn, the same cause may be held once more');
+    assert.equal(byKind(h, 'failing').length, 2);
+    assert.equal(byKind(h, 'failing')[0].attempt, 2);
+    assert.equal(byKind(h, 'failing')[0].response, 'escalated', 'the gate gave the last reminder and the model ended: escalated at this turn end (user 2026-12-04)');
     assert.equal(s.rec.escalated, true);
-    assert.equal((await staleTurn()).length, 0, 'an escalated cause is never held again');
-    assert.equal(byKind(h, 'stale').length, 2);
+    assert.equal((await failTurn(true)).length, 0, 'an escalated cause is never held again');
+    assert.equal(byKind(h, 'failing').length, 2);
   } finally {
     await h.close();
   }
 });
 
-test('wording: the gate says "this turn"; a reminder delivered with a later turn says "last turn" (zh / en)', async () => {
+test('wording: recon gate says "this turn"; a reminder delivered with a later turn says "last turn" (zh / en)', async () => {
   const h = await remindHost({ settings: { remindLevel: 'standard' } });
   try {
+    await withChecklist(h);
     const zh = h.session('session-zh');
     zh.turnStart();
     zh.user('修一下购物车');
     await zh.step();
     await zh.edit('src/a.js');
+    h.advance(1000);
+    await zh.step();
+    await zh.bash('npm test', 0);
+    h.advance(1000);
+    await zh.step();
     const gated = zh.turnStopping();
-    assert.match(textOf(gated[0]), /没跑测试：这一轮改了 src\/a\.js/);
+    assert.match(textOf(gated[0]), /该勾清单了：这一轮验证通过了/);
     zh.turnEnd();
-    await turn(h, zh, [() => zh.edit('src/b.js')], { user: '继续' });
+    await turn(h, zh, [() => zh.edit('src/b.js'), () => zh.bash('npm test', 0)], { user: '继续' });
     const queued = zh.agent.inbox.at(-1);
-    assert.match(textOf(queued), /没跑测试：上一轮改了 src\/b\.js/, 'fallback at the turn end, read with the next turn');
+    assert.match(textOf(queued), /该勾清单了：上一轮验证通过了/, 'fallback at the turn end, read with the next turn');
     const en = h.session('session-en');
-    await turn(h, en, [() => en.edit('src/c.js')], { user: 'fix the cart' });
-    assert.match(textOf(en.agent.inbox.at(-1)), /No tests run: src\/c\.js changed last turn/);
+    await turn(h, en, [() => en.edit('src/c.js'), () => en.bash('npm test', 0)], { user: 'fix the cart' });
+    assert.match(textOf(en.agent.inbox.at(-1)), /Time to tick the checklist: checks passed last turn/);
     en.turnStart();
     await en.step();
     await en.edit('src/d.js');
-    assert.match(textOf(en.turnStopping()[0]), /src\/d\.js changed this turn/);
+    h.advance(1000);
+    await en.step();
+    await en.bash('npm test', 0);
+    h.advance(1000);
+    await en.step();
+    assert.match(textOf(en.turnStopping()[0]), /checks passed this turn/);
     const text = await import('../src/remind/text.js');
     for (const tmpl of [...Object.values(text.TEMPLATES), ...Object.values(text.AFTER_CHECK_TEMPLATES)]) {
       for (const [kind, body] of Object.entries(tmpl)) {
@@ -176,77 +185,23 @@ async function rawLog(h) {
   return (await readFile(file, 'utf8')).split('\n').filter(Boolean).map((l) => JSON.parse(l));
 }
 
-// User 2026-12-05: a turn checked before its last edits names only the files changed after
-// that check; the trigger itself is unchanged.
-test('gap after a check this turn: only the files changed after it, "after the last check" wording (zh / en)', async () => {
+test('speculative gap never triggers after a check or without checks in 0.3.2 (zh / en)', async () => {
   const h = await remindHost({ settings: { remindLevel: 'standard' } });
   try {
-    for (const [id, user, lang] of [['session-zh', '改一下模板', 'zh'], ['session-en', 'update the template', 'en']]) {
+    for (const [id, user] of [['session-zh', '改一下模板'], ['session-en', 'update the template']]) {
       const s = h.session(id);
       s.turnStart();
       s.user(user);
       await s.step();
-      for (const act of [() => s.edit('src/a.js'), () => s.edit('src/b.js'), () => s.bash('npm test', 0), () => s.edit('templates/c.json')]) {
+      for (const act of [() => s.edit('src/a.js'), () => s.bash('npm test', 0), () => s.edit('templates/c.json')]) {
         await act();
         h.advance(1000);
         await s.step();
       }
-      const gated = s.turnStopping();
-      assert.equal(gated.length, 1);
-      const entry = (await rawLog(h)).find((e) => e.sessionId === id && e.kind === 'gap');
-      assert.ok(entry, `${lang}: gap still triggers`);
-      assert.deepEqual(entry.params.files, ['templates/c.json'], `${lang}: checked files left out`);
-      assert.equal(entry.params.afterCheck, true, `${lang}: afterCheck kept on the log entry (restored with it)`);
-      if (lang === 'zh') {
-        assert.equal(textOf(gated[0]).split('\n')[1], '没跑测试：这一轮最后一次验证之后又改了 templates/c.json，之后没有再跑测试或构建。报告完成前请先跑相关验证；确实不需要的话请说明原因。');
-        assert.equal(entry.summary, '最后一次验证之后又改了 templates/c.json');
-      } else {
-        assert.equal(textOf(gated[0]).split('\n')[1], 'No tests run: templates/c.json changed this turn after the last check, and nothing was tested or built since. Run the relevant check before reporting done, or say why none is needed.');
-        assert.equal(entry.summary, 'Changed templates/c.json after the last check');
-      }
+      assert.equal(s.turnStopping().length, 0);
       s.turnEnd();
     }
-  } finally {
-    await h.close();
-  }
-});
-
-test('gap with no check this turn: the whole turn\'s files, wording unchanged (also when the check was last turn)', async () => {
-  const h = await remindHost({ settings: { remindLevel: 'standard' } });
-  try {
-    const s = h.session('session-a');
-    s.turnStart();
-    s.user('改两个文件');
-    await s.step();
-    for (const act of [() => s.edit('src/a.js'), () => s.edit('src/b.js')]) {
-      await act();
-      h.advance(1000);
-      await s.step();
-    }
-    const gated = s.turnStopping();
-    assert.equal(textOf(gated[0]).split('\n')[1], '没跑测试：这一轮改了 src/a.js、src/b.js，之后没有跑过测试或构建。报告完成前请先跑相关验证；确实不需要的话请说明原因。');
-    const first = (await rawLog(h)).find((e) => e.kind === 'gap');
-    assert.deepEqual(first.params.files, ['src/a.js', 'src/b.js']);
-    assert.equal(first.params.afterCheck, undefined);
-    assert.equal(first.summary, '改了 src/a.js、src/b.js，之后没有跑验证');
-    s.turnEnd();
-    // A check in the last turn, then only edits this turn: lastVerifyAt < turnStartAt.
-    const t = h.session('session-b');
-    await turn(h, t, [() => t.edit('src/x.js'), () => t.bash('npm test', 0)], { user: '先跑测试' });
-    t.turnStart();
-    t.user('再改');
-    await t.step();
-    for (const act of [() => t.edit('src/y.js'), () => t.edit('src/z.js')]) {
-      await act();
-      h.advance(1000);
-      await t.step();
-    }
-    const g2 = t.turnStopping();
-    assert.equal(textOf(g2[0]).split('\n')[1], '没跑测试：这一轮改了 src/y.js、src/z.js，之后没有跑过测试或构建。报告完成前请先跑相关验证；确实不需要的话请说明原因。');
-    const e2 = (await rawLog(h)).find((e) => e.sessionId === 'session-b' && e.kind === 'gap');
-    assert.deepEqual(e2.params.files, ['src/y.js', 'src/z.js']);
-    assert.equal(e2.params.afterCheck, undefined);
-    t.turnEnd();
+    assert.equal(byKind(h, 'gap').length, 0);
   } finally {
     await h.close();
   }
@@ -254,11 +209,14 @@ test('gap with no check this turn: the whole turn\'s files, wording unchanged (a
 
 // ---------------------------------------------------------------- D: waking
 
-/** A turn the session runs on its own (a wake): no user message, changes code, no check. */
-async function unattendedGap(h, s, file) {
+/** A turn that triggers recon at turn/end (brand-new turn key each time, so it always queues/wakes). */
+async function unattendedRecon(h, s, file) {
   s.turnStart();
   await s.step();
   await s.edit(file);
+  h.advance(1000);
+  await s.step();
+  await s.bash('npm test', 0);
   h.advance(1000);
   await s.step();
   s.turnEnd();
@@ -267,24 +225,25 @@ async function unattendedGap(h, s, file) {
 test('wake (defaults 30 / +30 / 6 h): first at once, then 30, 60 … minutes apart; budget-skipped is logged', async () => {
   const h = await remindHost({ settings: { remindLevel: 'active' } });
   try {
+    await withChecklist(h);
     const s = h.session('session-a');
-    await turn(h, s, [() => s.edit('src/a.js')], { user: 'x' });
+    await turn(h, s, [() => s.edit('src/a.js'), () => s.bash('npm test', 0)], { user: 'x' });
     assert.equal(s.agent.woke.length, 1, 'first wake: immediate');
-    assert.equal(byKind(h, 'gap')[0].route, 'wake');
-    assert.equal(byKind(h, 'gap')[0].wake, 'woken');
+    assert.equal(byKind(h, 'recon')[0].route, 'wake');
+    assert.equal(byKind(h, 'recon')[0].wake, 'woken');
     h.advance(29 * MIN);
-    await unattendedGap(h, s, 'src/b.js');
+    await unattendedRecon(h, s, 'src/b.js');
     assert.equal(s.agent.woke.length, 1, '29 min < 30');
-    assert.equal(byKind(h, 'gap')[0].route, 'queue');
-    assert.equal(byKind(h, 'gap')[0].wake, 'budget-skipped');
+    assert.equal(byKind(h, 'recon')[0].route, 'queue');
+    assert.equal(byKind(h, 'recon')[0].wake, 'budget-skipped');
     h.advance(2 * MIN);
-    await unattendedGap(h, s, 'src/c.js');
+    await unattendedRecon(h, s, 'src/c.js');
     assert.equal(s.agent.woke.length, 2, '≥ 30 min after the first');
     h.advance(59 * MIN);
-    await unattendedGap(h, s, 'src/d.js');
+    await unattendedRecon(h, s, 'src/d.js');
     assert.equal(s.agent.woke.length, 2, 'second gap is 60 min');
     h.advance(2 * MIN);
-    await unattendedGap(h, s, 'src/e.js');
+    await unattendedRecon(h, s, 'src/e.js');
     assert.equal(s.agent.woke.length, 3);
   } finally {
     await h.close();
@@ -294,20 +253,21 @@ test('wake (defaults 30 / +30 / 6 h): first at once, then 30, 60 … minutes apa
 test('wake (step 0 = fixed 10 minutes), at most 5 per session, counted again after the user writes', async () => {
   const h = await remindHost({ settings: { remindLevel: 'active', remindWakeFirstMinutes: 10, remindWakeStepMinutes: 0 } });
   try {
+    await withChecklist(h);
     const s = h.session('session-a');
-    await turn(h, s, [() => s.edit('src/a0.js')], { user: 'x' });
+    await turn(h, s, [() => s.edit('src/a0.js'), () => s.bash('npm test', 0)], { user: 'x' });
     assert.equal(s.agent.woke.length, 1);
     h.advance(9 * MIN);
-    await unattendedGap(h, s, 'src/a1.js');
+    await unattendedRecon(h, s, 'src/a1.js');
     assert.equal(s.agent.woke.length, 1, 'fixed 10 min');
     for (let i = 2; i < 8; i += 1) {
       h.advance(11 * MIN);
-      await unattendedGap(h, s, `src/a${i}.js`);
+      await unattendedRecon(h, s, `src/a${i}.js`);
     }
     assert.equal(s.agent.woke.length, 5, 'default cap 5 wakes per session');
-    assert.equal(byKind(h, 'gap')[0].wake, 'budget-skipped');
+    assert.equal(byKind(h, 'recon')[0].wake, 'budget-skipped');
     h.advance(11 * MIN);
-    await turn(h, s, [() => s.edit('src/u.js')], { user: 'keep going' });
+    await turn(h, s, [() => s.edit('src/u.js'), () => s.bash('npm test', 0)], { user: 'keep going' });
     assert.equal(s.agent.woke.length, 6, 'the user wrote to it: count and spacing start over');
   } finally {
     await h.close();
@@ -356,43 +316,46 @@ test('settings page: the waking warning and its two fields are drawn only throug
 // ---------------------------------------------------------------- F: log fields
 
 test('log: route says gate / immediate / queue / wake / board; wake and idle timeouts say why', async () => {
-  const h = await remindHost({ settings: { remindLevel: 'standard' } });
+  const h = await remindHost({ settings: { remindLevel: 'standard', remindLoopThreshold: 2 } });
   try {
     const s = h.session('session-a');
     s.turnStart();
     s.user('x');
     await s.step();
-    for (const g of ['a', 'b', 'c']) {
+    for (const g of ['a', 'b']) {
       await s.bash(`npm test -- ${g}`, 1);
       await s.step();
     }
     assert.equal(byKind(h, 'loop')[0].route, 'immediate');
-    // The runner passes again (a failed check would make the gate say 测试未通过 instead of gap).
     await s.bash('npm test', 0);
+    await s.step();
+    await s.bash('pytest', 1);
     h.advance(1000);
-    await s.edit('src/a.js');
+    await s.step();
     s.turnStopping();
-    assert.equal(byKind(h, 'gap')[0].route, 'gate');
+    assert.equal(byKind(h, 'failing')[0].route, 'gate');
     s.turnEnd();
     const q = h.session('session-q');
-    await turn(h, q, [() => q.edit('src/q.js')], { user: 'x' });
-    assert.equal(byKind(h, 'gap')[0].route, 'queue');
-    assert.equal(byKind(h, 'gap')[0].wake, undefined, 'no wake tried on Standard');
+    await turn(h, q, [() => q.bash('npm test', 1)], { user: 'x' });
+    await turn(h, q, [() => q.bash('npm test', 1)]);
+    assert.equal(byKind(h, 'loop')[0].route, 'queue');
+    assert.equal(byKind(h, 'loop')[0].wake, undefined, 'no wake tried on Standard');
     // idle never comes: the fallback delivers and the log says so
     const t = h.session('session-t');
+    await turn(h, t, [() => t.bash('npm test', 1)], { user: 'x' });
     t.turnStart();
-    t.user('x');
     await t.step();
-    await t.edit('src/t.js');
+    await t.bash('npm test', 1);
     t.turnEnd('completed', { idle: false });
     assert.equal(t.agent.inbox.length, 0, 'waiting for idle');
     h.fireTimeouts();
     assert.equal(t.agent.inbox.length, 1);
-    assert.equal(byKind(h, 'gap')[0].wait, 'idle-timeout');
+    assert.equal(byKind(h, 'loop')[0].wait, 'idle-timeout');
     h.setSettings({ otherSessionAction: 'board' });
     const b = h.session('session-b');
-    await turn(h, b, [() => b.edit('src/b.js')], { user: 'x' });
-    assert.equal(byKind(h, 'gap')[0].route, 'board');
+    await turn(h, b, [() => b.bash('npm test', 1)], { user: 'x' });
+    await turn(h, b, [() => b.bash('npm test', 1)]);
+    assert.equal(byKind(h, 'loop')[0].route, 'board');
     // the jsonl lines carry the same fields
     await h.reminders.flush();
     const lines = await readFile(join(h.dir, 'dsh-home', 'storages', 'dsh-slate', 'v3', 'state', 'remind', 'log', `${PROJECT}.jsonl`), 'utf8');
@@ -403,16 +366,16 @@ test('log: route says gate / immediate / queue / wake / board; wake and idle tim
   } finally {
     await h.close();
   }
-  const a = await remindHost({ settings: { remindLevel: 'active' } });
+  const a = await remindHost({ settings: { remindLevel: 'active', remindTypes: { failing: false } } });
   try {
     const s = a.session('session-w');
+    await turn(a, s, [() => s.bash('npm test', 1)], { user: 'x' });
     s.turnStart();
-    s.user('x');
     await s.step();
-    await s.edit('src/w.js');
+    await s.bash('npm test', 1);
     s.turnEnd('completed', { idle: false });
     a.fireTimeouts();
-    assert.equal(byKind(a, 'gap')[0].wake, 'idle-timeout', 'a wake that never saw idle says so');
+    assert.equal(byKind(a, 'loop')[0].wake, 'idle-timeout', 'a wake that never saw idle says so');
     assert.equal(s.agent.woke.length, 0, 'still running: queued as a step instead of a followup');
   } finally {
     await a.close();
@@ -421,24 +384,23 @@ test('log: route says gate / immediate / queue / wake / board; wake and idle tim
 
 // ---------------------------------------------------------------- Windows timeline
 
-test('regression (Windows, Active): 11:55 gap wakes; 11:58 recon and 13:43 stale arrive in their own turn, not hours later', async () => {
-  const h = await remindHost({ settings: { remindLevel: 'active' } });
+test('regression (Windows, Active): failing wakes, recon holds at the gate without redundant stale/gap reminders', async () => {
+  const h = await remindHost({ settings: { remindLevel: 'active', remindTypes: { failing: false } } });
   try {
     await withChecklist(h);
     const s = h.session('session-win');
-    await turn(h, s, [() => s.bash('npm test', 0)], { user: '修一下' });
-    // 11:55 — the turn ended without passing the gate (as in the Windows log); the turn-end
-    // fallback finds the gap after the session stopped and wakes it.
+    await turn(h, s, [() => s.bash('npm test', 1)], { user: '修一下' });
+    // 11:55 — loop ② ends without passing the gate -> wakes the session.
     s.turnStart();
     s.user('继续');
     await s.step();
-    await s.edit('src/a.js');
+    await s.bash('npm test', 1);
     h.advance(1000);
     await s.step();
     s.turnEnd();
-    assert.equal(s.agent.woke.length, 1, '11:55 gap wakes the session');
-    assert.equal(byKind(h, 'gap')[0].route, 'wake');
-    // 11:58 — the woken turn runs the tests (gap answered) and ends without ticking.
+    assert.equal(s.agent.woke.length, 1, '11:55 loop wakes the session');
+    assert.equal(byKind(h, 'loop')[0].route, 'wake');
+    // 11:58 — the woken turn fixes tests and passes without ticking checklist -> recon held at gate.
     h.advance(3 * MIN);
     s.turnStart();
     await s.step();
@@ -449,12 +411,12 @@ test('regression (Windows, Active): 11:55 gap wakes; 11:58 recon and 13:43 stale
     h.advance(1000);
     await s.step();
     const recon = s.turnStopping();
-    assert.equal(recon.length, 1, 'recon held this turn open (before: queued for the next user turn at 13:30)');
+    assert.equal(recon.length, 1, 'recon held this turn open');
     assert.match(textOf(recon[0]), /该勾清单了：这一轮验证通过了/);
     assert.equal(byKind(h, 'recon')[0].route, 'gate');
     assert.equal((await s.step()).slate.length, 1, 'delivered at the very next step of the same turn');
     s.turnEnd();
-    // 13:43 — a later turn changes code after the pass and only lints.
+    // 13:43 — editing another file after pass does NOT emit speculative stale or gap in 0.3.2.
     h.advance(105 * MIN);
     s.turnStart();
     s.user('再改一处');
@@ -465,15 +427,10 @@ test('regression (Windows, Active): 11:55 gap wakes; 11:58 recon and 13:43 stale
     await s.bash('npm run lint', 0);
     h.advance(1000);
     await s.step();
-    const stale = s.turnStopping();
-    assert.equal(stale.length, 1, 'stale held this turn open (before: queued until 08:41 the next day)');
-    assert.match(textOf(stale[0]), /改后没重测/);
-    assert.equal(byKind(h, 'stale')[0].route, 'gate');
-    assert.equal((await s.step()).slate.length, 1);
-    while (s.turnStopping().length) await s.step(); // the host asks again after each held step
-    s.turnEnd();
-    assert.equal(s.agent.woke.length, 1, 'neither needed a wake');
-    assert.equal(h.log().filter((e) => e.route === 'wake').length, 1, 'only the 11:55 gap used a wake');
+    assert.equal(byKind(h, 'stale').length, 0);
+    assert.equal(byKind(h, 'gap').length, 0);
+    assert.equal(s.agent.woke.length, 1);
+    assert.equal(h.log().filter((e) => e.route === 'wake').length, 1);
   } finally {
     await h.close();
   }

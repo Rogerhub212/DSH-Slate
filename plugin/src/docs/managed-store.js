@@ -34,6 +34,7 @@ import {
   rollbackRepoWrites,
   safeAdrFileName,
   sha256Text,
+  syncReadOnlyBriefFile,
   syncRepoMarkdownFiles,
 } from './repo-docs.js';
 
@@ -42,7 +43,69 @@ export const DOCS_EDITS_LIMIT = 50;
 export const DOCS_HANDOFFS_LIMIT = 20;
 export const DOCS_RULES_LIMIT = 100;
 export const DOCS_INJECTIONS_LIMIT = 50;
+export const DOCS_TODOS_LIMIT = 200;
+export const DOCS_FOLDS_LIMIT = 40;
 const INIT_TOKEN_TTL_MS = 15 * 60 * 1000;
+
+export function detectVetoText(rawText) {
+  const s = String(rawText ?? '');
+  return /不要|禁止|不能|绝对|避免|严禁|\b(?:never|do not|don't|must not|avoid|forbid)\b/i.test(s);
+}
+
+function normalizeTodoItem(raw, nowMs = Date.now()) {
+  if (!raw || typeof raw !== 'object') return null;
+  const text = typeof raw.text === 'string' ? raw.text.replace(/\s+/g, ' ').trim().slice(0, 300) : '';
+  if (!text) return null;
+  const id = typeof raw.id === 'string' && raw.id.trim()
+    ? raw.id.trim().slice(0, 80)
+    : `td_${createHash('sha256').update(`${text}:${nowMs}`).digest('hex').slice(0, 10)}`;
+  const createdAt = typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt) ? raw.createdAt : nowMs;
+  const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : createdAt;
+  return {
+    id,
+    text,
+    done: raw.done === true,
+    createdAt,
+    updatedAt,
+  };
+}
+
+function normalizeFoldItem(raw, nowMs = Date.now()) {
+  if (!raw || typeof raw !== 'object') return null;
+  const foldId = typeof raw.foldId === 'string' && raw.foldId.trim() ? raw.foldId.trim().slice(0, 80) : '';
+  if (!foldId) return null;
+  const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId.trim().slice(0, 120) : '';
+  const tier = Number.isInteger(raw.tier) && raw.tier > 0 ? raw.tier : 1;
+  const topic = typeof raw.topic === 'string' ? raw.topic.replace(/\s+/g, ' ').trim().slice(0, 120) : '';
+  const summary = typeof raw.summary === 'string' ? raw.summary.replace(/\s+/g, ' ').trim().slice(0, 600) : '';
+  const bullets = Array.isArray(raw.bullets)
+    ? raw.bullets.map((b) => String(b || '').replace(/\s+/g, ' ').trim().slice(0, 240)).filter(Boolean).slice(0, 8)
+    : [];
+  const archiveRef = typeof raw.archiveRef === 'string' && raw.archiveRef.startsWith('strata://archive/') ? raw.archiveRef.trim() : null;
+  const range = raw.range && typeof raw.range === 'object'
+    ? {
+        start: Number.isInteger(raw.range.start) ? raw.range.start : null,
+        end: Number.isInteger(raw.range.end) ? raw.range.end : null,
+      }
+    : null;
+  const createdAt = typeof raw.createdAt === 'string' && raw.createdAt.trim()
+    ? raw.createdAt.trim()
+    : new Date(typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : nowMs).toISOString();
+  const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : (Date.parse(createdAt) || nowMs);
+  return {
+    foldId,
+    sessionId,
+    tier,
+    topic,
+    summary,
+    bullets,
+    archiveRef,
+    range,
+    auto: raw.auto !== false,
+    createdAt,
+    at,
+  };
+}
 
 function sectionFromTargetPath(targetPath) {
   const tp = typeof targetPath === 'string' ? targetPath.trim().toLowerCase() : '';
@@ -389,6 +452,7 @@ function normalizeMeta(raw, projectId, nowMs) {
     mutedRules: (Array.isArray(src.mutedRules) ? src.mutedRules.map(normalizeMutedRuleEntry).filter(Boolean) : []).slice(-100),
     trioStats: normalizeTrioStats(src.trioStats),
     promotedMem0Rules: normalizePromotedMem0Rules(src.promotedMem0Rules),
+    briefEnabled: src.briefEnabled === true,
     createdAt: typeof src.createdAt === 'number' && Number.isFinite(src.createdAt) ? src.createdAt : nowMs,
     updatedAt: typeof src.updatedAt === 'number' && Number.isFinite(src.updatedAt) ? src.updatedAt : nowMs,
   };
@@ -398,7 +462,7 @@ function normalizeRule(raw) {
   if (!raw) return null;
   if (typeof raw === 'string') {
     const text = raw.trim();
-    return text ? { id: `r_${createHash('sha256').update(text).digest('hex').slice(0, 10)}`, text, active: true, createdAt: 0 } : null;
+    return text ? { id: `r_${createHash('sha256').update(text).digest('hex').slice(0, 10)}`, text, active: true, veto: detectVetoText(text), createdAt: 0 } : null;
   }
   if (typeof raw !== 'object') return null;
   const text = typeof raw.text === 'string' ? raw.text.trim() : '';
@@ -411,6 +475,9 @@ function normalizeRule(raw) {
       : `r_${createHash('sha256').update(text).digest('hex').slice(0, 10)}`,
     text,
     active: raw.active !== false,
+    ...(typeof raw.veto === 'boolean' ? { veto: raw.veto } : (detectVetoText(text) ? { veto: true } : {})),
+    ...(typeof raw.strataRef === 'string' && raw.strataRef.trim() ? { strataRef: raw.strataRef.trim() } : {}),
+    ...(typeof raw.foldId === 'string' && raw.foldId.trim() ? { foldId: raw.foldId.trim() } : {}),
     createdAt,
     ...(updatedAt ? { updatedAt } : {}),
     ...(typeof raw.source === 'string' && raw.source.trim() ? { source: raw.source.trim() } : {}),
@@ -528,6 +595,8 @@ export function createManagedDocStore(options = {}) {
       handoffs: join(dir, 'handoffs.json'),
       rules: join(dir, 'rules.json'),
       injections: join(dir, 'injections.json'),
+      todos: join(dir, 'todos.json'),
+      folds: join(dir, 'folds.json'),
       tx: join(dir, 'tx.pending.json'),
       migrated: migratedTombstonePath(dirName),
     };
@@ -563,7 +632,13 @@ export function createManagedDocStore(options = {}) {
         if (aliasToId.get(a) === projectId) aliasToId.delete(a);
       }
     }
-    cache.set(projectId, { dirName, meta, doc, rules });
+    const todos = extra && 'todos' in extra && Array.isArray(extra.todos)
+      ? extra.todos
+      : (Array.isArray(prev?.todos) ? prev.todos : []);
+    const folds = extra && 'folds' in extra && Array.isArray(extra.folds)
+      ? extra.folds
+      : (Array.isArray(prev?.folds) ? prev.folds : []);
+    cache.set(projectId, { dirName, meta, doc, rules, todos, folds });
     const prevAttn = attentionCache.get(projectId) || { pendingEdits: 0, unsyncedBackfills: 0, externalEdits: 0 };
     const extCount = extra && 'externalEdits' in extra
       ? (Array.isArray(extra.externalEdits) ? extra.externalEdits.length : Number(extra.externalEdits) || 0)
@@ -767,7 +842,7 @@ export function createManagedDocStore(options = {}) {
     });
   }
 
-  async function snapshotRawBundleState(p, keys = ['doc', 'edits', 'handoffs', 'rules', 'injections', 'meta']) {
+  async function snapshotRawBundleState(p, keys = ['doc', 'edits', 'handoffs', 'rules', 'injections', 'todos', 'folds', 'meta']) {
     const out = {};
     for (const key of keys) {
       if (p[key]) {
@@ -817,7 +892,7 @@ export function createManagedDocStore(options = {}) {
     try {
       await writeCommittedBundle(p, bundle, options._beforeInternalCommit);
     } catch (err) {
-      for (const key of ['doc', 'edits', 'handoffs', 'rules', 'injections', 'meta']) {
+      for (const key of ['doc', 'edits', 'handoffs', 'rules', 'injections', 'todos', 'folds', 'meta']) {
         if (bundle[key] === undefined || !p[key] || !(key in preRawState)) continue;
         if (preRawState[key] === null) {
           await removeStoragePath(root, p[key]).catch(() => {});
@@ -851,7 +926,7 @@ export function createManagedDocStore(options = {}) {
       await removeStoragePath(root, p.tx);
       return;
     }
-    for (const key of ['doc', 'edits', 'handoffs', 'rules', 'injections', 'meta']) {
+    for (const key of ['doc', 'edits', 'handoffs', 'rules', 'injections', 'todos', 'folds', 'meta']) {
       if (pendingTx.files[key] !== undefined && p[key]) {
         const payload = key === 'doc' ? serializeDocForDisk(pendingTx.files[key]) : pendingTx.files[key];
         await writeAtomicJson(p[key], payload);
@@ -916,7 +991,9 @@ export function createManagedDocStore(options = {}) {
     const handoffs = normalizeListDoc(await readJsonOrNull(p.handoffs), null, DOCS_HANDOFFS_LIMIT);
     const rules = dedupeRulesById(normalizeListDoc(await readJsonOrNull(p.rules), normalizeRule, DOCS_RULES_LIMIT));
     const injections = normalizeListDoc(await readJsonOrNull(p.injections), null, DOCS_INJECTIONS_LIMIT);
-    return { rawMetaExists: Boolean(rawMeta), meta, doc, edits, handoffs, rules, injections };
+    const todos = normalizeListDoc(await readJsonOrNull(p.todos), (r) => normalizeTodoItem(r, t), DOCS_TODOS_LIMIT);
+    const folds = normalizeListDoc(await readJsonOrNull(p.folds), (r) => normalizeFoldItem(r, t), DOCS_FOLDS_LIMIT);
+    return { rawMetaExists: Boolean(rawMeta), meta, doc, edits, handoffs, rules, injections, todos, folds };
   }
 
   /** Preload all persisted `v3/docs/` projects into memory with locked tx recovery so `slateContext` reads stay sync. */
@@ -964,6 +1041,8 @@ export function createManagedDocStore(options = {}) {
           const rules = dedupeRulesById(normalizeListDoc(await readJsonOrNull(p.rules), normalizeRule, DOCS_RULES_LIMIT));
           const edits = normalizeListDoc(await readJsonOrNull(p.edits), null, DOCS_EDITS_LIMIT);
           const handoffs = normalizeListDoc(await readJsonOrNull(p.handoffs), null, DOCS_HANDOFFS_LIMIT);
+          const todos = normalizeListDoc(await readJsonOrNull(p.todos), (r) => normalizeTodoItem(r, now()), DOCS_TODOS_LIMIT);
+          const folds = normalizeListDoc(await readJsonOrNull(p.folds), (r) => normalizeFoldItem(r, now()), DOCS_FOLDS_LIMIT);
           // P2 #7: If stored docs-mode project lacks persisted baseline hashes yet, compute and persist them on preload.
           if ((meta.mode === 'docs' || meta.repoRoot || meta.docsPath) && (!meta.fileHashes || Object.keys(meta.fileHashes).length === 0)) {
             const candidateRoot = meta.repoRoot || (meta.docsPath ? dirname(meta.docsPath) : null);
@@ -986,7 +1065,7 @@ export function createManagedDocStore(options = {}) {
               }
             }
           }
-          indexEntry(pid, dirName, meta, doc, rules, { edits, handoffs });
+          indexEntry(pid, dirName, meta, doc, rules, { edits, handoffs, todos, folds });
           failedLoadProjects.delete(fallbackId);
           loaded += 1;
         } catch {
@@ -1174,6 +1253,9 @@ export function createManagedDocStore(options = {}) {
     if (canonicalId) {
       const entry = cache.get(canonicalId);
       if (entry && hasNonEmptyDocContent(entry.doc)) return true;
+      if (entry && Array.isArray(entry.rules) && entry.rules.some((r) => r && r.active !== false)) return true;
+      if (entry && Array.isArray(entry.todos) && entry.todos.length > 0) return true;
+      if (entry && Array.isArray(entry.folds) && entry.folds.length > 0) return true;
       const pres = docsPresence.get(canonicalId);
       if (pres?.hasDocsSlate) return true;
       if (entry?.meta?.mode === 'docs' && entry?.meta?.docsPath) return true;
@@ -1252,6 +1334,9 @@ export function createManagedDocStore(options = {}) {
       meta: entry?.meta || null,
       doc,
       rules,
+      todos: entry?.todos || [],
+      folds: entry?.folds || [],
+      briefEnabled: entry?.meta?.briefEnabled === true,
       docsDetected,
       docsPath: rootHit.docsPath || cachedPres?.docsPath || entry?.meta?.docsPath || null,
       docsPaths,
@@ -1293,11 +1378,25 @@ export function createManagedDocStore(options = {}) {
           handoffs: [],
           rules: [],
           injections: [],
+          todos: [],
+          folds: [],
         };
       }
       const state = await readStateLocked(pid, p);
-      if (state.rawMetaExists || state.rules.length > 0 || state.meta.expectedPassCount !== null || DOC_SECTIONS.some((s) => state.doc[s]?.length > 0)) {
-        indexEntry(pid, p.dirName, state.meta, state.doc, state.rules);
+      if (
+        state.rawMetaExists
+        || state.rules.length > 0
+        || state.todos.length > 0
+        || state.folds.length > 0
+        || state.meta.expectedPassCount !== null
+        || DOC_SECTIONS.some((s) => state.doc[s]?.length > 0)
+      ) {
+        indexEntry(pid, p.dirName, state.meta, state.doc, state.rules, {
+          edits: state.edits,
+          handoffs: state.handoffs,
+          todos: state.todos,
+          folds: state.folds,
+        });
       } else {
         failedLoadProjects.delete(pid);
       }
@@ -1308,6 +1407,8 @@ export function createManagedDocStore(options = {}) {
         handoffs: state.handoffs,
         rules: state.rules,
         injections: state.injections,
+        todos: state.todos,
+        folds: state.folds,
       };
     }, { createDir: false });
   }
@@ -1666,14 +1767,6 @@ export function createManagedDocStore(options = {}) {
             ok: false,
             reason: 'missing-passing-evidence',
             ...(currentExpected !== null ? { expectedPassCount: currentExpected } : {}),
-          };
-        }
-        if (currentExpected !== null && currentExpected > 0 && targetEdit.observedPassed < currentExpected) {
-          return {
-            ok: false,
-            reason: 'test-count-regressed',
-            expectedPassCount: currentExpected,
-            observedPassed: targetEdit.observedPassed,
           };
         }
       }
@@ -3166,6 +3259,194 @@ export function createManagedDocStore(options = {}) {
     });
   }
 
+  async function recordStrataFold(projectId, rawFold = {}) {
+    const fold = normalizeFoldItem(rawFold, now());
+    if (!fold) return { ok: false, reason: 'invalid-fold' };
+    const summaryText = String(fold.summary || '').trim();
+    const derivedBullets = fold.bullets.length > 0
+      ? fold.bullets
+      : summaryText
+          .split(/(?:\n+|[；;。！？])/)
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 5);
+    const enriched = { ...fold, bullets: derivedBullets };
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const t = now();
+      const idx = state.folds.findIndex((f) => f && f.foldId === enriched.foldId && (f.sessionId || '') === (enriched.sessionId || ''));
+      let nextFolds;
+      if (idx >= 0) {
+        const prev = state.folds[idx];
+        const merged = {
+          ...prev,
+          ...enriched,
+          topic: enriched.topic || prev.topic,
+          summary: enriched.summary || prev.summary,
+          bullets: enriched.bullets.length ? enriched.bullets : prev.bullets,
+          archiveRef: enriched.archiveRef || prev.archiveRef,
+        };
+        nextFolds = state.folds.map((f, i) => (i === idx ? merged : f));
+      } else {
+        nextFolds = [...state.folds, enriched].slice(-DOCS_FOLDS_LIMIT);
+      }
+      const meta = { ...state.meta, updatedAt: t };
+      await writeCommittedBundle(p, {
+        folds: { version: DOCS_SCHEMA_VERSION, items: nextFolds },
+        meta,
+      });
+      indexEntry(pid, p.dirName, meta, state.doc, state.rules, {
+        edits: state.edits,
+        handoffs: state.handoffs,
+        todos: state.todos,
+        folds: nextFolds,
+      });
+      return { ok: true, fold: enriched, folds: nextFolds };
+    });
+  }
+
+  async function addTodoItem(projectId, { text, id = '' } = {}) {
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const t = now();
+      const item = normalizeTodoItem({ id, text, done: false, createdAt: t, updatedAt: t }, t);
+      if (!item) return { ok: false, reason: 'invalid-todo' };
+      let nextId = item.id;
+      while (state.todos.some((td) => td && td.id === nextId)) {
+        nextId = `${item.id}_${Math.random().toString(36).slice(2, 6)}`;
+      }
+      const created = { ...item, id: nextId };
+      const nextTodos = [...state.todos, created].slice(-DOCS_TODOS_LIMIT);
+      const meta = { ...state.meta, updatedAt: t };
+      await writeCommittedBundle(p, {
+        todos: { version: DOCS_SCHEMA_VERSION, items: nextTodos },
+        meta,
+      });
+      indexEntry(pid, p.dirName, meta, state.doc, state.rules, {
+        edits: state.edits,
+        handoffs: state.handoffs,
+        todos: nextTodos,
+        folds: state.folds,
+      });
+      return { ok: true, todo: created, todos: nextTodos };
+    });
+  }
+
+  async function toggleTodoItem(projectId, todoId, done) {
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const idx = state.todos.findIndex((td) => td && td.id === todoId);
+      if (idx < 0) return { ok: false, reason: 'todo-not-found' };
+      const t = now();
+      const nextTodos = state.todos.map((td, i) => (i === idx ? { ...td, done: Boolean(done), updatedAt: t } : td));
+      const meta = { ...state.meta, updatedAt: t };
+      await writeCommittedBundle(p, {
+        todos: { version: DOCS_SCHEMA_VERSION, items: nextTodos },
+        meta,
+      });
+      indexEntry(pid, p.dirName, meta, state.doc, state.rules, {
+        edits: state.edits,
+        handoffs: state.handoffs,
+        todos: nextTodos,
+        folds: state.folds,
+      });
+      return { ok: true, todo: nextTodos[idx], todos: nextTodos };
+    });
+  }
+
+  async function deleteTodoItem(projectId, todoId) {
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const idx = state.todos.findIndex((td) => td && td.id === todoId);
+      if (idx < 0) return { ok: false, reason: 'todo-not-found' };
+      const t = now();
+      const nextTodos = state.todos.filter((td) => td && td.id !== todoId);
+      const meta = { ...state.meta, updatedAt: t };
+      await writeCommittedBundle(p, {
+        todos: { version: DOCS_SCHEMA_VERSION, items: nextTodos },
+        meta,
+      });
+      indexEntry(pid, p.dirName, meta, state.doc, state.rules, {
+        edits: state.edits,
+        handoffs: state.handoffs,
+        todos: nextTodos,
+        folds: state.folds,
+      });
+      return { ok: true, todos: nextTodos };
+    });
+  }
+
+  async function unmarkRulePromotedToMem0(projectId, ruleId) {
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const t = now();
+      const prevMap = normalizePromotedMem0Rules(state.meta.promotedMem0Rules);
+      if (!Object.prototype.hasOwnProperty.call(prevMap, ruleId)) {
+        return { ok: true, promotedMem0Rules: prevMap };
+      }
+      const nextMap = { ...prevMap };
+      delete nextMap[ruleId];
+      const meta = { ...state.meta, promotedMem0Rules: nextMap, updatedAt: t };
+      await writeAtomicJson(p.meta, meta);
+      indexEntry(pid, p.dirName, meta, state.doc, state.rules);
+      return { ok: true, promotedMem0Rules: nextMap };
+    });
+  }
+
+  async function setDocItemStatus(projectId, section, itemId, status) {
+    if (!DOC_SECTIONS.includes(section)) return { ok: false, reason: 'invalid-section' };
+    const nextStatus = status === 'superseded' ? 'superseded' : 'active';
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const list = Array.isArray(state.doc[section]) ? state.doc[section] : [];
+      const idx = list.findIndex((it) => it && it.id === itemId);
+      if (idx < 0) return { ok: false, reason: 'item-not-found' };
+      const t = now();
+      const nextList = list.map((it, i) => (i === idx ? {
+        ...it,
+        status: nextStatus,
+        updatedAt: t,
+        ...(nextStatus === 'superseded' ? { supersededAt: t } : {}),
+      } : it));
+      const nextDoc = { ...state.doc, [section]: nextList };
+      const meta = { ...state.meta, updatedAt: t };
+      await writeCommittedBundle(p, { doc: nextDoc, meta });
+      indexEntry(pid, p.dirName, meta, nextDoc, state.rules);
+      return { ok: true, item: nextList[idx], doc: nextDoc };
+    });
+  }
+
+  async function setBriefEnabled(projectId, enabled, { repoRoot = null, markdownText = '' } = {}) {
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const t = now();
+      const briefEnabled = Boolean(enabled);
+      const resolvedRoot = resolveRepoRootForSync(pid, state.meta, repoRoot);
+      const meta = {
+        ...state.meta,
+        briefEnabled,
+        ...(resolvedRoot && !state.meta.repoRoot ? { repoRoot: resolvedRoot } : {}),
+        updatedAt: t,
+      };
+      await writeAtomicJson(p.meta, meta);
+      indexEntry(pid, p.dirName, meta, state.doc, state.rules);
+      let syncResult = { ok: true, skipped: true };
+      if (briefEnabled && resolvedRoot && markdownText) {
+        syncResult = await syncReadOnlyBriefFile(resolvedRoot, markdownText);
+      }
+      return { ok: true, briefEnabled, syncResult, meta };
+    });
+  }
+
+  async function syncBriefIfEnabled(projectId, markdownText, explicitRepoRoot = null) {
+    const pid = resolveId(projectId) || projectId;
+    const entry = pid ? cache.get(pid) : null;
+    if (!entry?.meta?.briefEnabled) return { ok: true, skipped: 'disabled' };
+    const resolvedRoot = resolveRepoRootForSync(pid, entry.meta, explicitRepoRoot);
+    if (!resolvedRoot) return { ok: false, reason: 'no-repo-root' };
+    return syncReadOnlyBriefFile(resolvedRoot, markdownText);
+  }
+
   return {
     root: docsRoot,
     preloadAll,
@@ -3198,6 +3479,14 @@ export function createManagedDocStore(options = {}) {
     attachArchiveRef,
     recordTrioStat,
     markRulePromotedToMem0,
+    unmarkRulePromotedToMem0,
+    recordStrataFold,
+    addTodoItem,
+    toggleTodoItem,
+    deleteTodoItem,
+    setDocItemStatus,
+    setBriefEnabled,
+    syncBriefIfEnabled,
     findRecurringRules,
     findSessionProject,
     promoteInjectionToRule,

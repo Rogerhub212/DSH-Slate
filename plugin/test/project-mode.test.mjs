@@ -121,7 +121,10 @@ test('AC-40: effectiveProjectRemind disables code kinds in general mode without 
   const globalStandard = effectiveRemind(resolveSettings({ remindLevel: 'standard', remindEnabled: true }), { env: {}, strataLines: true });
   const inCode = effectiveProjectRemind(globalStandard, 'code');
   assert.equal(inCode, globalStandard, 'code mode preserves globalRemind directly');
-  for (const k of CODE_REMIND_KINDS) assert.equal(inCode.types[k], true);
+  assert.equal(inCode.types.failing, true);
+  assert.equal(inCode.types.gap, false, '0.3.2 removes speculative gap reminders');
+  assert.equal(inCode.types.stale, false, '0.3.2 removes speculative stale reminders');
+  assert.equal(inCode.types.regress, false, '0.3.2 removes speculative regress reminders');
   for (const k of GENERAL_REMIND_KINDS) assert.equal(inCode.types[k], true);
 
   const inGeneral = effectiveProjectRemind(globalStandard, 'general');
@@ -129,8 +132,8 @@ test('AC-40: effectiveProjectRemind disables code kinds in general mode without 
   assert.notEqual(inGeneral.types, globalStandard.types);
   for (const k of CODE_REMIND_KINDS) {
     assert.equal(inGeneral.types[k], false, `general mode disables ${k}`);
-    assert.equal(globalStandard.types[k], true, `globalStandard.${k} is not mutated`);
   }
+  assert.equal(globalStandard.types.failing, true, 'globalStandard.failing is not mutated');
   for (const k of GENERAL_REMIND_KINDS) {
     assert.equal(inGeneral.types[k], globalStandard.types[k], `general mode preserves ${k}`);
   }

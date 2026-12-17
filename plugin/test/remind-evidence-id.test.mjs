@@ -41,20 +41,16 @@ test('evidenceId: failing stores the failed check of its own session', async () 
   }
 });
 
-test('evidenceId: stale stores the pass it still relies on; gap stores none', async () => {
+test('evidenceId: speculative stale and gap no longer trigger in 0.3.2', async () => {
   const h = await remindHost();
   try {
     const s = h.session('session-a');
     await turn(h, s, [() => s.bash('npm test', 0, '12/12 passed')], { user: 'x' });
-    const pass = evOf(s, 'npm test', 'passed');
     h.advance(5 * MIN);
     await turn(h, s, [() => s.edit('src/cart.js'), () => s.bash('npm run lint', 0)]);
-    const stale = byKind(h, 'stale')[0];
-    assert.equal(stale.evidenceId, pass.id);
+    assert.equal(byKind(h, 'stale').length, 0);
     await turn(h, s, [() => s.edit('src/b.js')]);
-    const gap = byKind(h, 'gap')[0];
-    assert.ok(gap, 'a gap reminder');
-    assert.equal(has(gap), false, 'no command behind 没跑测试');
+    assert.equal(byKind(h, 'gap').length, 0);
   } finally {
     await h.close();
   }
@@ -88,7 +84,7 @@ test('evidenceId: loop ① stores the failure that tripped it; loop ② the last
   }
 });
 
-test('evidenceId: regress stores this session\'s failure, never the other session\'s pass', async () => {
+test('evidenceId: speculative regress no longer triggers in 0.3.2 when another session passed earlier', async () => {
   const h = await remindHost({ settings: { remindLevel: 'standard' } });
   try {
     const b = h.session('session-b', { title: 'Release' });
@@ -101,10 +97,7 @@ test('evidenceId: regress stores this session\'s failure, never the other sessio
     await a.edit('src/cart.js');
     await a.step();
     await a.bash('npm test', 1);
-    const e = byKind(h, 'regress')[0];
-    assert.equal(e.sessionId, 'session-a');
-    assert.equal(e.evidenceId, evOf(a, 'npm test', 'failed').id);
-    assert.equal(b.rec.evidence.some((x) => x.id === e.evidenceId), false);
+    assert.equal(byKind(h, 'regress').length, 0);
   } finally {
     await h.close();
   }

@@ -536,6 +536,17 @@ function createSlateApi(callRpc) {
     inspectStrataArchive: (payload) => callRpc('inspectStrataArchive', payload),
     promoteRuleToMem0: (payload) => callRpc('promoteRuleToMem0', payload),
     setMutePolicy: (payload) => callRpc('setMutePolicy', payload),
+    addLedgerMemory: (payload) => callRpc('addLedgerMemory', payload),
+    deleteLedgerMemory: (payload) => callRpc('deleteLedgerMemory', payload),
+    restoreLedgerMemory: (payload) => callRpc('restoreLedgerMemory', payload),
+    promoteLedgerMemory: (payload) => callRpc('promoteLedgerMemory', payload),
+    unpromoteLedgerMemory: (payload) => callRpc('unpromoteLedgerMemory', payload),
+    addLedgerTodo: (payload) => callRpc('addLedgerTodo', payload),
+    toggleLedgerTodo: (payload) => callRpc('toggleLedgerTodo', payload),
+    deleteLedgerTodo: (payload) => callRpc('deleteLedgerTodo', payload),
+    readStrataFoldDetail: (payload) => callRpc('readStrataFoldDetail', payload),
+    setBriefSync: (payload) => callRpc('setBriefSync', payload),
+    getMcpSetup: (payload) => callRpc('getMcpSetup', payload),
   };
 }
 
@@ -636,9 +647,72 @@ function apply(ctx) {
 
   const feed = createSnapshotFeed({ callRpc, isLiveHttp });
 
-  // ---- Composer Dock (conversation.composer.dock, order 0), 4-tab overlay, and settings page
-  // (plugins.bundle.config). Both reuse the module-level `feed`: no second SSE.
-  SLATE_M4.mountSlateDock(ctx, { feed, api, openSession, getLocale, subscribeLocale });
+  // Track window hide/return >= 3 min for Claude Code style Recap capsule (0.3.2).
+  const recapTracker = (() => {
+    const KEY = 'dsh-slate:recap-away';
+    const AWAY_MS_3M = 3 * 60_000;
+    const listeners = new Set();
+    let current = { v: 1, hiddenAt: 0, awayMinutes: 0 };
+    const readStore = () => {
+      try {
+        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(KEY) : null;
+        const parsed = raw ? JSON.parse(raw) : null;
+        if (parsed && parsed.v === 1) return parsed;
+      } catch {}
+      return { v: 1, hiddenAt: 0, awayMinutes: 0 };
+    };
+    const writeStore = (next) => {
+      current = next;
+      try {
+        if (typeof localStorage !== 'undefined') localStorage.setItem(KEY, JSON.stringify(next));
+      } catch {}
+    };
+    const notify = (mins) => {
+      for (const fn of [...listeners]) {
+        try {
+          fn(mins);
+        } catch {}
+      }
+    };
+    const onHidden = () => {
+      const s = readStore();
+      writeStore({ v: 1, hiddenAt: s.hiddenAt > 0 ? s.hiddenAt : Date.now(), awayMinutes: s.awayMinutes || 0 });
+    };
+    const onVisible = () => {
+      const s = readStore();
+      const nowMs = Date.now();
+      if (s.hiddenAt > 0 && nowMs - s.hiddenAt >= AWAY_MS_3M) {
+        const mins = Math.max(3, Math.floor((nowMs - s.hiddenAt) / 60_000));
+        writeStore({ v: 1, hiddenAt: 0, awayMinutes: mins });
+        notify(mins);
+      } else if (s.hiddenAt > 0) {
+        writeStore({ v: 1, hiddenAt: 0, awayMinutes: 0 });
+      }
+    };
+    if (typeof document !== 'undefined') {
+      ctx.effect(() => {
+        const onVis = () => (document.hidden ? onHidden() : onVisible());
+        document.addEventListener('visibilitychange', onVis);
+        if (typeof window !== 'undefined') window.addEventListener('pagehide', onHidden);
+        return () => {
+          document.removeEventListener('visibilitychange', onVis);
+          if (typeof window !== 'undefined') window.removeEventListener('pagehide', onHidden);
+        };
+      }, 'dsh-slate: recap tracker');
+    }
+    return {
+      getAwayMinutes: () => current.awayMinutes || 0,
+      clearAway: () => writeStore({ v: 1, hiddenAt: 0, awayMinutes: 0 }),
+      subscribe: (fn) => {
+        listeners.add(fn);
+        return () => listeners.delete(fn);
+      },
+    };
+  })();
+
+  // ---- Composer Dock (conversation.composer.dock, order 0) & v3 Floating Ledger
+  // Both reuse the module-level `feed`: no second SSE.
+  SLATE_M4.mountSlateDock(ctx, { feed, api, openSession, getLocale, subscribeLocale, recapTracker });
   SLATE_M4.mountSlateSettings(ctx, { feed, callRpc, api, openSession, getLocale, subscribeLocale });
 }
 

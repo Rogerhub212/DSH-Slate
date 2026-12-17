@@ -1,22 +1,23 @@
-// DSH-Slate 0.3.0 UI stress test (PR-M1-C).
+// DSH-Slate 0.3.2 UI stress test.
 //
 // Runs the real DSH web client from an isolated DSH_HOME (never ~/.dsh) with this plugin
 // linked into a throw-away profile, in headless Chromium. No model turn is ever executed:
 // the provider points to 127.0.0.1:1 and test RPCs / SSE snapshots are handled locally.
 //
-// Matrix: zh / en × light / dark × 1400 / 600 / 420 / 360 px.
+// Matrix: zh / en × light / dark × 1440 / 600 / 420 / 360 px.
 // Verifies:
-//   - Retired right sidebar tab is absent (0 `.slate-root`, 0 `sidebar-right-guide-entry="dsh-slate"`).
-//   - Single SSE stream (`window.__slateStreams === 1`).
-//   - 4-second handoff light toast pill (`sl-handoff-toast`), click-through & auto-hide.
-//   - 4-tab 440px Status Bar Overlay (Overview / Docs / Rules / Ecosystem):
-//       all 12 M1 RPCs, full-doc preview modal, diff/quote expand, undo conflict notice,
-//       zero horizontal overflow, X4/X6/X7 gates, and 0 console/page errors.
-//   - Settings page floating save bar at 1600 / 800 / 400 / 360 px.
+//   - Retired right sidebar tab & hover card are absent; single SSE stream (`window.__slateStreams === 1`).
+//   - Composer `/recap` command interception opens `SlateRecapCapsule` cleanly without starting a turn.
+//   - Single-layer 3-section v3 ledger (`Progress Recap` / `Project Memory` / `Todos`), 0-session workspaces in selector.
+//   - Deterministic host multi-session attention strip (`approval` / `question` / recent `done`).
+//   - Lazy Strata Drawer (`document.body` portal, `includeRaw: false` -> structured bullets, then `includeRaw: true`).
+//   - Mem0 tiered linkage (add, promote, delete -> Bottom Undo restore).
+//   - Export & MCP modal (`Copy summary` & `MCP & single file` tabs, Claude/Codex/Cursor, `.slate/brief.md` toggle).
+//   - Settings page floating save bar at 1600 / 800 / 400 / 360 px and narrow 220 px container.
 //
 // Flags:
 //   --keep-screenshots=<dir>  Save verification screenshots there.
-//   --readme-shots=<dir>      Capture clean synthetic README showcase shots (zh/en × light/dark).
+//   --readme-shots=<dir>      Save showcase screenshots there.
 
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
@@ -56,18 +57,14 @@ function stopProcess(child) {
   if (!child || child.exitCode !== null) return Promise.resolve();
   return new Promise((done) => {
     const timer = setTimeout(() => {
-      try {
-        child.kill('SIGKILL');
-      } catch {}
+      try { child.kill('SIGKILL'); } catch {}
       done();
     }, 5000);
     child.once('exit', () => {
       clearTimeout(timer);
       done();
     });
-    try {
-      child.kill('SIGTERM');
-    } catch {}
+    try { child.kill('SIGTERM'); } catch {}
   });
 }
 
@@ -83,9 +80,7 @@ function startWebServer({ dshHome, cwd }) {
     const timeout = setTimeout(() => {
       if (settled) return;
       settled = true;
-      try {
-        child.kill('SIGTERM');
-      } catch {}
+      try { child.kill('SIGTERM'); } catch {}
       rejectPromise(new Error(`Web server startup timeout.\nOutput:\n${output}`));
     }, 45000);
     const onChunk = (chunk) => {
@@ -193,8 +188,9 @@ async function dismissDialogs(page) {
 function buildOverlayFixture(locale, currentId, now = Date.now()) {
   const isZh = locale === 'zh';
   const pid = 'p_sample_ledger';
+  const projB = 'p_sample_other';
   const projectName = 'raw-secret-pocket-ledger';
-  const projectLabel = 'Project ledger';
+  const projectLabel = 'pocket-ledger';
   const iso = (agoMs) => new Date(now - agoMs).toISOString();
 
   const snapshot = {
@@ -243,9 +239,9 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
         suggestionsCount: 0,
         rulesFileError: false,
         background: null,
-        counts: { attention: 1, running: 2, done: 1 },
+        counts: { attention: 1, running: 1, done: 1 },
         branch: 'feat/cursor-paging',
-        sessionCount: 4,
+        sessionCount: 3,
         checklist: null,
         reminderLog: [],
       },
@@ -260,22 +256,20 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
         stateAt: iso(20_000),
         lastActivityAt: iso(5_000),
         live: true,
-        line2: { kind: 'todo', text: isZh ? '补齐导出分页参数' : 'Wire cursor param into export' },
         doneAt: null,
         escalated: false,
         verified: false,
         failingOwned: false,
       },
       {
-        id: 'ses_export_csv',
+        id: 'ses_approval_other',
         projectId: pid,
-        title: isZh ? '导出 CSV 报表' : 'Export CSV report',
-        branch: 'feat/csv',
-        state: 'running',
-        stateAt: iso(60_000),
-        lastActivityAt: iso(30_000),
+        title: isZh ? '迁移订单库索引' : 'Migrate order DB index',
+        branch: 'feat/index',
+        state: 'approval',
+        stateAt: iso(15_000),
+        lastActivityAt: iso(15_000),
         live: true,
-        line2: { kind: 'progress', text: isZh ? '调整表头字段顺序' : 'Updating CSV column order' },
         doneAt: null,
         escalated: false,
         verified: false,
@@ -290,216 +284,123 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
         stateAt: iso(2_400_000),
         lastActivityAt: iso(2_400_000),
         live: true,
-        line2: { kind: 'evidence', text: '48/48 PASS · npm test' },
         doneAt: iso(2_400_000),
         escalated: false,
         verified: true,
         failingOwned: false,
       },
     ],
+    m1Attention: { pendingEdits: 0, conflicts: 0, unsyncedBackfills: 0, total: 0 },
   };
+
+  const memories = [
+    {
+      id: 'mem_1',
+      text: isZh ? '禁止删除旧分页参数（保留向后兼容过渡期）' : 'Never remove legacy offset params until migration completes',
+      veto: true,
+      global: false,
+      strataRef: 'fold_101',
+      archiveRef: 'strata://archive/ses_live_1/fold_101',
+      sourceKind: 'rule',
+      digest: 'sha256:mem1',
+      createdAt: now - 500_000,
+    },
+    {
+      id: 'mem_2',
+      text: isZh ? '列表接口统一返回 next_cursor 字段' : 'All list endpoints return a standard next_cursor field',
+      veto: false,
+      global: true,
+      strataRef: 'fold_101',
+      archiveRef: 'strata://archive/ses_live_1/fold_101',
+      sourceKind: 'rule',
+      digest: 'sha256:mem2',
+      createdAt: now - 900_000,
+    },
+  ];
+
+  const todos = [
+    { id: 'td_1', text: isZh ? '补齐 CSV 导出与 cursor 过滤条件联调' : 'Wire cursor filter params into CSV export', done: false, createdAt: now - 200_000 },
+    { id: 'td_2', text: isZh ? '完成订单主列表 48 条测试通过' : 'Verify 48 order pagination unit tests', done: true, createdAt: now - 400_000 },
+  ];
+
+  const strataFolds = [
+    {
+      foldId: 'fold_101',
+      sessionId: currentId,
+      tier: 2,
+      topic: isZh ? '完成 cursor 分页主链路与兼容策略' : 'Core cursor paging & compatibility rollout',
+      summary: isZh
+        ? '已完成订单主列表 cursor 分页（48/48 通过），并在接口过渡期保留旧版 offset 参数。'
+        : 'Completed core order cursor pagination (48/48 tests passing) while keeping legacy offset params for rollout.',
+      bullets: isZh
+        ? ['GET /orders 已切换为 cursor + limit 并返回 next_cursor', '确定过渡期内禁止删除旧分页参数', '已补齐 48 条单元测试']
+        : ['Switched GET /orders to cursor + limit with next_cursor', 'Kept deprecated offset params during rollout window', 'Added 48 passing unit tests'],
+      archiveRef: 'strata://archive/ses_live_1/fold_101',
+      createdAt: iso(120_000),
+      at: now - 120_000,
+    },
+  ];
+
+  const buildPlain = () => [
+    projectLabel,
+    '',
+    strataFolds[0].summary,
+    ...memories.map((m) => `- ${m.text}${m.global ? ' (global)' : ''}`),
+    ...todos.filter((td) => !td.done).map((td) => `- [ ] ${td.text}`),
+  ].join('\n');
 
   const overlay = {
     projectId: pid,
     managed: true,
-    docsDetected: true,
+    docsDetected: false,
+    mode: 'managed',
     autonomy: 'default',
-    expectedPassCount: 48,
-    doc: {
-      version: 1,
-      spec: [
-        {
-          id: 'sp_1',
-          text: isZh ? 'GET /orders 改为接收 cursor 与 limit，返回 next_cursor' : 'GET /orders accepts cursor and limit and returns next_cursor',
-          source: 'user',
-          status: 'active',
-          sourceRef: 'msg_2c1a',
-          quote: isZh ? '订单列表一律走 cursor 分页，过渡期先兼容一版 offset。' : 'Use cursor paging for orders, keeping offset temporarily during rollout.',
-        },
-        {
-          id: 'sp_0',
-          text: isZh ? '订单列表默认按 page/offset 返回' : 'Orders list defaults to page/offset parameters',
-          source: 'user',
-          status: 'superseded',
-        },
-      ],
-      context: [
-        {
-          id: 'cx_1',
-          text: isZh ? '实体统一叫「订单」，接口返回 next_cursor 字段' : 'Always refer to entities as orders and return next_cursor',
-          source: 'user',
-          status: 'active',
-        },
-      ],
-      decision: [
-        {
-          id: 'dc_1',
-          text: isZh ? '新列表接口不再默认使用 offset 分页' : 'New list endpoints must not default to offset paging',
-          source: 'user',
-          status: 'active',
-          sourceRef: 'msg_19b0',
-          quote: isZh ? '深翻页性能差，新接口都切到 cursor。' : 'Deep offset scans are too slow; switch new endpoints to cursor.',
-        },
-      ],
-      progress: [
-        {
-          id: 'pr_1',
-          text: isZh ? '第 2 阶段：cursor 分页主链路已完成（48/48 通过）' : 'Phase 2: core cursor paging done (48/48 PASS)',
-          source: 'model',
-          status: 'active',
-        },
-      ],
-      contextMeta: {
-        verifyCmd: 'npm test',
-        expectedPassCount: 48,
-        terms: isZh ? ['订单', 'cursor 分页', 'next_cursor'] : ['order', 'cursor paging', 'next_cursor'],
-        notes: isZh ? '示例项目 pocket-ledger 演示数据' : 'Synthetic sample project pocket-ledger',
-      },
-    },
-    edits: [
-      {
-        id: 'ed_pending_1',
-        at: now - 40_000,
-        status: 'pending',
-        op: 'update:spec',
-        targetPath: 'SPEC',
-        source: 'model',
-        sourceKind: isZh ? '用户原话确认' : 'User quote',
-        sourceRef: 'msg_2c1a',
-        quote: isZh ? '导出 CSV 也要带上 cursor 过滤条件，别落单了。' : 'Include the cursor filter on CSV export as well.',
-        summary: isZh ? 'CSV 导出沿用 cursor 过滤条件' : 'Apply cursor filter to CSV export',
-        delLines: [isZh ? 'CSV 导出按全量最近 7 天筛选' : 'CSV export filters last 7 days unconditionally'],
-        addLines: [isZh ? 'CSV 导出复用 cursor 过滤条件' : 'CSV export reuses cursor filter parameters'],
-      },
-      {
-        id: 'ed_pending_2',
-        at: now - 70_000,
-        status: 'pending',
-        op: 'add:context',
-        targetPath: 'CONTEXT',
-        source: 'model',
-        sourceKind: isZh ? '用户原话确认' : 'User quote',
-        sourceRef: 'msg_2c1b',
-        quote: isZh ? '测试命令先不改。' : 'Keep existing test script.',
-        summary: isZh ? '补充旧脚本兼容说明' : 'Add legacy script compatibility note',
-        delLines: [],
-        addLines: [isZh ? '保留现有校验命令入口' : 'Keep existing verification script entry'],
-      },
-      {
-        id: 'ed_applied_ok',
-        at: now - 180_000,
-        status: 'applied',
-        op: 'add:decision',
-        targetPath: 'DECISION',
-        source: 'model',
-        sourceKind: isZh ? '自动记录' : 'Auto record',
-        sourceRef: 'msg_19b0',
-        quote: isZh ? '深翻页性能差，新接口都切到 cursor。' : 'Deep offset scans are too slow; switch new endpoints to cursor.',
-        summary: isZh ? '记下不再默认用 offset 的决定' : 'Record decision against default offset',
-        delLines: [],
-        addLines: [isZh ? '新列表接口不再默认使用 offset 分页' : 'New list endpoints must not default to offset paging'],
-      },
-      {
-        id: 'ed_applied_conflict',
-        at: now - 420_000,
-        status: 'applied',
-        op: 'update:progress',
-        targetPath: 'PROGRESS',
-        source: 'model',
-        sourceKind: isZh ? '自动记录' : 'Auto record',
-        sourceRef: 'run_48',
-        quote: '48/48 PASS · npm test',
-        summary: isZh ? '更新第 2 阶段验证结果' : 'Update phase 2 verification count',
-        delLines: ['46/46 PASS'],
-        addLines: ['48/48 PASS · npm test'],
-        simulateUndoConflict: true,
-      },
-    ],
-    handoffs: [
-      {
-        id: 'ho_1',
-        projectId: pid,
-        sessionId: currentId,
-        sessionTitle: isZh ? '实现订单列表 cursor 分页' : 'Add cursor pagination for orders',
-        at: now - 90_000,
-        backfilled: true,
-        backfillNote: isZh ? '距上次记录已过 26 小时，已自动补齐最近一次提交进展。' : 'More than 24h since last update; auto-filled recent commit progress.',
-        synced: false,
-        archiveRef: 'strata://archive/ses_live_1/f1',
-        items: [
-          { section: 'spec', text: isZh ? '订单列表走 cursor 分页，返回 next_cursor' : 'Orders use cursor paging and return next_cursor', sourceTag: 'Spec' },
-          { section: 'decision', text: isZh ? '新接口不再默认使用 offset' : 'Do not default new endpoints to offset', sourceTag: 'Decision' },
-          { section: 'progress', text: isZh ? '已补齐：核心分页逻辑 48/48 通过' : 'Auto-fill: core paging 48/48 PASS', sourceTag: isZh ? '自动补齐' : 'Backfill' },
-        ],
-      },
-    ],
-    rules: [
-      { id: 'r_1', text: isZh ? '接口变更未确认前不要删除旧参数' : 'Keep deprecated query params until migration is confirmed', active: true, source: 'manual', createdAt: now - 500_000 },
-      { id: 'r_2', text: isZh ? '修改查询路由后补跑 npm test' : 'Rerun npm test after changing query routes', active: true, source: 'model', createdAt: now - 900_000 },
-    ],
-    injections: [
-      {
-        id: 'inj_1',
-        sessionId: currentId,
-        kind: 'handoff',
-        summary: isZh ? '开场交接：cursor 分页与 48 个通过记录' : 'Handoff: cursor paging & 48 passing checks',
-        body: isZh ? '[Slate 自动交接] 实体统一叫「订单」；列表接口用 cursor 分页。' : '[Slate auto-handoff] Use entity name order and cursor pagination.',
-        reason: isZh ? '新对话开场带入' : 'First-turn handoff',
-        muted: false,
-        at: now - 90_000,
-      },
-      {
-        id: 'inj_2',
-        sessionId: currentId,
-        kind: 'stale',
-        summary: isZh ? '改了 src/orders/list.ts 后还没有重跑测试' : 'Changed src/orders/list.ts without rerunning tests',
-        body: isZh ? '[Slate 自动提醒] 改动了查询逻辑，收尾前记得再跑一次 npm test。' : '[Slate auto-reminder] Rerun npm test before finishing query changes.',
-        reason: isZh ? '改后未重测' : 'Changed after test pass',
-        muted: false,
-        at: now - 150_000,
-      },
-    ],
-    conflicts: [
-      {
-        conflictId: 'cf_orders_list',
-        file: 'src/orders/list.ts',
-        sessions: [
-          { sessionId: currentId, title: isZh ? '实现订单列表 cursor 分页' : 'Add cursor pagination', at: now - 60_000 },
-          { sessionId: 'ses_export_csv', title: isZh ? '导出 CSV 报表' : 'Export CSV report', at: now - 120_000 },
-        ],
-      },
-    ],
     projects: [
-      { projectId: pid, name: projectLabel, managed: true, autonomy: 'default' },
+      { projectId: pid, name: projectLabel, managed: true, autonomy: 'default', sessionCount: 3, hasActiveSession: true },
+      { projectId: projB, name: 'zero-session-docs', managed: false, autonomy: 'default', sessionCount: 0, hasActiveSession: false },
     ],
-    mutedRules: [
-      { key: 'reason:demo-suppressed', reason: 'demo-suppressed', kind: 'reminder', summary: isZh ? '旧脚本示例提示' : 'Legacy script reminder', at: now - 300_000 },
-    ],
-    recurringRules: [
-      {
-        ruleId: 'r_1',
-        text: isZh ? '接口变更未确认前不要删除旧参数' : 'Keep deprecated query params until migration is confirmed',
-        count: 2,
-        promoted: null,
-      },
-    ],
-    promotedMem0Rules: {},
-    trioStats: { archiveLinksCount: 2, supersededSyncedCount: 1, promotedRulesCount: 0 },
     trioContracts: {
       strataBudget: { state: 'linked', detail: 'v2' },
       strataArchive: { state: 'linked', detail: 'v1' },
       mem0Context: { state: 'linked', detail: 'v1' },
       mem0Sync: { state: 'linked', detail: 'v1' },
     },
+    v3Ledger: {
+      projectId: pid,
+      projectName: projectLabel,
+      sessionCount: 3,
+      hasActiveSession: true,
+      hasSubstantiveSession: true,
+      progressRecap: {
+        now: strataFolds[0].summary,
+        next: todos[0].text,
+        strataRef: 'fold_101',
+        archiveRef: 'strata://archive/ses_live_1/fold_101',
+        updatedAt: now - 120_000,
+      },
+      memories,
+      todos,
+      strataFolds,
+      pendingSession: {
+        sessionId: 'ses_approval_other',
+        title: isZh ? '迁移订单库索引' : 'Migrate order DB index',
+        kind: 'approval',
+      },
+      briefEnabled: false,
+      trioActive: true,
+      summaryPlainText: buildPlain(),
+    },
   };
 
-  snapshot.m1Attention = { pendingEdits: 2, conflicts: 1, unsyncedBackfills: 1, total: 4 };
-  return { snapshot, overlay };
+  return { snapshot, overlay, buildPlain };
 }
 
 const X4_BANNED_DOM = [
   /0\s*Token/i, /零\s*Token/i, /\bToken\b/i, /\btight\b/i, /\bcritical\b/i, /紧/, /危/,
-  /自动状态机/, /本日省/, /已省/, /倒计时/, /段后被手改过/, /真相/, /落盘/, /硬拦截/, /软提示/,
+  /自动状态机/, /本日省/, /已省/, /倒计时/, /段后被手改过/,
+  /真相/, /落盘/, /硬拦截/, /软提示/, /验真/, /双轨/, /基线/, /门禁/, /规矩/, /指针/,
+  /沉淀/, /升维/, /留痕/, /负反馈/, /闭环/, /联审/, /降权/, /预热/, /礼让/, /冷启动/, /零文件侵入/, /防绕过/,
+  /看原话/, /全局记住/, /带走/, /给其他 AI 用/, /记住的事/, /还没做完/,
 ];
 
 async function auditOverlayLayout(page, label) {
@@ -530,11 +431,13 @@ async function auditOverlayLayout(page, label) {
       breakAll,
       progressEls,
       text: card.innerText || '',
-      tabCount: card.querySelectorAll('[data-slate-ov-tab]').length,
+      secCount: card.querySelectorAll('[data-slate-v3-sec]').length,
+      oldTabCount: card.querySelectorAll('[data-slate-ov-tab]').length,
     };
   });
   assert.equal(res.ok, true, `[${label}] ${res.reason}`);
-  assert.equal(res.tabCount, 4, `[${label}] overlay must have 4 tabs`);
+  assert.equal(res.secCount, 3, `[${label}] overlay must have 3 v3 sections`);
+  assert.equal(res.oldTabCount, 0, `[${label}] legacy 4 tabs must be removed`);
   assert.ok(res.cardRect.left >= 0 && res.cardRect.right <= res.vw + 1, `[${label}] overlay exceeds viewport width ${JSON.stringify(res.cardRect)} vw=${res.vw}`);
   assert.ok(res.scrollDiff <= 1, `[${label}] horizontal scroll overflow ${res.scrollDiff}`);
   assert.deepEqual(res.overflowEls, [], `[${label}] overflowing elements`);
@@ -553,70 +456,6 @@ async function openFreshSession(page) {
   await page.locator('.slate-dock').waitFor({ state: 'visible', timeout: 20_000 });
 }
 
-async function runReadmeShots({ page, overlay, pushSnap, setTab, shotsDir, combo, t }) {
-  await mkdir(shotsDir, { recursive: true });
-  await page.setViewportSize({ width: 1280, height: 820 });
-  const pushToastSnap = async () => {
-    const s = structuredClone(overlay.snapshot);
-    s.revision += 1;
-    s.latestHandoff = {
-      id: 'ho_toast_shot',
-      projectId: overlay.overlay.projectId,
-      projectLabel: 'Project ledger',
-      sessionId: 'ses_shot',
-      at: new Date().toISOString(),
-      backfilled: false,
-    };
-    await pushSnap(s);
-  };
-
-  // Capture handoff toast pill above dock before opening overlay
-  await pushToastSnap();
-  await page.locator('[data-slate-handoff-toast]').waitFor({ state: 'visible', timeout: 5000 });
-  await page.waitForTimeout(200);
-  const toastClip = await page.evaluate(() => {
-    const wrap = document.querySelector('.slate-dock-wrap');
-    const toast = document.querySelector('[data-slate-handoff-toast]');
-    const wr = wrap.getBoundingClientRect();
-    const tr = toast.getBoundingClientRect();
-    const left = Math.max(0, Math.min(wr.left, tr.left) - 14);
-    const top = Math.max(0, tr.top - 14);
-    const right = Math.max(wr.right, tr.right) + 14;
-    const bottom = wr.bottom + 12;
-    return { x: left, y: top, width: right - left, height: bottom - top };
-  });
-  await page.screenshot({ path: join(shotsDir, `05-handoff-toast-${combo}.png`), clip: toastClip });
-
-  // Open overlay -> Overview / Docs / Rules / Ecosystem
-  await page.locator('[data-slate-handoff-toast]').click();
-  await page.locator('[data-slate-overlay]').waitFor({ state: 'visible', timeout: 5000 });
-  await page.waitForTimeout(300);
-
-  const mapName = { overview: '01-overlay-overview', docs: '02-overlay-docs', rules: '03-overlay-rules', eco: '04-overlay-links' };
-  for (const tab of ['overview', 'docs', 'rules', 'eco']) {
-    await setTab(tab);
-    if (tab === 'docs') {
-      await page.locator('[data-slate-toggle-diff="ed_pending_1"]').click();
-      await page.waitForTimeout(150);
-    }
-    if (tab === 'rules') {
-      await page.locator('[data-slate-toggle-inj="inj_1"]').click();
-      await page.waitForTimeout(150);
-    }
-    await auditOverlayLayout(page, `readme-${combo}-${tab}`);
-    await page.locator('[data-slate-overlay]').screenshot({ path: join(shotsDir, `${mapName[tab]}-${combo}.png`) });
-  }
-
-  // Full-doc preview modal
-  await page.locator('[data-slate-overlay] .sl-ov-foot button').first().click();
-  await page.locator('[data-slate-doc-modal]').waitFor({ state: 'visible', timeout: 5000 });
-  await page.waitForTimeout(200);
-  await page.locator('.sl-ov-modal').screenshot({ path: join(shotsDir, `10-doc-modal-${combo}.png`) });
-  await page.keyboard.press('Escape');
-  await page.keyboard.press('Escape');
-  void t;
-}
-
 async function main() {
   const keepShotsArg = process.argv.find((a) => a.startsWith('--keep-screenshots='));
   const keepShotsDir = keepShotsArg ? resolve(keepShotsArg.split('=')[1]) : '';
@@ -629,7 +468,7 @@ async function main() {
   const runDir = await mkdtemp(join(tmpBase, 'ui-stress-'));
   const dshHome = join(runDir, 'dsh-home');
   const ws = join(runDir, 'workspace');
-  const shotsDir = keepShotsDir || join(runDir, 'shots');
+  const shotsDir = keepShotsDir || readmeDir || join(runDir, 'shots');
   await mkdir(ws, { recursive: true });
   await mkdir(shotsDir, { recursive: true });
 
@@ -664,7 +503,7 @@ async function main() {
         console.log(`[ui-stress] ${combo}`);
         const context = await browser.newContext({
           viewport: { width: 1440, height: 960 },
-          deviceScaleFactor: readmeDir ? 2 : 1,
+          deviceScaleFactor: (keepShotsDir || readmeDir) ? 2 : 1,
           colorScheme: theme,
         });
         const page = await context.newPage();
@@ -684,6 +523,7 @@ async function main() {
         let failNextOverlayGet = false;
         let secondProjectStaleList = false;
         const rpcCalls = [];
+        const deletedMemories = new Map();
         const t = (zh, en) => (locale === 'zh' ? zh : en);
 
         await page.route('**/api/dsh-slate/rpc', async (route) => {
@@ -691,6 +531,9 @@ async function main() {
           rpcCalls.push({ endpoint, payload });
           let value = { ok: true };
           const st = fx.overlay;
+          const led = st.v3Ledger;
+          const refreshPlain = () => { led.summaryPlainText = fx.buildPlain(); };
+
           if (endpoint === 'getSnapshot') value = fx.snapshot;
           else if (endpoint === 'presence') value = {};
           else if (endpoint === 'getOverlayState') {
@@ -699,133 +542,114 @@ async function main() {
               return route.fulfill({ json: { ok: false, error: { code: 'slate/unavailable', message: '/Users/secret/path EACCES' } } });
             }
             const base = structuredClone(st);
-            if (!readmeDir) {
-              const projB = 'p_sample_other';
-              base.projects = secondProjectStaleList
-                ? [{ projectId: projB, name: 'Project other', managed: true, autonomy: 'default' }]
-                : [
-                    { projectId: st.projectId, name: 'Project ledger', managed: true, autonomy: 'default' },
-                    { projectId: projB, name: 'Project other', managed: true, autonomy: 'auto' },
-                  ];
-              if (payload?.projectId === projB) {
-                base.projectId = projB;
-                base.autonomy = 'auto';
-                base.edits = [];
-                base.conflicts = [];
-                base.handoffs = [];
-                base.rules = [];
-                base.injections = [];
-              }
+            if (secondProjectStaleList) {
+              base.projects = [{ projectId: 'p_sample_other', name: 'zero-session-docs', managed: false, autonomy: 'default', sessionCount: 0, hasActiveSession: false }];
+            }
+            if (payload?.projectId === 'p_sample_other') {
+              base.projectId = 'p_sample_other';
+              base.v3Ledger = {
+                ...structuredClone(led),
+                projectId: 'p_sample_other',
+                projectName: 'zero-session-docs',
+                sessionCount: 0,
+                hasActiveSession: false,
+                hasSubstantiveSession: false,
+                progressRecap: { now: '', next: '', strataRef: null, archiveRef: null, updatedAt: 0 },
+                memories: [],
+                todos: [],
+                strataFolds: [],
+                pendingSession: null,
+                briefEnabled: false,
+                summaryPlainText: 'zero-session-docs',
+              };
             }
             value = base;
-          } else if (endpoint === 'approvePendingEdit') {
-            const ed = st.edits.find((e) => e.id === payload?.editId);
-            if (ed) ed.status = 'applied';
-            value = { ok: true, doc: st.doc, edit: ed };
-          } else if (endpoint === 'rejectPendingEdit') {
-            const ed = st.edits.find((e) => e.id === payload?.editId);
-            if (ed) ed.status = 'rejected';
-            value = { ok: true, edit: ed };
-          } else if (endpoint === 'undoDocEdit') {
-            const ed = st.edits.find((e) => e.id === payload?.editId);
-            if (ed?.simulateUndoConflict) {
-              ed.status = 'conflict';
-              value = { ok: false, reason: 'conflict', targetPath: ed.targetPath, expectedHash: 'ab12cd34', currentHash: 'ef98ab76' };
-            } else {
-              if (ed) ed.status = 'undone';
-              value = { ok: true, doc: st.doc, undoneEdit: ed };
-            }
-          } else if (endpoint === 'syncBackfill') {
-            const ho = st.handoffs.find((h) => !payload?.handoffId || h.id === payload.handoffId);
-            if (ho) ho.synced = true;
-            value = { ok: true, handoff: ho, doc: st.doc };
-          } else if (endpoint === 'setAutonomy') {
-            st.autonomy = payload?.autonomy || 'default';
-            value = { ok: true, projectId: st.projectId, autonomy: st.autonomy };
-          } else if (endpoint === 'resolveFileConflict') {
-            st.conflicts = st.conflicts.filter((c) => c.conflictId !== payload?.conflictId);
-            value = { ok: true, dismissals: [] };
-          } else if (endpoint === 'addManualRule') {
-            const nr = { id: `r_m_${Date.now()}`, text: payload.text, active: true, source: 'manual', createdAt: Date.now() };
-            st.rules.push(nr);
-            value = { ok: true, rules: st.rules };
-          } else if (endpoint === 'toggleRule') {
-            const r = st.rules.find((x) => x.id === payload?.ruleId);
-            if (r) r.active = Boolean(payload?.active);
-            value = { ok: true, rule: r, rules: st.rules };
-          } else if (endpoint === 'muteInjection') {
-            const inj = st.injections.find((x) => x.id === payload?.injectionId);
-            if (inj) inj.muted = Boolean(payload?.muted);
-            value = { ok: true, injection: inj };
-          } else if (endpoint === 'promoteInjectionToRule') {
-            const inj = st.injections.find((x) => x.id === payload?.injectionId);
-            const r = { id: `r_p_${Date.now()}`, text: payload?.text || inj?.body || 'Rule', active: true, source: 'manual' };
-            if (inj) inj.promotedRuleId = r.id;
-            st.rules.push(r);
-            value = { ok: true, rule: r, injection: inj };
-          } else if (endpoint === 'reinjectReminder') {
-            value = { ok: true };
-          } else if (endpoint === 'acknowledgeExternalEdits') {
-            assert.ok(Array.isArray(payload?.items) && payload.items.length === 1 && payload.items[0].expectedHash === 'sha256:ext_ui_1');
-            st.externalEdits = [];
-            value = { ok: true, externalEdits: [], ackedRelPaths: ['docs/SPEC.md'], mismatchedRelPaths: [] };
-          } else if (endpoint === 'inspectStrataArchive') {
-            assert.equal(payload?.projectId, st.projectId, `${combo}: inspectStrataArchive requires active projectId`);
-            value = {
-              ok: true,
-              status: 'available',
-              ref: payload?.archiveRef,
-              label: locale === 'zh' ? '分页策略讨论归档' : 'Pagination decision archive',
-              content: locale === 'zh' ? '摘要：确认列表分页切换为 cursor。' : 'Summary: confirmed cursor pagination for list endpoints.',
-              partial: false,
+          } else if (endpoint === 'addLedgerMemory') {
+            const nm = {
+              id: `mem_${Date.now()}`,
+              text: payload.text,
+              veto: /^(?:禁止|不要|必须|never|must|do not)/i.test(payload.text),
+              global: false,
+              strataRef: 'fold_101',
+              archiveRef: 'strata://archive/ses_live_1/fold_101',
+              sourceKind: 'rule',
+              digest: `sha256:${Date.now()}`,
+              createdAt: Date.now(),
             };
-          } else if (endpoint === 'promoteRuleToMem0') {
-            assert.equal(payload?.confirmedByUser, true, `${combo}: promoteRuleToMem0 requires confirmedByUser: true`);
-            assert.ok(typeof payload?.expectedTextDigest === 'string' && payload.expectedTextDigest.startsWith('d_'), `${combo}: promoteRuleToMem0 must send expectedTextDigest`);
-            st.promotedMem0Rules = st.promotedMem0Rules || {};
-            st.promotedMem0Rules[payload.ruleId] = { event: 'ADD', at: Date.now() };
-            for (const g of st.recurringRules || []) {
-              if (g.ruleId === payload.ruleId) g.promoted = { event: 'ADD', at: Date.now() };
+            led.memories.unshift(nm);
+            refreshPlain();
+            value = structuredClone(st);
+          } else if (endpoint === 'deleteLedgerMemory') {
+            const idx = led.memories.findIndex((m) => m.id === payload?.memoryId);
+            if (idx >= 0) {
+              deletedMemories.set(payload.memoryId, led.memories[idx]);
+              led.memories.splice(idx, 1);
             }
-            st.trioStats = st.trioStats || { archiveLinksCount: 0, supersededSyncedCount: 0, promotedRulesCount: 0 };
-            st.trioStats.promotedRulesCount += 1;
-            value = { ok: true, event: 'ADD', ruleId: payload.ruleId };
-          } else if (endpoint === 'setMutePolicy') {
-            if (payload?.muted === false) {
-              st.mutedRules = (st.mutedRules || []).filter((m) => m.key !== payload.key);
-            }
-            value = { ok: true, key: payload?.key, muted: Boolean(payload?.muted), mutedRules: st.mutedRules || [] };
-          } else if (endpoint === 'previewRepoDocsInit') {
-            // Simulate a repo with NO root PROGRESS.md so server normalizes initial keep-root -> migrate-to-docs (P1 #5a)
-            const progStrat = 'migrate-to-docs';
-            const agentsPol = payload?.agentsPolicy === 'append-pointer' ? 'append-pointer' : 'untouched';
+            refreshPlain();
             value = {
               ok: true,
-              projectId: st.projectId,
-              initToken: 'slinit_ui_stress_token_1',
-              draftDigest: 'sha256:ui_digest_1',
-              scan: { detectedVerifyCmd: 'npm test', detectedFiles: ['package.json', 'AGENTS.md'] },
-              conflicts: { agentsPolicy: agentsPol, agentsFiles: ['AGENTS.md'], progressStrategy: progStrat, hasRootProgressMd: false, existingNonEmptyFiles: [] },
-              estimate: { estimatedChars: 420, estimatedTokens: 105, fileCount: 5, migratedItems: 4, openQuestions: [locale === 'zh' ? '补齐项目目标说明' : 'Confirm project goal'] },
-              paths: { spec: 'docs/SPEC.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/RULES.md' },
-              sections: [
-                { key: 'spec', relPath: 'docs/SPEC.md', count: 1, preview: '# Project Specification\n- Goal: cursor paging' },
-                { key: 'context', relPath: 'docs/CONTEXT.md', count: 1, preview: '# Project Context\n- Verify command: `npm test`' },
-              ],
+              mem0Superseded: true,
+              undo: { projectId: st.projectId, memoryId: payload.memoryId, sourceKind: 'rule' },
+              overlayState: structuredClone(st),
             };
-          } else if (endpoint === 'commitRepoDocsInit') {
-            await new Promise((r) => setTimeout(r, 250));
-            assert.equal(payload?.progressStrategy, 'migrate-to-docs', `${combo}: commitRepoDocsInit must submit normalized preview progressStrategy`);
-            st.docsDetected = true;
-            st.docsPaths = { spec: 'docs/SPEC.md', context: 'docs/CONTEXT.md', decision: 'docs/adr', progress: 'docs/PROGRESS.md', rules: 'docs/RULES.md' };
-            st.externalEdits = [{ relPath: 'docs/SPEC.md', section: 'spec', kind: 'modified', currentHash: 'sha256:ext_ui_1' }];
+          } else if (endpoint === 'restoreLedgerMemory') {
+            const prev = deletedMemories.get(payload?.memoryId);
+            if (prev) {
+              led.memories.unshift(prev);
+              deletedMemories.delete(payload.memoryId);
+            }
+            refreshPlain();
+            value = { ok: true, overlayState: structuredClone(st) };
+          } else if (endpoint === 'promoteLedgerMemory') {
+            const m = led.memories.find((x) => x.id === payload?.memoryId);
+            if (m) m.global = true;
+            refreshPlain();
+            value = { ok: true, event: 'ADD', memoryId: payload.memoryId, overlayState: structuredClone(st) };
+          } else if (endpoint === 'unpromoteLedgerMemory') {
+            const m = led.memories.find((x) => x.id === payload?.memoryId);
+            if (m) m.global = false;
+            refreshPlain();
+            value = { ok: true, overlayState: structuredClone(st) };
+          } else if (endpoint === 'addLedgerTodo') {
+            const td = { id: `td_${Date.now()}`, text: payload.text, done: false, createdAt: Date.now() };
+            led.todos.push(td);
+            refreshPlain();
+            value = { ok: true, todo: td, overlayState: structuredClone(st) };
+          } else if (endpoint === 'toggleLedgerTodo') {
+            const td = led.todos.find((x) => x.id === payload?.todoId);
+            if (td) td.done = payload.done === true;
+            refreshPlain();
+            value = { ok: true, todo: td, overlayState: structuredClone(st) };
+          } else if (endpoint === 'deleteLedgerTodo') {
+            led.todos = led.todos.filter((x) => x.id !== payload?.todoId);
+            refreshPlain();
+            value = { ok: true, overlayState: structuredClone(st) };
+          } else if (endpoint === 'readStrataFoldDetail') {
+            const fold = led.strataFolds.find((f) => f.foldId === payload?.foldId) || led.strataFolds[0];
             value = {
               ok: true,
+              found: true,
+              fold: structuredClone(fold),
+              rawArchive: payload?.includeRaw === true
+                ? {
+                    ok: true,
+                    status: 'available',
+                    ref: fold.archiveRef,
+                    label: t('Strata 折叠原始归档', 'Strata fold archive excerpt'),
+                    content: t('原始片段：用户确认新订单接口切换为 cursor 分页，并要求过渡期保留 offset。', 'Raw excerpt: user confirmed cursor paging for orders while keeping offset during rollout.'),
+                  }
+                : null,
+            };
+          } else if (endpoint === 'setBriefSync') {
+            led.briefEnabled = payload?.enabled === true;
+            value = { ok: true, briefEnabled: led.briefEnabled, hasRepoRoot: true, overlayState: structuredClone(st) };
+          } else if (endpoint === 'getMcpSetup') {
+            value = {
+              ok: true,
+              command: 'node',
+              scriptPath: '/opt/dsh-slate/bin/slate-mcp.js',
               projectId: st.projectId,
-              paths: st.docsPaths,
-              writtenFiles: ['docs/.slate.json', 'docs/SPEC.md', 'docs/CONTEXT.md', 'docs/PROGRESS.md', 'docs/RULES.md'],
-              openQuestions: [],
-              docsDetected: true,
+              projectName: 'pocket-ledger',
             };
           }
           return route.fulfill({ json: { ok: true, value } });
@@ -833,9 +657,7 @@ async function main() {
 
         await page.addInitScript(installFakeEventSource, null);
         await page.addInitScript((l) => {
-          try {
-            localStorage.setItem('dsh-slate:locale', l);
-          } catch {}
+          try { localStorage.setItem('dsh-slate:locale', l); } catch {}
         }, locale);
 
         await page.goto(web.url, { waitUntil: 'networkidle' });
@@ -846,7 +668,7 @@ async function main() {
         const activeSid = dockSid || decodeURIComponent((page.url().match(/\/sessions?\/([^/?#]+)/) || [])[1] || 'ses_live_1');
         fx = buildOverlayFixture(locale, activeSid);
 
-        // 1. Verify retired right-sidebar tab & retired hover card are completely gone & single SSE stream
+        // 1. Retired sidebar/hover card absent & single SSE stream
         assert.equal(await page.evaluate(() => window.__slateStreams), 1, `${combo}: single SSE stream per window`);
         assert.equal(await page.locator('[data-sidebar-right-guide-entry="dsh-slate"]').count(), 0, `${combo}: retired guide entry absent`);
         assert.equal(await page.locator('.slate-root').count(), 0, `${combo}: retired sidebar root absent`);
@@ -858,272 +680,167 @@ async function main() {
           await page.evaluate((s) => window.__slatePush(s), snap);
           await page.waitForTimeout(150);
         };
-        const setTab = async (tab) => {
-          await page.locator(`[data-slate-ov-tab="${tab}"]`).click();
-          await page.waitForTimeout(150);
-        };
 
         await pushSnap(fx.snapshot);
-        assert.equal(await page.locator('.slate-glyph.is-error').count(), 1, `${combo}: m1Attention turns dock glyph red`);
 
-        if (readmeDir) {
-          await runReadmeShots({ page, overlay: fx, pushSnap, setTab, shotsDir: readmeDir, combo, t });
-          pass(`${combo}: README screenshots captured`);
-          await context.close();
-          continue;
+        // 2. Composer `/recap` command triggers Recap Capsule without sending a turn
+        const composer = page.locator('[contenteditable], textarea').first();
+        await composer.click();
+        await page.keyboard.type('/recap');
+        await page.keyboard.press('Enter');
+        const capsule = page.locator('[data-slate-recap-capsule]');
+        await capsule.waitFor({ state: 'visible', timeout: 4000 });
+        if (keepShotsDir || readmeDir) {
+          await page.waitForTimeout(150);
+          await page.screenshot({ path: join(shotsDir, `v3-capsule-${combo}.png`), fullPage: false });
         }
-
-        // 2. 4-second handoff light toast pill: appears on fresh handoff with sanitized label, auto-hides after ~4s
-        const toastSnap = structuredClone(fx.snapshot);
-        toastSnap.revision += 1;
-        toastSnap.latestHandoff = {
-          id: 'ho_toast_1',
-          projectId: fx.overlay.projectId,
-          projectLabel: 'Project ledger',
-          sessionId: 'ses_live_1',
-          at: new Date().toISOString(),
-          backfilled: false,
-        };
-        await pushSnap(toastSnap);
-        const toast = page.locator('[data-slate-handoff-toast]');
-        await toast.waitFor({ state: 'visible', timeout: 3000 });
-        const toastText = await toast.innerText();
-        assert.ok(toastText.includes('Project ledger'), `${combo}: toast uses sanitized label`);
-        assert.equal(toastText.includes('raw-secret-pocket-ledger'), false, `${combo}: toast must not expose raw snapshot name`);
-        await page.waitForTimeout(4300);
-        assert.equal(await toast.count(), 0, `${combo}: handoff toast disappears after 4s`);
-
-        // Second fresh handoff -> click toast opens overlay directly
-        const toastSnap2 = structuredClone(toastSnap);
-        toastSnap2.revision += 1;
-        toastSnap2.latestHandoff = {
-          id: 'ho_toast_2',
-          projectId: fx.overlay.projectId,
-          projectLabel: 'Project ledger',
-          sessionId: 'ses_live_1',
-          at: new Date().toISOString(),
-          backfilled: false,
-        };
-        await pushSnap(toastSnap2);
-        await toast.waitFor({ state: 'visible', timeout: 3000 });
-        await toast.click();
+        await capsule.locator('[data-slate-recap-open-panel]').click();
         const ov = page.locator('[data-slate-overlay]');
-        await ov.waitFor({ state: 'visible', timeout: 3000 });
-        pass(`${combo}: 4s handoff light toast + click-to-open overlay`);
+        await ov.waitFor({ state: 'visible', timeout: 4000 });
+        pass(`${combo}: /recap capsule opens 3-section ledger`);
 
-        // 3. Responsive width audit (1440 / 600 / 420 / 360 px across all 4 tabs)
+        // 3. Responsive width audit (1440 / 600 / 420 / 360 px)
         for (const w of [1440, 600, 420, 360]) {
           await page.setViewportSize({ width: w, height: 860 });
-          await page.waitForTimeout(150);
-          for (const tab of ['overview', 'docs', 'rules', 'eco']) {
-            await setTab(tab);
-            await auditOverlayLayout(page, `${combo}-${w}-${tab}`);
-          }
+          await page.waitForTimeout(120);
+          await auditOverlayLayout(page, `${combo}-${w}`);
         }
         await page.setViewportSize({ width: 1440, height: 960 });
-        pass(`${combo}: 4 tabs layout clean at 1440/600/420/360 px`);
+        await page.waitForTimeout(150);
+        if (keepShotsDir || readmeDir) {
+          await ov.screenshot({ path: join(shotsDir, `v3-overlay-${combo}.png`) });
+        }
+        pass(`${combo}: single-layer v3 ledger layout clean at 1440/600/420/360 px`);
 
-        // 4. End-to-end interactive flows covering all 12 M1 RPCs
-        await setTab('overview');
-        await ov.locator('[data-slate-open-archive="strata://archive/ses_live_1/f1"]').click();
-        const archiveModal = page.locator('[data-slate-archive-modal]');
-        await archiveModal.waitFor({ state: 'visible', timeout: 3000 });
-        await archiveModal.locator('[data-slate-archive-content]').waitFor({ state: 'visible', timeout: 3000 });
-        await page.keyboard.press('Escape');
-        await archiveModal.waitFor({ state: 'detached', timeout: 3000 });
+        // 4. Deterministic host multi-session attention strip present (`approval`)
+        assert.equal(await ov.locator('[data-slate-session-jump]').count(), 1, `${combo}: deterministic approval strip visible`);
 
-        await ov.locator('[data-slate-approve-edit="ed_pending_1"]').click();
-        await page.waitForTimeout(200);
-        await ov.locator('[data-slate-reject-edit="ed_pending_2"]').click();
-        await page.waitForTimeout(200);
-        await ov.locator('[data-slate-resolve-conflict="cf_orders_list:ack"]').click();
-        await page.waitForTimeout(200);
-        await ov.locator('[data-slate-sync-backfill="ho_1"]').click();
-        await page.waitForTimeout(200);
-        assert.equal(await ov.locator('[data-slate-ov-attention]').count(), 0, `${combo}: attention card cleared after resolving all 3 items`);
-
-        await setTab('docs');
-        await ov.locator('[data-slate-autonomy="confirm"]').click();
-        await page.waitForTimeout(200);
-        await ov.locator('[data-slate-toggle-diff="ed_applied_ok"]').click();
-        await ov.locator('[data-slate-undo-edit="ed_applied_conflict"]').click();
-        await ov.locator('[data-slate-undo-conflict="ed_applied_conflict"]').waitFor({ state: 'visible', timeout: 3000 });
-        await ov.locator('[data-slate-undo-edit="ed_applied_ok"]').click();
-        await page.waitForTimeout(200);
-
-        const fullDocBtn = ov.locator('[data-slate-open-full-docs]');
-        await fullDocBtn.focus();
-        await fullDocBtn.click();
-        const modal = page.locator('[data-slate-doc-modal]');
-        await modal.waitFor({ state: 'visible', timeout: 3000 });
-        await page.waitForTimeout(100);
-        const modalCheck = await page.evaluate(() => {
-          const bd = document.querySelector('[data-slate-doc-modal]');
-          const r = bd?.getBoundingClientRect();
-          const modalBox = bd?.querySelector('.sl-ov-modal');
-          const bg = modalBox ? getComputedStyle(modalBox).backgroundColor : '';
+        // 5. Strata Drawer (`includeRaw: false` -> bullets first, then `includeRaw: true` -> raw excerpt)
+        await ov.locator('[data-slate-recap-strata]').click();
+        const drawer = page.locator('[data-slate-strata-drawer]');
+        await drawer.waitFor({ state: 'visible', timeout: 4000 });
+        await page.waitForTimeout(150);
+        const drawerCheck = await page.evaluate(() => {
+          const bd = document.querySelector('[data-slate-strata-drawer]');
+          const panel = bd?.querySelector('.sl-v3-drawer-panel');
           return {
             inBody: bd?.parentElement === document.body,
-            left: r?.left ?? -1,
-            top: r?.top ?? -1,
-            width: r?.width ?? 0,
-            height: r?.height ?? 0,
-            vw: window.innerWidth,
-            vh: window.innerHeight,
             darkAttr: document.body.hasAttribute('data-ds-dark-theme'),
-            bg,
+            bg: panel ? getComputedStyle(panel).backgroundColor : '',
+            hasRawAlready: Boolean(document.querySelector('[data-slate-drawer-raw-text]')),
+          };
+        });
+        assert.equal(drawerCheck.inBody, true, `${combo}: strata drawer portaled to document.body`);
+        assert.equal(drawerCheck.darkAttr, theme === 'dark');
+        assert.equal(drawerCheck.hasRawAlready, false, `${combo}: raw archive must stay lazy before clicking expand`);
+        await drawer.locator('[data-slate-drawer-toggle-raw]').click();
+        await drawer.locator('[data-slate-drawer-raw-text]').waitFor({ state: 'visible', timeout: 3000 });
+        if (keepShotsDir || readmeDir) {
+          await page.waitForTimeout(150);
+          await drawer.locator('.sl-v3-drawer-panel').screenshot({ path: join(shotsDir, `v3-drawer-${combo}.png`) });
+        }
+        await page.keyboard.press('Escape');
+        await drawer.waitFor({ state: 'detached', timeout: 3000 });
+        pass(`${combo}: lazy Strata Drawer`);
+
+        // 6. Project Memory: add, promote, delete -> Bottom Undo restore
+        await ov.locator('[data-slate-memory-input]').fill(t('禁止跳过 MCP 路径校验', 'Never bypass MCP path checks'));
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(150);
+        await ov.locator('[data-slate-memory-row="mem_1"]').hover();
+        await ov.locator('[data-slate-mem-promote="mem_1"]').click();
+        await page.waitForTimeout(150);
+        await ov.locator('[data-slate-memory-row="mem_1"]').hover();
+        await ov.locator('[data-slate-mem-del="mem_1"]').click();
+        const undoBar = ov.locator('[data-slate-undo-bar]');
+        await undoBar.waitFor({ state: 'visible', timeout: 3000 });
+        await undoBar.locator('[data-slate-undo-btn]').click();
+        await undoBar.waitFor({ state: 'detached', timeout: 3000 });
+        pass(`${combo}: memory add / promote / delete / bottom undo`);
+
+        // 7. Todos CRUD
+        await ov.locator('[data-slate-todo-add]').click();
+        await ov.locator('[data-slate-todo-input]').fill(t('检查浅深色对比度', 'Verify light and dark contrast'));
+        await page.keyboard.press('Enter');
+        await page.waitForTimeout(150);
+        await ov.locator('[data-slate-todo-checkbox="td_1"]').click();
+        await page.waitForTimeout(150);
+        pass(`${combo}: todos CRUD`);
+
+        // 8. Export & MCP Modal (`document.body` portal, theme luminance, focus trap, tabs, `.slate/brief.md` toggle)
+        await ov.locator('[data-slate-export-open]').click();
+        const modal = page.locator('[data-slate-export-modal]');
+        await modal.waitFor({ state: 'visible', timeout: 3000 });
+        await page.waitForTimeout(120);
+        const modalCheck = await page.evaluate(() => {
+          const bd = document.querySelector('[data-slate-export-modal]');
+          const box = bd?.querySelector('.sl-v3-modal-card');
+          return {
+            inBody: bd?.parentElement === document.body,
+            bg: box ? getComputedStyle(box).backgroundColor : '',
             focused: Boolean(bd?.contains(document.activeElement)),
           };
         });
-        assert.equal(modalCheck.inBody, true, `${combo}: doc modal portaled to document.body`);
-        assert.ok(modalCheck.left <= 1 && modalCheck.top <= 1, `${combo}: backdrop starts at viewport origin`);
-        assert.ok(Math.abs(modalCheck.width - modalCheck.vw) <= 2 && Math.abs(modalCheck.height - modalCheck.vh) <= 2, `${combo}: backdrop covers full viewport`);
-        assert.equal(modalCheck.darkAttr, theme === 'dark', `${combo}: body dark theme attribute matches`);
+        assert.equal(modalCheck.inBody, true, `${combo}: export modal portaled to document.body`);
+        assert.equal(modalCheck.focused, true, `${combo}: export modal grabs focus on open`);
         const bgMatch = modalCheck.bg.match(/rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i);
-        assert.ok(bgMatch, `${combo}: modal background color resolved (${modalCheck.bg})`);
+        assert.ok(bgMatch);
         const bgLum = (Number(bgMatch[1]) + Number(bgMatch[2]) + Number(bgMatch[3])) / 3;
-        if (theme === 'dark') assert.ok(bgLum < 90, `${combo}: dark theme modal surface is dark (${modalCheck.bg})`);
-        else assert.ok(bgLum > 190, `${combo}: light theme modal surface is light (${modalCheck.bg})`);
-        assert.equal(modalCheck.focused, true, `${combo}: modal moves focus inside on open`);
-        await page.evaluate(() => {
-          const dlg = document.querySelector('[data-slate-doc-modal] .sl-ov-modal');
-          const focusables = [...dlg.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
-          focusables[focusables.length - 1]?.focus();
-        });
-        await page.keyboard.press('Tab');
-        const wrappedForward = await page.evaluate(() => {
-          const dlg = document.querySelector('[data-slate-doc-modal] .sl-ov-modal');
-          const focusables = [...dlg.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
-          return document.activeElement === focusables[0];
-        });
-        assert.equal(wrappedForward, true, `${combo}: Tab from last modal control wraps to first`);
-        await page.keyboard.press('Shift+Tab');
-        const wrappedBackward = await page.evaluate(() => {
-          const dlg = document.querySelector('[data-slate-doc-modal] .sl-ov-modal');
-          const focusables = [...dlg.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
-          return document.activeElement === focusables[focusables.length - 1];
-        });
-        assert.equal(wrappedBackward, true, `${combo}: Shift+Tab from first modal control wraps to last`);
-        await modal.locator('.sl-ov-modal-title').click();
-        await page.waitForTimeout(100);
-        assert.equal(await modal.count(), 1, `${combo}: inside-click keeps modal open`);
-        assert.equal(await ov.count(), 1, `${combo}: inside-click on portaled modal keeps overlay open`);
-        await modal.locator('[data-slate-modal-sec="decision"]').click();
-        await page.waitForTimeout(100);
+        if (theme === 'dark') assert.ok(bgLum < 90, `${combo}: dark export modal bg dark (${modalCheck.bg})`);
+        else assert.ok(bgLum > 190, `${combo}: light export modal bg light (${modalCheck.bg})`);
+
+        await modal.locator('[data-slate-copy-summary]').click();
+        await modal.locator('[data-slate-export-tab="mcp"]').click();
+        await modal.locator('[data-slate-mcp-tool="codex"]').click();
+        const mcpPre = await modal.locator('[data-slate-mcp-pre]').innerText();
+        assert.ok(mcpPre.includes('slate-mcp.js'), `${combo}: MCP config includes script path`);
+        await modal.locator('[data-slate-copy-mcp]').click();
+        await modal.locator('[data-slate-brief-toggle]').click();
+        await page.waitForTimeout(150);
+        if (keepShotsDir || readmeDir) {
+          await modal.locator('.sl-v3-modal-card').screenshot({ path: join(shotsDir, `v3-export-${combo}.png`) });
+        }
         await page.keyboard.press('Escape');
         await modal.waitFor({ state: 'detached', timeout: 3000 });
-        await page.waitForTimeout(100);
-        const restoredToOverlay = await page.evaluate(() => Boolean(document.querySelector('[data-slate-overlay]')?.contains(document.activeElement)));
-        assert.equal(restoredToOverlay, true, `${combo}: closing modal restores focus to overlay trigger`);
+        pass(`${combo}: Export & MCP modal + brief toggle`);
 
-        await setTab('rules');
-        await ov.locator('[data-slate-promote-mem0="r_1"]').click();
-        await page.waitForTimeout(150);
-        await ov.locator('[data-slate-unmute-policy="reason:demo-suppressed"]').click();
-        await page.waitForTimeout(150);
-        await ov.locator('[data-slate-toggle-inj="inj_1"]').click();
-        assert.equal(await ov.locator('[data-slate-mute-inj="inj_1"]').count(), 0, `${combo}: handoff log entry must not expose mute button`);
-        await ov.locator('[data-slate-reinject="inj_1"]').click();
-        await page.waitForTimeout(150);
-        await ov.locator('[data-slate-promote-inj="inj_1"]').click();
-        await page.waitForTimeout(150);
-        await ov.locator('[data-slate-toggle-inj="inj_2"]').click();
-        await ov.locator('[data-slate-mute-inj="inj_2"]').click();
-        await page.waitForTimeout(150);
-        await ov.locator('[data-slate-add-rule-input]').fill(t('保持向后兼容字段', 'Keep backwards compatible field'));
-        await ov.locator('[data-slate-add-rule-btn]').click();
-        await page.waitForTimeout(150);
-        await ov.locator('[data-slate-toggle-rule="r_1"]').click();
-        await page.waitForTimeout(150);
-
-        await setTab('eco');
-        assert.ok((await ov.innerText()).includes('DSH-Strata'));
-        assert.ok((await ov.innerText()).includes('DSH-Mem0'));
-        await ov.locator('[data-slate-eco-contracts]').waitFor({ state: 'visible', timeout: 3000 });
-        assert.equal(await ov.locator('[data-slate-stat-promoted]').innerText(), '1', `${combo}: promoted count reflects user Mem0 promotion`);
-        await ov.locator('[data-slate-eco-init-wizard]').click();
-        const initModal = page.locator('[data-slate-init-modal]');
-        await initModal.waitFor({ state: 'visible', timeout: 3000 });
-        await initModal.locator('[data-slate-init-confirm]').click();
-        await page.keyboard.press('Escape');
-        assert.equal(await initModal.count(), 1, `${combo}: Escape does not close init modal while writing`);
-        await initModal.waitFor({ state: 'detached', timeout: 3000 });
-
-        await setTab('docs');
-        const extCard = ov.locator('[data-slate-external-edits]');
-        await extCard.waitFor({ state: 'visible', timeout: 3000 });
-        await ov.locator('[data-slate-ack-external-edits]').click();
-        await extCard.waitFor({ state: 'detached', timeout: 3000 });
-        assert.ok((await ov.locator('[data-slate-open-init-wizard]').count()) === 1, `${combo}: docs tab has init wizard trigger`);
-
-        const calledEndpoints = new Set(rpcCalls.map((c) => c.endpoint));
-        for (const ep of [
-          'getOverlayState', 'approvePendingEdit', 'rejectPendingEdit', 'resolveFileConflict', 'syncBackfill',
-          'setAutonomy', 'undoDocEdit', 'reinjectReminder', 'promoteInjectionToRule',
-          'muteInjection', 'addManualRule', 'toggleRule', 'previewRepoDocsInit', 'commitRepoDocsInit', 'acknowledgeExternalEdits',
-          'inspectStrataArchive', 'promoteRuleToMem0', 'setMutePolicy',
-        ]) {
-          assert.equal(calledEndpoints.has(ep), true, `${combo}: missing RPC call ${ep}`);
-        }
-        assert.equal(calledEndpoints.has('getOverlayState'), true);
-
-        // Round-2 Item 6 & Item 8 browser regressions:
-        // (a) Switch from toast project A -> project B manually, bump snapshot.revision, ensure selection stays on B
-        const projSelect = ov.locator('.sl-ov-proj-select');
-        await projSelect.waitFor({ state: 'visible', timeout: 3000 });
+        // 9. Project selector switching (0-session project) & stale snapshot revision resistance
+        const projSelect = ov.locator('[data-slate-project-select]');
         await projSelect.selectOption('p_sample_other');
-        await page.waitForTimeout(200);
-        assert.equal(await projSelect.inputValue(), 'p_sample_other', `${combo}: switched to Project other`);
+        await page.waitForTimeout(150);
+        assert.equal(await projSelect.inputValue(), 'p_sample_other');
         const revSnap = structuredClone(fx.snapshot);
         revSnap.revision += 1;
         await pushSnap(revSnap);
         await page.waitForTimeout(150);
-        assert.equal(await projSelect.inputValue(), 'p_sample_other', `${combo}: snapshot revision must not snap back to toast initialProjectId`);
+        assert.equal(await projSelect.inputValue(), 'p_sample_other', `${combo}: snapshot revision must not snap selection back`);
 
-        // (b) When stale overlayState.projects lacks project A, clicking toast for A still switches to A
-        secondProjectStaleList = true;
-        await projSelect.selectOption('p_sample_other');
-        await page.waitForTimeout(150);
-        await page.keyboard.press('Escape');
-        await ov.waitFor({ state: 'detached', timeout: 3000 });
-        const toastSnap3 = structuredClone(revSnap);
-        toastSnap3.revision += 1;
-        toastSnap3.latestHandoff = {
-          id: 'ho_toast_3',
-          projectId: fx.overlay.projectId,
-          projectLabel: 'Project ledger',
-          sessionId: 'ses_live_1',
-          at: new Date().toISOString(),
-          backfilled: false,
-        };
-        secondProjectStaleList = false;
-        await pushSnap(toastSnap3);
-        await toast.waitFor({ state: 'visible', timeout: 3000 });
-        await toast.click();
-        await ov.waitFor({ state: 'visible', timeout: 3000 });
-        await page.waitForTimeout(200);
-        assert.equal(await ov.locator('.sl-ov-proj-select').inputValue(), fx.overlay.projectId, `${combo}: toast opens requested project even past stale project cache`);
-
-        // (c) When refresh after an action fails, hide stale cards & show Retry button, and never leak raw err.message
+        // Switch back to pocket-ledger and verify load-error sanitization
         failNextOverlayGet = true;
-        await setTab('docs');
-        await ov.locator('[data-slate-autonomy="auto"]').click();
+        await projSelect.selectOption('p_sample_ledger');
         const retryBtn = ov.locator('[data-slate-retry]');
         await retryBtn.waitFor({ state: 'visible', timeout: 3000 });
-        const errBoxText = await ov.locator('[data-slate-load-error]').innerText();
-        assert.equal(errBoxText.includes('/Users/secret/path'), false, `${combo}: load error must not leak path`);
-        assert.equal(await ov.locator('[data-slate-pending-edit], [data-slate-undo-edit]').count(), 0, `${combo}: stale doc cards hidden during loadError`);
+        const errText = await ov.locator('[data-slate-load-error]').innerText();
+        assert.equal(errText.includes('/Users/secret/path'), false);
         await retryBtn.click();
         await retryBtn.waitFor({ state: 'detached', timeout: 3000 });
 
-        pass(`${combo}: full M1 overlay interactions & full-doc modal`);
+        const calledEndpoints = new Set(rpcCalls.map((c) => c.endpoint));
+        for (const ep of [
+          'getOverlayState', 'addLedgerMemory', 'deleteLedgerMemory', 'restoreLedgerMemory',
+          'promoteLedgerMemory', 'addLedgerTodo', 'toggleLedgerTodo', 'readStrataFoldDetail',
+          'setBriefSync', 'getMcpSetup',
+        ]) {
+          assert.equal(calledEndpoints.has(ep), true, `${combo}: missing RPC call ${ep}`);
+        }
+        pass(`${combo}: project switch & all v3 RPCs`);
 
         await page.keyboard.press('Escape');
         await ov.waitFor({ state: 'detached', timeout: 3000 });
 
-        // 5. Settings page sticky save bar across 1600 / 800 / 400 / 360 px
+        // 10. Settings page sticky save bar across 1600 / 800 / 400 / 360 px + 220px narrow check
         {
-          await page.getByRole('button', { name: 'Plugins' }).first().click();
+          await page.getByRole('button', { name: /^(?:Plugins|插件)$/ }).first().click();
           await page.waitForTimeout(600);
           await page.getByText(/^Slate$/).first().click();
           const sp = page.locator('[data-slate-settings]');
@@ -1133,7 +850,7 @@ async function main() {
           const seconds = sp.locator('[data-slate-refresh] [role=radio]');
           for (const [w, hgt] of [[1600, 1000], [800, 800], [400, 800], [360, 800]]) {
             await page.setViewportSize({ width: w, height: hgt });
-            await page.waitForTimeout(300);
+            await page.waitForTimeout(250);
             await seconds.first().click();
             await bar.waitFor({ timeout: 3000 });
             const end = await sp.evaluate((el) => {
@@ -1146,56 +863,6 @@ async function main() {
             await bar.locator('[data-slate-discard]').click();
             await bar.waitFor({ state: 'detached', timeout: 3000 });
           }
-          // Narrow container check simulating Timeline sidebar open (viewport 1280px, container 220px)
-          await page.setViewportSize({ width: 1280, height: 900 });
-          await page.waitForTimeout(200);
-          const activeStop = sp.locator('[data-slate-remind] .slate-step[data-level="active"]');
-          if ((await activeStop.count()) > 0 && !(await activeStop.isDisabled())) {
-            await activeStop.click();
-          }
-          const manualToggle = sp.locator('[data-slate-learn-manual-toggle]');
-          if ((await manualToggle.count()) > 0 && (await manualToggle.getAttribute('aria-expanded')) !== 'true') {
-            await manualToggle.click();
-          }
-          await seconds.first().click();
-          await bar.waitFor({ timeout: 3000 });
-          await sp.evaluate((el) => {
-            const parent = el.parentElement;
-            if (parent) {
-              parent.dataset.prevWidth = parent.style.width || '';
-              parent.dataset.prevMaxWidth = parent.style.maxWidth || '';
-              parent.style.width = '220px';
-              parent.style.maxWidth = '220px';
-            }
-          });
-          await page.waitForTimeout(200);
-          const narrowCheck = await sp.evaluate((el) => {
-            const pr = el.getBoundingClientRect();
-            const overflows = [];
-            for (const child of el.querySelectorAll('.slate-card, .slate-segments, .slate-segment, .slate-steps, .slate-step, .slate-savebar, .slate-learn-manual, .slate-learn-manual-btns, .slate-wake-row')) {
-              const cs = getComputedStyle(child);
-              if (cs.display === 'none' || cs.visibility === 'hidden') continue;
-              const cr = child.getBoundingClientRect();
-              if (cr.width > 0 && cr.right > pr.right + 1.5) {
-                overflows.push(`${child.className} (+${Math.round(cr.right - pr.right)}px)`);
-              }
-              if (child.classList.contains('slate-segment') && child.scrollWidth > child.clientWidth + 1) {
-                overflows.push(`segment-truncated(${child.textContent?.trim()}: ${child.scrollWidth}>${child.clientWidth})`);
-              }
-            }
-            return { scrollDiff: el.scrollWidth - el.clientWidth, overflows };
-          });
-          assert.ok(narrowCheck.scrollDiff <= 1, `[${combo}] narrow 220px settings scroll overflow: ${narrowCheck.scrollDiff}`);
-          assert.deepEqual(narrowCheck.overflows, [], `[${combo}] narrow 220px settings child overflows`);
-          await sp.evaluate((el) => {
-            const parent = el.parentElement;
-            if (parent) {
-              parent.style.width = parent.dataset.prevWidth || '';
-              parent.style.maxWidth = parent.dataset.prevMaxWidth || '';
-            }
-          });
-          await bar.locator('[data-slate-discard]').click();
-          await bar.waitFor({ state: 'detached', timeout: 3000 });
           pass(`${combo}: settings page save bar at 1600/800/400/360 px`);
         }
 

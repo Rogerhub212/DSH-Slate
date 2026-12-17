@@ -216,32 +216,32 @@ test('E3: a turn that never passed the gate (no turn-stopping) → straight to t
 
 // ---------------------------------------------------------------- 9–12: one reminder per step
 
-test('9: a regress already sent this turn stands for failing at the gate (no second cause), one notice per step', async () => {
+test('9: a loop already sent this turn stands for failing at the gate (no second cause), one notice per step', async () => {
   const h = await remindHost({ settings: { remindLevel: 'standard' } });
   try {
-    const other = h.session('session-other', { title: 'Release' });
-    await turn(h, other, { user: 'x', actions: [() => other.bash('npm test', 0)] });
     const s = h.session('session-a');
     s.turnStart();
     s.user('x');
     await s.step();
-    await s.edit('src/cart.js');
+    await s.bash('npm test -- --a', 1);
     h.advance(1000);
     await s.step();
-    await failTest(s)();
-    const st = await s.step();
-    assert.equal(st.slate.length, 1, 'regress went out in the next step');
-    assert.equal(ofKind(h, 'regress').length, 1);
+    await s.bash('npm test -- --b', 1);
+    h.advance(1000);
     await s.step();
+    await s.bash('npm test -- --c', 1);
+    const st = await s.step();
+    assert.equal(st.slate.length, 1, 'loop went out in the next step');
+    assert.equal(ofKind(h, 'loop').length, 1);
     await s.step();
     const g = s.turnStopping();
-    assert.equal(g.length, 1, 'the gate holds the regress, not a new failing');
-    assert.match(textOf(g[0]), /测试又失败|Tests failing again/);
+    assert.equal(g.length, 1, 'the gate holds the loop, not a new failing');
+    assert.match(textOf(g[0]), /反复重试|Retrying over and over/);
     assert.equal(ofKind(h, 'failing').length, 0);
     assert.equal((await s.step()).slate.length, 1);
     assert.equal(s.turnStopping().length, 0);
     s.turnEnd();
-    assert.equal(ofKind(h, 'regress')[0].response, 'escalated', 'its 2nd reminder came from the gate: escalated this turn');
+    assert.equal(ofKind(h, 'loop')[0].response, 'escalated', 'its 2nd reminder came from the gate: escalated this turn');
     assert.equal(ofKind(h, 'failing').length, 0);
   } finally {
     await h.close();
@@ -263,20 +263,19 @@ test('10: loop ② stays quiet while failing handles the runner; with failing of
   }
 });
 
-test('11: stale 「已重跑，未通过」 → the same gate turns it into failing; one notice', async () => {
+test('11: speculative stale is removed; edit after pass stays quiet and failing check still gates cleanly', async () => {
   const h = await remindHost({ settings: { remindLevel: 'standard' } });
   try {
     const s = h.session('session-a');
     await turn(h, s, { user: 'x', actions: [() => s.bash('npm test', 0)] });
     const g1 = await turn(h, s, { user: 'y', actions: [() => s.edit('src/cart.js'), () => s.bash('npm run lint', 0)] });
-    assert.equal(g1.length, 1);
-    assert.equal(ofKind(h, 'stale').length, 1);
+    assert.equal(g1.length, 0);
+    assert.equal(ofKind(h, 'stale').length, 0);
     s.turnStart();
     await s.step();
     await failTest(s)();
     h.advance(1000);
     await s.step();
-    assert.equal(ofKind(h, 'stale')[0].responseCode, 'rerun-fail');
     const g = s.turnStopping();
     assert.equal(g.length, 1);
     assert.match(textOf(g[0]), /Tests not passing|测试未通过/);
@@ -393,17 +392,13 @@ test('15: restart: an open failing (model-replied) is read back and stays Slate\
 
 // ---------------------------------------------------------------- E8: gap after one hold
 
-test('E8: a gap held once and left unanswered is closed as 模型未回应 at the next turn end', async () => {
+test('E8: speculative gap never triggers in 0.3.2 on code edits without checks', async () => {
   const h = await remindHost({ settings: { remindLevel: 'standard' } });
   try {
     const s = h.session('session-a');
     const held = await turn(h, s, { user: 'x', actions: [() => s.edit('src/a.js')] });
-    assert.equal(held.length, 1);
-    assert.equal(ofKind(h, 'gap')[0].response, 'pending');
-    await turn(h, s, {}); // the model goes on alone (a user message would answer it: replied)
-    assert.equal(ofKind(h, 'gap')[0].response, 'none');
-    assert.equal(ofKind(h, 'gap')[0].responseText, "Model didn't respond");
-    assert.equal(h.reminders.book.open(s.id).filter((c) => c.kind === 'gap').length, 0);
+    assert.equal(held.length, 0);
+    assert.equal(ofKind(h, 'gap').length, 0);
   } finally {
     await h.close();
   }

@@ -251,13 +251,6 @@ export function ovSafeErrorKey(err, fallbackKey = 'overlay.actionFailed') {
 
 export function ovActionFailureSpec(res) {
   const reason = typeof res?.reason === 'string' ? res.reason : '';
-  if (reason === 'test-count-regressed') {
-    return {
-      key: 'overlay.notice.testRegression',
-      params: { expected: res?.expectedPassCount ?? '?', observed: res?.observedPassed ?? '?' },
-      refresh: false,
-    };
-  }
   if (reason === 'evidence-mismatch') {
     return {
       key: 'overlay.notice.evidenceMismatch',
@@ -461,4 +454,104 @@ export function ovFamilyRowInfo(caps, name) {
   if (name === 'strata' && caps?.strata) return { state: 'linked', detail: caps.strataLines ? 'v2' : 'v1' };
   if (name === 'mem0' && caps?.mem0Context) return { state: 'linked', detail: 'v1' };
   return { state: 'absent', detail: '' };
+}
+
+/**
+ * Pure helpers for the v3 invisible project ledger, Recap capsule, Strata drawer & Export/MCP modal (0.3.2).
+ */
+export const V3_RECAP_AWAY_MINUTES_MIN = 3;
+
+export function ovSessionHasSubstantiveConversation(snapshot, currentSessionId) {
+  if (!snapshot || !Array.isArray(snapshot.sessions) || !currentSessionId) return false;
+  const rec = snapshot.sessions.find((s) => s && s.id === currentSessionId);
+  if (!rec) return false;
+  if (Number(rec.turn) >= 1) return true;
+  if (rec.live === true) return true;
+  if (typeof rec.progress === 'string' && rec.progress.trim()) return true;
+  if (Array.isArray(rec.evidence) && rec.evidence.length > 0) return true;
+  return false;
+}
+
+export function ovDeterministicPendingSession({ snapshot = null, overlayState = null, currentProjectId = null, currentSessionId = null } = {}) {
+  const ledgerPending = overlayState?.v3Ledger?.pendingSession;
+  if (ledgerPending && ledgerPending.sessionId && ledgerPending.sessionId !== currentSessionId) {
+    return ledgerPending;
+  }
+  const sessions = Array.isArray(snapshot?.sessions) ? snapshot.sessions : [];
+  let doneCandidate = null;
+  for (const s of sessions) {
+    if (!s || !s.id || s.id === currentSessionId) continue;
+    if (currentProjectId && s.projectId && s.projectId !== currentProjectId) continue;
+    if (s.state === 'approval' || s.state === 'question') {
+      return {
+        sessionId: s.id,
+        title: typeof s.title === 'string' ? s.title : '',
+        kind: s.state,
+      };
+    }
+    if (s.state === 'done' && !doneCandidate && s.doneAt) {
+      const doneAtMs = Date.parse(s.doneAt);
+      if (Number.isFinite(doneAtMs) && Date.now() - doneAtMs <= 120_000) {
+        doneCandidate = {
+          sessionId: s.id,
+          title: typeof s.title === 'string' ? s.title : '',
+          kind: 'done',
+        };
+      }
+    }
+  }
+  return doneCandidate;
+}
+
+export function ovFormatMcpConfigs({ command = 'node', scriptPath = '', projectId = '' } = {}) {
+  const cmd = command || 'node';
+  const args = [];
+  if (scriptPath) args.push(scriptPath);
+  if (projectId) args.push('--project', projectId);
+  const claudeObj = {
+    mcpServers: {
+      slate: {
+        command: cmd,
+        args,
+      },
+    },
+  };
+  const escapeToml = (v) => String(v ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  const tomlArgs = args.map((a) => `"${escapeToml(a)}"`).join(', ');
+  const codexToml = `[mcp_servers.slate]\ncommand = "${escapeToml(cmd)}"\nargs = [${tomlArgs}]`;
+  const jsonText = JSON.stringify(claudeObj, null, 2);
+  return {
+    claude: jsonText,
+    codex: codexToml,
+    cursor: jsonText,
+  };
+}
+
+export function ovBuildPlainSummaryText(t, { projectName = '', ledger = null } = {}) {
+  if (!ledger) return '';
+  if (typeof ledger.summaryPlainText === 'string' && ledger.summaryPlainText.trim() && projectName === ledger.projectName) {
+    // Also support localized formatting cleanly below when locale copy is requested.
+  }
+  const nowLine = ledger.progressRecap?.now || t('ledger.recap.emptyNow');
+  const nextLine = ledger.progressRecap?.next || t('ledger.recap.emptyNext');
+  const memories = Array.isArray(ledger.memories) ? ledger.memories : [];
+  const openTodos = Array.isArray(ledger.todos) ? ledger.todos.filter((td) => td && !td.done) : [];
+  const lines = [
+    t('ledger.export.projLine', { project: projectName || ledger.projectName || '' }),
+    '',
+    t('ledger.export.recapHeading'),
+    `- ${nowLine}`,
+    `- ${nextLine}`,
+    '',
+    t('ledger.export.memoryHeading'),
+    ...(memories.length
+      ? memories.map((m) => `- ${m.text}${m.global && ledger.trioActive ? t('ledger.export.globalSuffix') : ''}`)
+      : [`- ${t('ledger.memory.empty')}`]),
+    '',
+    t('ledger.export.todoHeading'),
+    ...(openTodos.length
+      ? openTodos.map((td) => `- [ ] ${td.text}`)
+      : [`- ${t('ledger.todo.empty')}`]),
+  ];
+  return lines.join('\n');
 }

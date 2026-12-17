@@ -28,56 +28,57 @@ async function userTurn(h, s, text, actions = []) {
   return gated;
 }
 
-const editAndLint = (s, file = 'src/start.js') => [() => s.edit(file), () => s.bash('npm run lint', 0)];
+const failTest = (s, cmd = 'npm test') => () => s.bash(cmd, 1);
 
-/** npm test passes, then code changes: one stale reminder (attempt 1, delivered at the gate). */
-async function oneStale(h, s) {
-  await userTurn(h, s, '打包', [() => s.bash('npm test', 0)]);
-  const g = await userTurn(h, s, '再改一下', editAndLint(s));
-  assert.equal(g.length, 1, 'stale held at the gate');
-  return ofKind(h, 'stale')[0];
+/** Fail `cmd` in two turns (with failing kind off, threshold 2): one loop reminder (attempt 1, sent to inbox). */
+async function oneLoop(h, s, cmd = 'npm test') {
+  await userTurn(h, s, '打包', [failTest(s, cmd)]);
+  await userTurn(h, s, '再跑一次', [failTest(s, cmd)]);
+  return ofKind(h, 'loop')[0];
 }
 
 test('知道了 on a waiting problem: acknowledged, handled on the board, the same cause is never reminded again', async () => {
-  const h = await remindHost({ settings: { remindLevel: 'standard' } });
+  const h = await remindHost({ settings: { remindLevel: 'standard', remindTypes: { failing: false }, remindLoopThreshold: 2 } });
   try {
     const s = h.session('session-pack');
-    const entry = await oneStale(h, s);
+    const entry = await oneLoop(h, s);
     assert.deepEqual([groupsOf(h).forYou, groupsOf(h).waiting], [0, 1]);
     h.advance(5 * MIN);
     const at = h.now;
     const res = await h.engine.endpoints.acknowledgeReminder({ sessionId: s.id, causeId: entry.causeId });
     assert.equal(res.acknowledged, true);
-    const latest = ofKind(h, 'stale')[0];
+    const latest = ofKind(h, 'loop')[0];
     assert.equal(latest.response, 'acknowledged');
     assert.equal(latest.responseCode, 'acknowledged');
     assert.equal(latest.responseText, '你已确认');
     assert.equal(latest.respondedAt, new Date(at).toISOString());
     assert.equal(sbReminderStatus(latest), 'acked');
     assert.deepEqual([groupsOf(h).forYou, groupsOf(h).waiting], [0, 0], 'the title count drops by one');
-    // The model edits again without the rerun: same cause, closed.
-    assert.equal((await userTurn(h, s, null, editAndLint(s))).length, 0);
-    // npm test passes (the cause stops holding), then a new edit: unlike a reply, still no reminder.
+    // Continues failing without passing: same cause, closed.
+    await userTurn(h, s, null, [failTest(s)]);
+    assert.equal(ofKind(h, 'loop').length, 1);
+    // npm test passes (re-arms if replied), then fails again across turns: unlike a reply, still no reminder.
     await userTurn(h, s, null, [() => s.bash('npm test', 0)]);
-    assert.equal((await userTurn(h, s, null, editAndLint(s, 'src/gui.js'))).length, 0, 'acknowledged: same key, not re-armed');
-    assert.equal(ofKind(h, 'stale').length, 1, 'no new log line');
+    await userTurn(h, s, null, [failTest(s)]);
+    await userTurn(h, s, null, [failTest(s)]);
+    assert.equal(ofKind(h, 'loop').length, 1, 'acknowledged: same key, not re-armed');
     assert.equal(h.reminders.book.acknowledged(h.reminders.book.get(entry.causeId)), true);
   } finally {
     await h.close();
   }
 });
 
-test('知道了: a cause with a new key starts from 1 (gap of a later turn)', async () => {
-  const h = await remindHost({ settings: { remindLevel: 'standard' } });
+test('知道了: a cause with a new key starts from 1 (a different runner loop)', async () => {
+  const h = await remindHost({ settings: { remindLevel: 'standard', remindTypes: { failing: false }, remindLoopThreshold: 2 } });
   try {
-    const s = h.session('session-gap');
-    assert.equal((await userTurn(h, s, '改一下', [() => s.edit('src/a.js')])).length, 1, 'gap held at the gate');
-    const first = ofKind(h, 'gap')[0];
+    const s = h.session('session-loop');
+    const first = await oneLoop(h, s, 'npm test');
     await h.engine.endpoints.acknowledgeReminder({ sessionId: s.id, causeId: first.causeId });
-    assert.equal(ofKind(h, 'gap')[0].response, 'acknowledged');
+    assert.equal(ofKind(h, 'loop')[0].response, 'acknowledged');
     h.advance(MIN);
-    assert.equal((await userTurn(h, s, '再改', [() => s.edit('src/b.js')])).length, 1, 'a new turn is a new key');
-    const log = ofKind(h, 'gap');
+    await userTurn(h, s, '换个命令', [failTest(s, 'pytest')]);
+    await userTurn(h, s, '再试', [failTest(s, 'pytest')]);
+    const log = ofKind(h, 'loop');
     assert.equal(log.length, 2);
     assert.notEqual(log[0].causeId, first.causeId);
     assert.equal(log[0].attempt, 1);
@@ -89,13 +90,24 @@ test('知道了: a cause with a new key starts from 1 (gap of a later turn)', as
 });
 
 test('知道了 on an escalated problem: the escalation mark goes and the Dock count drops by one', async () => {
-  const h = await remindHost({ settings: { remindLevel: 'standard' } });
+  const h = await remindHost({ settings: { remindLevel: 'standard', remindMaxRepeats: 1 } });
   try {
+    const other = h.session('session-other');
+    await userTurn(h, other, '改文件', [() => other.edit('src/shared.js')]);
     const s = h.session('session-pack');
-    await oneStale(h, s);
-    h.advance(17 * MIN);
-    assert.equal((await userTurn(h, s, null, [() => s.bash('npm run lint', 0)])).length, 1, 'attempt 2 at the gate');
-    const entry = ofKind(h, 'stale')[0];
+    // Conflict across turns: keep session state 'done' (no failing checks) and touch shared.js so conflict escalates.
+    s.turnStart();
+    s.user('也改一下');
+    await s.step();
+    await s.edit('src/shared.js');
+    s.turnEnd();
+    s.turnStart();
+    await s.step();
+    await s.edit('src/shared.js');
+    await s.step();
+    await s.edit('src/shared.js');
+    s.turnEnd();
+    const entry = ofKind(h, 'conflict')[0];
     assert.equal(entry.response, 'escalated');
     assert.equal(h.reminders.escalated(s.rec), true);
     h.engine.hub.flushNow?.();
@@ -103,10 +115,10 @@ test('知道了 on an escalated problem: the escalation mark goes and the Dock c
     await h.engine.endpoints.acknowledgeReminder({ sessionId: s.id, causeId: entry.causeId });
     assert.equal(h.reminders.escalated(s.rec), false);
     assert.equal(dockCounts(h.snapshot().sessions).unanswered, 0, 'Dock 「1 要你看」 goes');
-    assert.equal(sbReminderStatus(ofKind(h, 'stale')[0]), 'acked');
+    assert.equal(sbReminderStatus(ofKind(h, 'conflict')[0]), 'acked');
     assert.deepEqual([groupsOf(h).forYou, groupsOf(h).waiting], [0, 0]);
     // Never escalated again for the same cause.
-    await userTurn(h, s, null, editAndLint(s));
+    await userTurn(h, s, null, [() => s.edit('src/shared.js'), () => s.bash('npm test', 0)]);
     assert.equal(h.reminders.escalated(s.rec), false);
   } finally {
     await h.close();
@@ -136,21 +148,16 @@ test('知道了 on one of two escalated causes: the session stays escalated unti
 });
 
 test('知道了 withdraws a reminder of the cause still waiting in the host inbox', async () => {
-  const h = await remindHost({ settings: { remindLevel: 'standard' } });
+  const h = await remindHost({ settings: { remindLevel: 'standard', remindTypes: { failing: false }, remindLoopThreshold: 2 } });
   try {
     const s = h.session('session-q');
-    // The turn ends without the gate (e.g. an older host): gap is sent at turn end and waits
-    // in the stopped session's inbox for its next step.
-    s.turnStart();
-    s.user('改一下');
-    await s.step();
-    await s.edit('src/a.js');
-    s.turnEnd();
-    const entry = ofKind(h, 'gap')[0];
+    // Without the gate, loop ② is sent at turn end and waits in the stopped session's inbox.
+    await oneLoop(h, s);
+    const entry = ofKind(h, 'loop')[0];
     assert.equal(entry.delivery, 'sent');
     assert.equal(s.agent.inbox.filter((m) => m.source?.kind === 'dsh-slate').length, 1, 'waiting in the inbox');
     await h.engine.endpoints.acknowledgeReminder({ sessionId: s.id, causeId: entry.causeId });
-    assert.equal(ofKind(h, 'gap')[0].delivery, 'expired', 'withdrawn');
+    assert.equal(ofKind(h, 'loop')[0].delivery, 'expired', 'withdrawn');
     assert.deepEqual((h.reminders.pending.get(s.id) || []).map((p) => p.state), ['expired']);
     s.turnStart();
     s.user('继续');
@@ -162,21 +169,21 @@ test('知道了 withdraws a reminder of the cause still waiting in the host inbo
 });
 
 test('知道了 survives a host restart: not restored as pending, still handled, not reminded again', async () => {
-  const a = await remindHost({ settings: { remindLevel: 'standard' } });
+  const a = await remindHost({ settings: { remindLevel: 'standard', remindTypes: { failing: false }, remindLoopThreshold: 2 } });
   const s1 = a.session('session-pack');
-  const entry = await oneStale(a, s1);
+  const entry = await oneLoop(a, s1);
   await a.engine.endpoints.acknowledgeReminder({ sessionId: s1.id, causeId: entry.causeId });
   await a.close({ keep: true });
-  const h = await remindHost({ settings: { remindLevel: 'standard' }, dir: a.dir, startAt: a.now + 30 * MIN });
+  const h = await remindHost({ settings: { remindLevel: 'standard', remindTypes: { failing: false }, remindLoopThreshold: 2 }, dir: a.dir, startAt: a.now + 30 * MIN });
   try {
     await h.reminders.load();
     const s = h.session('session-pack');
-    assert.equal(ofKind(h, 'stale')[0].response, 'acknowledged');
-    assert.equal(sbReminderStatus(ofKind(h, 'stale')[0]), 'acked');
+    assert.equal(ofKind(h, 'loop')[0].response, 'acknowledged');
+    assert.equal(sbReminderStatus(ofKind(h, 'loop')[0]), 'acked');
     assert.equal(h.reminders.book.open(s.id).length, 0, 'not put back as an open cause');
     assert.equal(h.reminders.book.acknowledged(h.reminders.book.get(entry.causeId)), true, 'read back as acknowledged');
-    await userTurn(h, s, null);
-    assert.equal(ofKind(h, 'stale').length, 1, 'not reminded at the next turn end');
+    await userTurn(h, s, null, [failTest(s)]);
+    assert.equal(ofKind(h, 'loop').length, 1, 'not reminded at the next turn end');
     assert.deepEqual([groupsOf(h).forYou, groupsOf(h).waiting], [0, 0]);
   } finally {
     await h.close();
@@ -184,13 +191,14 @@ test('知道了 survives a host restart: not restored as pending, still handled,
 });
 
 test('a reply in the session also comes back closed after a restart, but it still re-arms (unlike 知道了)', async () => {
-  const a = await remindHost({ settings: { remindLevel: 'standard' } });
+  const a = await remindHost({ settings: { remindLevel: 'standard', remindTypes: { failing: false }, remindLoopThreshold: 2 } });
   const s1 = a.session('session-pack');
-  const entry = await oneStale(a, s1);
+  const entry = await oneLoop(a, s1);
+  await userTurn(a, s1, null);
   await userTurn(a, s1, '好的');
-  assert.equal(ofKind(a, 'stale')[0].response, 'replied');
+  assert.equal(ofKind(a, 'loop')[0].response, 'replied');
   await a.close({ keep: true });
-  const h = await remindHost({ settings: { remindLevel: 'standard' }, dir: a.dir, startAt: a.now + 30 * MIN });
+  const h = await remindHost({ settings: { remindLevel: 'standard', remindTypes: { failing: false }, remindLoopThreshold: 2 }, dir: a.dir, startAt: a.now + 30 * MIN });
   try {
     await h.reminders.load();
     const c = h.reminders.book.get(entry.causeId);
@@ -202,15 +210,15 @@ test('a reply in the session also comes back closed after a restart, but it stil
 });
 
 test('知道了 on an escalation read back after a restart clears the mark (the cause is not in the book)', async () => {
-  const a = await remindHost({ settings: { remindLevel: 'standard' } });
+  const a = await remindHost({ settings: { remindLevel: 'standard', remindTypes: { failing: false }, remindLoopThreshold: 2, remindMaxRepeats: 1 } });
   const s1 = a.session('session-pack');
-  await oneStale(a, s1);
+  await oneLoop(a, s1);
   a.advance(17 * MIN);
-  await userTurn(a, s1, null, [() => s1.bash('npm run lint', 0)]);
-  const entry = ofKind(a, 'stale')[0];
+  await userTurn(a, s1, null, [failTest(s1)]);
+  const entry = ofKind(a, 'loop')[0];
   assert.equal(entry.response, 'escalated');
   await a.close({ keep: true });
-  const h = await remindHost({ settings: { remindLevel: 'standard' }, dir: a.dir, startAt: a.now + 30 * MIN });
+  const h = await remindHost({ settings: { remindLevel: 'standard', remindTypes: { failing: false }, remindLoopThreshold: 2 }, dir: a.dir, startAt: a.now + 30 * MIN });
   try {
     await h.reminders.load();
     const s = h.session('session-pack');
@@ -218,7 +226,7 @@ test('知道了 on an escalation read back after a restart clears the mark (the 
     assert.equal(h.reminders.book.get(entry.causeId), null);
     const res = await h.engine.endpoints.acknowledgeReminder({ sessionId: s.id, causeId: entry.causeId });
     assert.deepEqual(res, { acknowledged: true, escalated: false });
-    assert.equal(ofKind(h, 'stale')[0].response, 'acknowledged');
+    assert.equal(ofKind(h, 'loop')[0].response, 'acknowledged');
     assert.equal(h.reminders.book.acknowledged(h.reminders.book.get(entry.causeId)), true);
   } finally {
     await h.close();
@@ -226,17 +234,17 @@ test('知道了 on an escalation read back after a restart clears the mark (the 
 });
 
 test('acknowledgeReminder: bad ids are refused; an answered cause is left as it is', async () => {
-  const h = await remindHost({ settings: { remindLevel: 'standard' } });
+  const h = await remindHost({ settings: { remindLevel: 'standard', remindTypes: { failing: false }, remindLoopThreshold: 2 } });
   try {
     const s = h.session('session-pack');
-    const entry = await oneStale(h, s);
+    const entry = await oneLoop(h, s);
     const rpc = h.engine.endpoints;
     assert.throws(() => rpc.acknowledgeReminder({ sessionId: s.id, causeId: 'nope' }), { code: 'slate/invalid-params' });
     assert.throws(() => rpc.acknowledgeReminder({ sessionId: 'session-x', causeId: entry.causeId }), { code: 'slate/session-not-found' });
     await userTurn(h, s, null, [() => s.bash('npm test', 0)]);
-    assert.equal(ofKind(h, 'stale')[0].responseCode, 'rerun-pass');
+    assert.equal(ofKind(h, 'loop')[0].responseCode, 'fixed');
     assert.deepEqual(rpc.acknowledgeReminder({ sessionId: s.id, causeId: entry.causeId }), { acknowledged: false, escalated: false });
-    assert.equal(ofKind(h, 'stale')[0].responseCode, 'rerun-pass', 'the model already answered it');
+    assert.equal(ofKind(h, 'loop')[0].responseCode, 'fixed', 'the model already answered it');
   } finally {
     await h.close();
   }

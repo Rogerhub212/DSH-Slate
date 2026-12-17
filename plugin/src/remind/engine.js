@@ -1244,12 +1244,6 @@ export function createReminderEngine(deps) {
     if (r.turnFails.length >= rem.loopThreshold && new Set(r.turnFails.map((c) => c.trim())).size > 1) {
       holds(rec, 'loop', sig, { runner: sig, n: r.turnFails.length }, { collect, evidenceId: ev.id });
     }
-    // regress: passed in another session of the project in the last 24 h, and this session
-    // changed code after that pass.
-    const other = lastPassElsewhere(rec, sig, ev.at);
-    if (other && rm.lastCodeEditAt > other.at) {
-      holds(rec, 'regress', sig, { runner: sig, other: titleOf(other.rec), time: other.at }, { collect, evidenceId: ev.id });
-    }
   }
 
   function lastPassElsewhere(rec, sig, at) {
@@ -1319,9 +1313,6 @@ export function createReminderEngine(deps) {
         : null;
       try {
         lapseOldGaps(rec);
-        // A failed check already asks for a rerun: no "no tests run" on top of it.
-        if (!failingHandled(rec)) judgeGap(rec, collect);
-        judgeStale(rec, collect);
         judgeRecon(rec, collect);
         judgeHeldFailures(rec, collect);
         judgeRestored(rec, collect);
@@ -1905,8 +1896,6 @@ export function createReminderEngine(deps) {
     gateSkip = rm.gated;
     try {
       if (r.types.failing) judgeFailing(rec, collect, 'turn-stopping');
-      if (r.types.gap && !failingHandled(rec)) judgeGap(rec, collect, 'turn-stopping');
-      if (r.types.stale) judgeStale(rec, collect);
       if (r.types.recon) judgeRecon(rec, collect);
     } finally {
       gateSkip = null;

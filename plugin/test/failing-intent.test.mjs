@@ -462,7 +462,7 @@ test('[D4] isPrefixRunnerKey names old setup-prefix keys only', () => {
 });
 
 /**
- * One stale reminder written by a 0.2.1 host whose runner key was `cd`, then a restart:
+ * One failing reminder written by a 0.2.1 host whose runner key was `cd`, then a restart:
  * the log rows are rewritten to the old key (and `patch`), as 0.2.1 would have left them.
  */
 async function prefixKeyedThenRestart(patch = {}) {
@@ -470,30 +470,34 @@ async function prefixKeyedThenRestart(patch = {}) {
   const { join } = await import('node:path');
   const a = await remindHost({ settings: { remindLevel: 'standard' } });
   const s1 = a.session('s-old');
-  await turn(a, s1, [() => s1.bash('npm test', 0)], { user: '打包' });
-  await turn(a, s1, [() => s1.edit('src/start.js'), () => s1.bash('npm run lint', 0)], { user: '再改' });
-  assert.equal(a.log().filter((e) => e.kind === 'stale').length, 1);
+  s1.turnStart();
+  s1.user('打包');
+  await s1.step();
+  await s1.bash('npm test', 1);
+  assert.equal(s1.turnStopping().length, 1);
+  await s1.step();
+  assert.equal(a.log().filter((e) => e.kind === 'failing').length, 1);
   await a.close({ keep: true });
   const file = join(a.dir, 'dsh-home', 'storages', 'dsh-slate', 'v3', 'state', 'remind', 'log', 'p0123456789abcdef.jsonl');
   const rows = (await readFile(file, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
-  const old = rows.map((e) => (e.kind === 'stale' ? { ...e, causeKey: 'cd', params: { ...e.params, cmd: 'cd C:/p && npm test' }, ...patch } : e));
+  const old = rows.map((e) => (e.kind === 'failing' ? { ...e, causeKey: 'cd', params: { ...e.params, runner: 'cd C:/p && npm test' }, ...patch } : e));
   await writeFile(file, `${old.map((e) => JSON.stringify(e)).join('\n')}\n`);
   const h = await remindHost({ settings: { remindLevel: 'standard' }, dir: a.dir, startAt: a.now + 30 * 60 * 1000 });
   await h.reminders.load();
   return h;
 }
 
-test('[D4] a waiting stale reminder keyed `cd` read back after a restart lapses at once', async () => {
+test('[D4] a waiting failing reminder keyed `cd` read back after a restart lapses at once', async () => {
   const h = await prefixKeyedThenRestart();
   try {
-    const e = h.log().find((x) => x.kind === 'stale');
+    const e = h.log().find((x) => x.kind === 'failing');
     assert.equal(e.response, 'ok');
     assert.equal(e.responseCode, 'lapsed');
     assert.match(String(e.responseText), /已失效|No longer applies/);
     // Not restored: the next turn end does not remind it again.
     const s = h.session('s-old');
     await turn(h, s, [], { user: '继续' });
-    assert.equal(h.log().filter((x) => x.kind === 'stale').length, 1);
+    assert.equal(h.log().filter((x) => x.kind === 'failing').length, 1);
   } finally {
     await h.close();
   }
@@ -504,7 +508,7 @@ test('[D4] an escalated (转给你了) reminder keyed `cd` lapses too and drops 
   try {
     const s = h.session('s-old');
     assert.equal(h.reminders.escalated(s.rec), false);
-    const e = h.log().find((x) => x.kind === 'stale');
+    const e = h.log().find((x) => x.kind === 'failing');
     assert.equal(e.responseCode, 'lapsed');
   } finally {
     await h.close();

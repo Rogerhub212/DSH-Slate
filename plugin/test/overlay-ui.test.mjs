@@ -175,10 +175,10 @@ test('overlay-model: handoff toast detection, safe error mapping & action failur
   assert.equal(ovSafeErrorKey({ code: 'slate/invalid-params', message: '/tmp/bar' }), 'overlay.error.invalidParams');
   assert.equal(ovSafeErrorKey({ message: 'EACCES: /Users/private/docs/doc.json' }, 'overlay.loadFailed'), 'overlay.loadFailed');
 
-  // P2-7 / P2-8: real backend reasons & conflict refresh
-  assert.deepEqual(
-    ovActionFailureSpec({ reason: 'test-count-regressed', expectedPassCount: 10, observedPassed: 8 }),
-    { key: 'overlay.notice.testRegression', params: { expected: 10, observed: 8 }, refresh: false }
+  // P2-7 / P2-8: real backend reasons & conflict refresh (speculative test-count-regressed removed in 0.3.2)
+  assert.equal(
+    ovActionFailureSpec({ reason: 'test-count-regressed', expectedPassCount: 10, observedPassed: 8 }).key,
+    'overlay.actionFailed'
   );
   assert.equal(ovActionFailureSpec({ reason: 'missing-passing-evidence', expectedPassCount: 5 }).key, 'overlay.notice.missingPassingEvidence');
   assert.equal(ovActionFailureSpec({ reason: 'cannot-lower-expected-pass-count', expectedPassCount: 5 }).key, 'overlay.notice.cannotLowerExpectedPass');
@@ -258,7 +258,7 @@ test('snapshot.js attaches latestHandoff only when provided', () => {
   });
 });
 
-test('PR-M1-C bundle & UI hygiene: retired right sidebar, 12 M1 RPCs, zero banned AI words, zero raw innerHTML', async () => {
+test('0.3.2 bundle & UI hygiene: retired right sidebar, v3 single-layer ledger & RPCs, zero banned words/jargon, zero raw innerHTML', async () => {
   const clientSrc = await readFile(join(root, 'src', 'client.js'), 'utf8');
   const overlaySrc = await readFile(join(root, 'src', 'ui', 'overlay.js'), 'utf8');
   const dockSrc = await readFile(join(root, 'src', 'dock.js'), 'utf8');
@@ -270,34 +270,34 @@ test('PR-M1-C bundle & UI hygiene: retired right sidebar, 12 M1 RPCs, zero banne
   assert.equal(builtClient.includes('sidebar.right.pane.tab'), false, 'sidebar.right.pane.tab retired from bundle');
   assert.equal(builtClient.includes('今天做完了'), false, 'old activity board string retired from bundle');
   assert.equal(dockSrc.includes('slate-dock-card'), false, 'retired hover card removed from dock.js');
+  assert.equal(overlaySrc.includes('SlateInitWizardModal'), false, '5-step init wizard retired from overlay.js');
   assert.ok(overlaySrc.includes('projectEpochRef'), 'overlay.js guards cross-project async races');
-  assert.ok(overlaySrc.includes('lastAppliedInitialRef'), 'overlay.js applies initialProjectId once per open/change without overwriting manual switches');
-  assert.ok(overlaySrc.includes('data-slate-retry'), 'overlay.js exposes retry UI when post-conflict refresh fails');
-  assert.ok(overlaySrc.includes('data-slate-delete-rule'), 'overlay.js exposes rule delete button');
-  assert.ok(overlaySrc.includes('ovSafeErrorKey'), 'overlay.js avoids leaking raw err.message');
-  assert.ok(overlaySrc.includes('initialProjectId'), 'overlay.js switches to toast projectId');
-  assert.equal(zh['overlay.editStatus.conflict']?.length > 0, true);
-  assert.equal(en['overlay.editStatus.conflict']?.length > 0, true);
+  assert.ok(overlaySrc.includes('data-slate-v3-sec'), 'overlay.js renders v3 3-section ledger');
+  assert.ok(overlaySrc.includes('data-slate-strata-drawer'), 'overlay.js mounts Strata drawer');
+  assert.ok(overlaySrc.includes('data-slate-export-modal'), 'overlay.js mounts Export & MCP modal');
+  assert.ok(overlaySrc.includes('data-slate-recap-capsule'), 'overlay.js mounts Recap capsule');
+  assert.ok(overlaySrc.includes('renderInBodyPortal'), 'overlay.js mounts popovers/drawers/modals in document.body');
 
-  const m1Endpoints = [
+  const requiredEndpoints = [
     'getOverlayState',
-    'undoDocEdit',
-    'approvePendingEdit',
-    'rejectPendingEdit',
-    'syncBackfill',
-    'addManualRule',
-    'toggleRule',
-    'deleteRule',
-    'muteInjection',
-    'promoteInjectionToRule',
-    'reinjectReminder',
-    'resolveFileConflict',
-    'setAutonomy',
+    'addLedgerMemory',
+    'deleteLedgerMemory',
+    'restoreLedgerMemory',
+    'promoteLedgerMemory',
+    'unpromoteLedgerMemory',
+    'addLedgerTodo',
+    'toggleLedgerTodo',
+    'deleteLedgerTodo',
+    'readStrataFoldDetail',
+    'setBriefSync',
+    'getMcpSetup',
+    'inspectStrataArchive',
+    'promoteRuleToMem0',
   ];
-  for (const ep of m1Endpoints) {
-    assert.ok(clientSrc.includes(`${ep}:`), `src/client.js missing M1 helper ${ep}`);
-    assert.ok(clientSrc.includes(`'${ep}'`), `src/client.js missing M1 endpoint '${ep}'`);
-    assert.ok(builtClient.includes(`'${ep}'`), `lib/client.js missing M1 endpoint '${ep}'`);
+  for (const ep of requiredEndpoints) {
+    assert.ok(clientSrc.includes(`${ep}:`), `src/client.js missing helper ${ep}`);
+    assert.ok(clientSrc.includes(`'${ep}'`), `src/client.js missing endpoint '${ep}'`);
+    assert.ok(builtClient.includes(`'${ep}'`), `lib/client.js missing endpoint '${ep}'`);
   }
 
   for (const [name, content] of [['src/ui/overlay.js', overlaySrc], ['src/dock.js', dockSrc]]) {
@@ -308,6 +308,7 @@ test('PR-M1-C bundle & UI hygiene: retired right sidebar, 12 M1 RPCs, zero banne
     '真相', '落盘', '硬拦截', '软提示', '段后被手改过', '验真', '双轨', '基线',
     '门禁', '规矩', '指针', '沉淀', '升维', '留痕', '负反馈', '闭环',
     '联审', '降权', '预热', '礼让', '冷启动', '零文件侵入', '防绕过',
+    '看原话', '全局记住', '带走', '给其他 AI 用', '记住的事', '还没做完',
   ];
   const texts = [
     ['src/i18n/zh.js', JSON.stringify(zh)],

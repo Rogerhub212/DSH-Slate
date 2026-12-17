@@ -118,11 +118,11 @@ test('AC-40: report workspace auto-detects as general (silences code kinds, keep
       const stored = await h.engine.store.readProject(PROJECT);
       assert.equal(stored.mode, 'code', 'mode persisted in v3 project state');
 
-      // Now gap fires in code mode.
+      // In 0.3.2 speculative gap/stale never fire even after switching to code mode.
       sRep.turnStart();
       await sRep.step();
       await sRep.edit('scripts/analyze2.py');
-      assert.equal(sRep.turnStopping().length, 1, 'code mode re-enables gap');
+      assert.equal(sRep.turnStopping().length, 0, 'speculative gap removed in 0.3.2');
       sRep.turnEnd();
 
       // Software directory with package.json auto-detects as 'code'.
@@ -160,22 +160,20 @@ test('AC-41: non-code outputs, onTurnDiff pre-check bash & deletes, py_compile s
     s.turnEnd();
     assert.equal(h.log().length, 0);
 
-    // 2. py_compile passes -> later JS edit does NOT trigger stale (Python checker covers only Python files),
-    //    whereas a later .py edit DOES trigger stale.
+    // 2. Speculative stale is removed in 0.3.2: py_compile does not trigger stale on .js OR .py edits.
     await turn(h, s, [() => s.bash('python3 -m py_compile app/main.py', 0)]);
     s.turnStart();
     await s.step();
     await s.edit('web/widget.js');
     h.advance(1000);
     await s.step();
-    await s.bash('npm test', 0); // clears gap, leaves py_compile older than widget.js
+    await s.bash('npm test', 0);
     h.advance(1000);
     await s.step();
     assert.equal(s.turnStopping().length, 0, 'py_compile not made stale by .js edit');
     s.turnEnd();
     assert.equal(h.log().filter((e) => e.kind === 'stale').length, 0);
 
-    // Now edit a .py file after py_compile passed -> stale triggers!
     s.turnStart();
     await s.step();
     await s.edit('app/main.py');
@@ -184,8 +182,8 @@ test('AC-41: non-code outputs, onTurnDiff pre-check bash & deletes, py_compile s
     await s.bash('npm test', 0);
     h.advance(1000);
     await s.step();
-    assert.equal(s.turnStopping().length, 1, 'py_compile IS made stale by .py edit');
-    assert.equal(h.log()[0].kind, 'stale');
+    assert.equal(s.turnStopping().length, 0, 'speculative stale removed in 0.3.2');
+    assert.equal(h.log().filter((e) => e.kind === 'stale').length, 0);
     s.turnEnd();
 
     // 3. B-tier script (scripts/build_report.py) passing does NOT trigger stale later.
@@ -228,27 +226,17 @@ test('AC-41: non-code outputs, onTurnDiff pre-check bash & deletes, py_compile s
 // AC-42: Single-turn global gate cap = 1
 // ---------------------------------------------------------------------------
 
-test('AC-42: 4 stale runners in the same turn trigger onTurnStopping at most 1 time', async () => {
+test('AC-42: 4 failing runners in the same turn trigger onTurnStopping at most 1 time', async () => {
   const h = await remindHost({ settings: { remindLevel: 'standard' } });
   try {
     const s = h.session('session-cap');
-    // 4 distinct A-tier runners pass in turn 1
-    await turn(h, s, [
-      () => s.bash('npm test', 0),
-      () => s.bash('npm run lint', 0),
-      () => s.bash('npm run build', 0),
-      () => s.bash('npm run typecheck', 0),
-    ], { user: 'run all checks' });
-
-    // Turn 2: edit code, run one unrelated passing check so gap is cleared, leaving 4 stale runners
     s.turnStart();
     await s.step();
-    await s.edit('src/index.ts');
-    h.advance(1000);
-    await s.step();
-    await s.bash('vitest run', 0);
-    h.advance(1000);
-    await s.step();
+    for (const cmd of ['npm test', 'npm run lint', 'npm run build', 'npm run typecheck']) {
+      await s.bash(cmd, 1);
+      h.advance(1000);
+      await s.step();
+    }
 
     let stops = 0;
     for (let i = 0; i < 6; i += 1) {
@@ -257,9 +245,9 @@ test('AC-42: 4 stale runners in the same turn trigger onTurnStopping at most 1 t
       stops += 1;
       await s.step();
     }
-    assert.equal(stops, 1, 'global single-turn gate cap = 1 even with 4 stale runners');
+    assert.equal(stops, 1, 'global single-turn gate cap = 1 even with 4 failing runners');
     s.turnEnd();
-    assert.equal(h.log().filter((e) => e.kind === 'stale').length, 1, 'no extra stale dump at turnEnd');
+    assert.equal(h.log().filter((e) => e.kind === 'failing').length, 1, 'no extra dump at turnEnd');
   } finally {
     await h.close();
   }
@@ -274,13 +262,13 @@ test('AC-45: reportWrongReminder + applyQuickRule takes effect immediately; getR
   try {
     const s = h.session('session-qr');
     s.turnStart();
-    s.user('改一下自定义数据文件');
+    s.user('跑一下探针脚本');
     await s.step();
-    await s.edit('reports/scan.dat');
+    await s.bash('pytest --dry-run', 1);
     const gated = s.turnStopping();
     assert.equal(gated.length, 1);
-    const gapEntry = h.log()[0];
-    assert.equal(gapEntry.kind, 'gap');
+    const failEntry = h.log()[0];
+    assert.equal(failEntry.kind, 'failing');
 
     // getQuickRules returns concrete drafts for .dat
     const qrRes = h.engine.endpoints.getQuickRules({
@@ -295,9 +283,9 @@ test('AC-45: reportWrongReminder + applyQuickRule takes effect immediately; getR
     const rep = await h.engine.endpoints.reportWrongReminder({
       projectId: PROJECT,
       sessionId: s.id,
-      causeId: gapEntry.causeId,
+      causeId: failEntry.causeId,
       reason: 'not-code',
-      note: 'scan.dat is test output, not source code',
+      note: 'dry-run is a probe, not a failure',
     });
     assert.equal(rep.closed, true);
     assert.ok(rep.feedbackId);
@@ -308,18 +296,14 @@ test('AC-45: reportWrongReminder + applyQuickRule takes effect immediately; getR
     assert.equal(fb[0].reason, 'not-code');
 
     // Apply the *.dat quick rule immediately
-    const datDraft = rep.quickRules.find((d) => d.rule.type === 'pathClass');
+    const datDraft = qrRes.quickRules.find((d) => d.rule.type === 'pathClass');
     assert.ok(datDraft, 'quick rule draft for pathClass generated');
     const applied = await h.engine.endpoints.applyQuickRule({ projectId: PROJECT, rule: datDraft.rule });
     assert.equal(applied.version, 1);
     assert.equal(applied.rulesVersion, 1);
 
-    // Subsequent edit to another .dat file no longer triggers gap!
-    s.turnEnd();
-    s.turnStart();
-    await s.step();
-    await s.edit('reports/scan2.dat');
-    assert.equal(s.turnStopping().length, 0, 'newly applied pathClass rule immediately silences .dat gap');
+    // Subsequent conflict check on another .dat file is ignored because *.dat is classified as doc!
+    assert.equal(h.engine.ruleCompiler.queryFor(PROJECT).classifyPath('reports/scan2.dat'), 'doc');
     s.turnEnd();
 
     // getRules returns both version and rulesVersion (X11-safe)

@@ -54,9 +54,9 @@ const NONE = Object.freeze({ failing: false, stale: false, gap: false, loop: fal
  */
 export const REMIND_PRESETS = Object.freeze({
   off: Object.freeze({ types: NONE, loopThreshold: 3, maxRepeats: 2 }),
-  restrained: Object.freeze({ types: Object.freeze({ ...NONE, failing: true, stale: true, gap: true, loop: true, conflict: true, regress: true }), loopThreshold: 3, maxRepeats: 2 }),
-  standard: Object.freeze({ types: Object.freeze({ ...NONE, failing: true, stale: true, gap: true, loop: true, conflict: true, regress: true, relay: true, recon: true }), loopThreshold: 3, maxRepeats: 2 }),
-  active: Object.freeze({ types: Object.freeze({ failing: true, stale: true, gap: true, loop: true, conflict: true, regress: true, relay: true, recon: true }), loopThreshold: 2, maxRepeats: 3 }),
+  restrained: Object.freeze({ types: Object.freeze({ ...NONE, failing: true, loop: true, conflict: true }), loopThreshold: 3, maxRepeats: 2 }),
+  standard: Object.freeze({ types: Object.freeze({ ...NONE, failing: true, loop: true, conflict: true, relay: true, recon: true }), loopThreshold: 3, maxRepeats: 2 }),
+  active: Object.freeze({ types: Object.freeze({ ...NONE, failing: true, loop: true, conflict: true, relay: true, recon: true }), loopThreshold: 2, maxRepeats: 3 }),
 });
 
 /** Must stay identical to the `config` block in `cordis.patch.yml`. */
