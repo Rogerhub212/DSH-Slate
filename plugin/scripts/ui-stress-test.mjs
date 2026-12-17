@@ -1172,12 +1172,15 @@ async function main() {
           const narrowCheck = await sp.evaluate((el) => {
             const pr = el.getBoundingClientRect();
             const overflows = [];
-            for (const child of el.querySelectorAll('.slate-card, .slate-steps, .slate-step, .slate-savebar, .slate-learn-manual, .slate-learn-manual-btns, .slate-wake-row')) {
+            for (const child of el.querySelectorAll('.slate-card, .slate-segments, .slate-segment, .slate-steps, .slate-step, .slate-savebar, .slate-learn-manual, .slate-learn-manual-btns, .slate-wake-row')) {
               const cs = getComputedStyle(child);
               if (cs.display === 'none' || cs.visibility === 'hidden') continue;
               const cr = child.getBoundingClientRect();
               if (cr.width > 0 && cr.right > pr.right + 1.5) {
                 overflows.push(`${child.className} (+${Math.round(cr.right - pr.right)}px)`);
+              }
+              if (child.classList.contains('slate-segment') && child.scrollWidth > child.clientWidth + 1) {
+                overflows.push(`segment-truncated(${child.textContent?.trim()}: ${child.scrollWidth}>${child.clientWidth})`);
               }
             }
             return { scrollDiff: el.scrollWidth - el.clientWidth, overflows };

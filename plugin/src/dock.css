@@ -164,6 +164,8 @@ body:not([data-ds-dark-theme]) .slate-glyph.is-success { color: #38bdf8; filter:
   .slate-steps { padding: 4px 18px 0; }
 }
 @container slate-page (max-width: 360px) {
+  .slate-segments { grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: 6px; }
+  .slate-segment { white-space: normal; overflow-wrap: anywhere; padding: 6px 8px; }
   .slate-steps { padding: 4px 0 0; }
   .slate-steps-inner { height: auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
   .slate-steps-rail, .slate-steps-fill, .slate-steps-grains { display: none; }

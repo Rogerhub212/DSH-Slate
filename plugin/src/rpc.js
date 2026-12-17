@@ -1171,16 +1171,18 @@ export function createEngineEndpoints(engine) {
         ? (engine.projectRootsOf(item.projectId, cwdsByPid) || [])[0]
         : '';
       const fallbackRoot = [
-        item.projEntry?.repoRoot,
-        item.projEntry?.root,
         item.storedProj?.repoRoot,
         item.storedProj?.root,
+        item.projEntry?.repoRoot,
+        item.projEntry?.root,
         snap?.meta?.repoRoot,
         snap?.meta?.root,
         fromRoots,
       ].find((v) => typeof v === 'string' && v.trim() && isSafeStr(v.trim()))?.trim() || '';
-      const rawResolved = resolveProjectRepoRoot(item.projectId, null, snap, { cwdsByPid, aliasCache, snapCache });
-      const resolvedRoot = (rawResolved && isSafeStr(rawResolved) ? rawResolved : '') || fallbackRoot;
+      const rawResolved = !fallbackRoot
+        ? resolveProjectRepoRoot(item.projectId, null, snap, { cwdsByPid, aliasCache, snapCache })
+        : '';
+      const resolvedRoot = fallbackRoot || (rawResolved && isSafeStr(rawResolved) ? rawResolved : '');
       if (item.maybeDrivePrefixed && resolvedRoot) {
         const { baseName: resolvedBase, parent: resolvedParent } = ovResolveSafeLabelParts(
           [item.storedProj?.name, item.projEntry?.name, snap?.meta?.name],

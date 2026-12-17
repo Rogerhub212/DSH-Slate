@@ -1199,6 +1199,35 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       assert.equal(r17Ov.projects.find((p) => p.projectId === pidR17SnapColon)?.name, 'A:demo (0002)');
       assert.equal(r17Ov.projects.find((p) => p.projectId === pidR17SessColon)?.name, 'A:demo (0003)');
 
+      // R18 P1-2 & P2-1: spaced double-quoted URL query secret rejected, and snapshot/overlay agree on main worktree disambiguation
+      const pidR18QuerySpace = 'p9800000000180001';
+      const pidR18A = 'p9800000000180002';
+      const pidR18B = 'p9800000000180003';
+      const r18Idx = new Map([
+        ['s_r18_1', { id: 's_r18_1', projectId: pidR18A, cwd: '/B/topic1' }],
+        ['s_r18_2', { id: 's_r18_2', projectId: pidR18B, cwd: '/A/topic2' }],
+      ]);
+      const r18MainRoot = (pid) => (pid === pidR18A ? '/A/api' : '/B/api');
+      const r18Rpc = createEngineEndpoints({
+        index: r18Idx,
+        projects: new Map([
+          [pidR18QuerySpace, { name: 'https://h/?key="abc SecretSuffix"' }],
+          [pidR18A, { name: 'api' }],
+          [pidR18B, { name: 'api' }],
+        ]),
+        projectRootsOf: (pid) => (pid === pidR18QuerySpace ? [] : [r18MainRoot(pid), r18Idx.get(pid === pidR18A ? 's_r18_1' : 's_r18_2').cwd]),
+        managedStore: {
+          getSnapshot: () => null,
+          isManaged: () => true,
+          getAutonomy: () => 'default',
+          readProject: async () => ({ doc: { version: 1, spec: [], context: [], decision: [], progress: [] }, rules: [] }),
+        },
+      });
+      const r18Ov = await r18Rpc.getOverlayState({ projectId: pidR18A });
+      assert.equal(r18Ov.projects.find((p) => p.projectId === pidR18QuerySpace)?.name, `Project ${pidR18QuerySpace.slice(-6)}`);
+      assert.equal(r18Ov.projects.find((p) => p.projectId === pidR18A)?.name, 'api (A)');
+      assert.equal(r18Ov.projects.find((p) => p.projectId === pidR18B)?.name, 'api (B)');
+
       mem0Engine.dispose();
     } finally {
       rmSync(mem0Dir, { recursive: true, force: true });
