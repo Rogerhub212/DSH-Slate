@@ -12,7 +12,7 @@
 //   - Deterministic host multi-session attention strip (`approval` / `question` / recent `done`).
 //   - Lazy Strata Drawer (`document.body` portal, `includeRaw: false` -> structured bullets, then `includeRaw: true`).
 //   - Mem0 tiered linkage (add, promote, delete -> Bottom Undo restore).
-//   - Export & MCP modal (`Copy summary` & `MCP & single file` tabs, Claude/Codex/Cursor, `.slate/brief.md` toggle).
+//   - Top bar one-click `Copy summary` (no export modal, no MCP).
 //   - Settings page floating save bar at 1600 / 800 / 400 / 360 px and narrow 220 px container.
 //
 // Flags:
@@ -208,7 +208,6 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
       offerSaveToMemory: true,
       autonomyLevel: 'default',
       handoffEnabled: true,
-      remind: { enabled: false, level: 'standard', custom: false, envOverride: null, types: {}, loopThreshold: 3, maxRepeats: 2 },
       otherSessionAction: 'send',
       awaySummary: true,
     },
@@ -223,7 +222,6 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
       },
       coldHistory: true,
       dispatch: true,
-      remind: false,
       hostVersion: '0.2.2-rc.5',
     },
     projects: [
@@ -243,7 +241,6 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
         branch: 'feat/cursor-paging',
         sessionCount: 3,
         checklist: null,
-        reminderLog: [],
       },
     ],
     sessions: [
@@ -257,9 +254,7 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
         lastActivityAt: iso(5_000),
         live: true,
         doneAt: null,
-        escalated: false,
         verified: false,
-        failingOwned: false,
       },
       {
         id: 'ses_approval_other',
@@ -271,9 +266,7 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
         lastActivityAt: iso(15_000),
         live: true,
         doneAt: null,
-        escalated: false,
         verified: false,
-        failingOwned: false,
       },
       {
         id: 'ses_done_auth',
@@ -285,9 +278,7 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
         lastActivityAt: iso(2_400_000),
         live: true,
         doneAt: iso(2_400_000),
-        escalated: false,
         verified: true,
-        failingOwned: false,
       },
     ],
     m1Attention: { pendingEdits: 0, conflicts: 0, unsyncedBackfills: 0, total: 0 },
@@ -387,8 +378,15 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
         title: isZh ? '迁移订单库索引' : 'Migrate order DB index',
         kind: 'approval',
       },
-      briefEnabled: false,
       trioActive: true,
+      autoLedger: { enabled: true, seq: 0, latest: null },
+      relay: { strataOn: true, canStart: true, contextHigh: true, turns: 46, incoming: null },
+      crossSync: {
+        fromSessionId: 'ses_approval_other',
+        fromTitle: isZh ? '迁移订单库索引' : 'Migrate order DB index',
+        count: 2,
+        at: now - 60_000,
+      },
       summaryPlainText: buildPlain(),
     },
   };
@@ -507,6 +505,8 @@ async function main() {
           deviceScaleFactor: (keepShotsDir || readmeDir) ? 2 : 1,
           colorScheme: theme,
         });
+        // One-click copy writes to the clipboard: allow it, so the check does not depend on focus.
+        await context.grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
         const page = await context.newPage();
         await page.route('**/*', (route) => {
           const url = route.request().url();
@@ -560,8 +560,10 @@ async function main() {
                 todos: [],
                 strataFolds: [],
                 pendingSession: null,
-                briefEnabled: false,
                 summaryPlainText: 'zero-session-docs',
+                // A project with no chats has nothing to relay and nothing synced into it.
+                relay: { ...(led.relay || {}), canStart: false, contextHigh: false, incoming: null },
+                crossSync: null,
               };
             }
             value = base;
@@ -625,6 +627,18 @@ async function main() {
             led.todos = led.todos.filter((x) => x.id !== payload?.todoId);
             refreshPlain();
             value = { ok: true, overlayState: structuredClone(st) };
+          } else if (endpoint === 'searchLedger') {
+            const q = String(payload?.query || '').toLowerCase().trim();
+            const hit = (txt) => q && String(txt || '').toLowerCase().includes(q);
+            const results = [
+              ...led.memories.filter((m) => hit(m.text)).map((m) => ({ type: 'memory', id: m.id, text: m.text, active: true, at: m.createdAt, sessionId: 'ses_approval_other', sessionTitle: t('迁移订单库索引', 'Migrate order DB index'), auto: true })),
+              ...led.strataFolds.filter((f) => hit(`${f.topic} ${f.summary}`)).map((f) => ({ type: 'fold', ...structuredClone(f) })),
+              ...led.todos.filter((td) => hit(td.text)).map((td) => ({ type: 'todo', id: td.id, text: td.text, done: td.done, at: td.createdAt })),
+            ].sort((a, b) => (b.at || 0) - (a.at || 0));
+            value = { ok: true, projectId: led.projectId, query: q, includeFolds: true, foldCount: led.strataFolds.length, total: results.length, results };
+          } else if (endpoint === 'setAutoLedger') {
+            led.autoLedger = { ...led.autoLedger, enabled: payload?.enabled === true };
+            value = { ok: true, enabled: led.autoLedger.enabled, overlayState: structuredClone(st) };
           } else if (endpoint === 'readStrataFoldDetail') {
             const fold = led.strataFolds.find((f) => f.foldId === payload?.foldId) || led.strataFolds[0];
             value = {
@@ -640,17 +654,6 @@ async function main() {
                     content: t('原始片段：用户确认新订单接口切换为 cursor 分页，并要求过渡期保留 offset。', 'Raw excerpt: user confirmed cursor paging for orders while keeping offset during rollout.'),
                   }
                 : null,
-            };
-          } else if (endpoint === 'setBriefSync') {
-            led.briefEnabled = payload?.enabled === true;
-            value = { ok: true, briefEnabled: led.briefEnabled, hasRepoRoot: true, overlayState: structuredClone(st) };
-          } else if (endpoint === 'getMcpSetup') {
-            value = {
-              ok: true,
-              command: 'node',
-              scriptPath: '/opt/dsh-slate/bin/slate-mcp.js',
-              projectId: st.projectId,
-              projectName: 'pocket-ledger',
             };
           }
           return route.fulfill({ json: { ok: true, value } });
@@ -691,6 +694,9 @@ async function main() {
         await page.keyboard.press('Enter');
         const capsule = page.locator('[data-slate-recap-capsule]');
         await capsule.waitFor({ state: 'visible', timeout: 4000 });
+        await page.waitForTimeout(100);
+        const leftover = await composer.evaluate((el) => (el.isContentEditable ? el.textContent : el.value) || '');
+        assert.equal(leftover.trim(), '', `${combo}: composer is cleared after /recap`);
         if (keepShotsDir || readmeDir) {
           await page.waitForTimeout(150);
           await page.screenshot({ path: join(shotsDir, `v3-capsule-${combo}.png`), fullPage: false });
@@ -772,8 +778,11 @@ async function main() {
         await ov.locator('[data-slate-mem-del="mem_1"]').click();
         const undoBar = ov.locator('[data-slate-undo-bar]');
         await undoBar.waitFor({ state: 'visible', timeout: 3000 });
+        await undoBar.filter({ hasText: locale === 'zh' ? /禁止删除旧分页参数/ : /Never remove legacy offset params/ }).waitFor({ state: 'visible', timeout: 3000 });
         await undoBar.locator('[data-slate-undo-btn]').click();
-        await undoBar.waitFor({ state: 'detached', timeout: 3000 });
+        await undoBar.filter({ hasText: locale === 'zh' ? /已撤回删除/ : /Delete reverted/ }).waitFor({ state: 'visible', timeout: 3000 });
+        assert.equal(await undoBar.locator('[data-slate-undo-btn]').count(), 0, `${combo}: confirmation has no button`);
+        await undoBar.waitFor({ state: 'detached', timeout: 5000 });
         pass(`${combo}: memory IME / add / promote / delete / bottom undo`);
 
         // 7. Todos CRUD
@@ -785,42 +794,145 @@ async function main() {
         await page.waitForTimeout(150);
         pass(`${combo}: todos CRUD`);
 
-        // 8. Export & MCP Modal (`document.body` portal, theme luminance, focus trap, tabs, `.slate/brief.md` toggle)
-        await ov.locator('[data-slate-export-open]').click();
-        const modal = page.locator('[data-slate-export-modal]');
-        await modal.waitFor({ state: 'visible', timeout: 3000 });
-        await page.waitForTimeout(120);
-        const modalCheck = await page.evaluate(() => {
-          const bd = document.querySelector('[data-slate-export-modal]');
-          const box = bd?.querySelector('.sl-v3-modal-card');
-          return {
-            inBody: bd?.parentElement === document.body,
-            bg: box ? getComputedStyle(box).backgroundColor : '',
-            focused: Boolean(bd?.contains(document.activeElement)),
-          };
-        });
-        assert.equal(modalCheck.inBody, true, `${combo}: export modal portaled to document.body`);
-        assert.equal(modalCheck.focused, true, `${combo}: export modal grabs focus on open`);
-        const bgMatch = modalCheck.bg.match(/rgba?\(\s*(\d+)[\s,]+(\d+)[\s,]+(\d+)/i);
-        assert.ok(bgMatch);
-        const bgLum = (Number(bgMatch[1]) + Number(bgMatch[2]) + Number(bgMatch[3])) / 3;
-        if (theme === 'dark') assert.ok(bgLum < 90, `${combo}: dark export modal bg dark (${modalCheck.bg})`);
-        else assert.ok(bgLum > 190, `${combo}: light export modal bg light (${modalCheck.bg})`);
+        // 8. Top bar one-click copy summary (export modal & MCP removed in 0.3.2)
+        assert.equal(await page.locator('[data-slate-export-open], [data-slate-export-modal]').count(), 0, `${combo}: no export modal entry`);
+        const copyBtn = ov.locator('[data-slate-copy-summary]');
+        await copyBtn.click();
+        // The clipboard write resolves asynchronously; the bubble shows for 1.5 s once it does.
+        let copiedText = '';
+        for (let i = 0; i < 40 && copiedText !== t('已复制', 'Copied'); i += 1) {
+          await page.waitForTimeout(50);
+          copiedText = (await copyBtn.innerText()).trim();
+        }
+        assert.equal(copiedText, t('已复制', 'Copied'), `${combo}: copy summary shows copied bubble`);
+        pass(`${combo}: one-click copy summary`);
 
-        await modal.locator('[data-slate-copy-summary]').click();
-        await modal.locator('[data-slate-export-tab="mcp"]').click();
-        await modal.locator('[data-slate-mcp-tool="codex"]').click();
-        const mcpPre = await modal.locator('[data-slate-mcp-pre]').innerText();
-        assert.ok(mcpPre.includes('slate-mcp.js'), `${combo}: MCP config includes script path`);
-        await modal.locator('[data-slate-copy-mcp]').click();
-        await modal.locator('[data-slate-brief-toggle]').click();
-        await page.waitForTimeout(150);
+        // 8b. 0.3.2: ② cross-chat strip, ① relay row, ④ auto-ledger switch, ③ search with in-place pages
+        const syncStrip = ov.locator('[data-slate-cross-sync]');
+        assert.equal(await syncStrip.count(), 1, `${combo}: cross-chat sync strip`);
+        assert.match(await syncStrip.innerText(), locale === 'zh' ? /已同步「迁移订单库索引」的最新进展/ : /Synced the latest from "Migrate order DB index"/);
+        const relayRow = ov.locator('[data-slate-relay-row]');
+        assert.equal(await relayRow.getAttribute('data-slate-relay-row'), 'high', `${combo}: relay row recommends a new chat`);
+        assert.match(await relayRow.innerText(), locale === 'zh' ? /本对话已聊 46 轮，上下文偏满[\s\S]*带着进度开新对话/ : /46 turns[\s\S]*New chat with progress/);
+        const ledgerSwitch = ov.locator('[data-slate-auto-ledger-toggle]');
+        assert.equal(await ledgerSwitch.getAttribute('aria-checked'), 'true', `${combo}: auto ledger switch on`);
+        await ledgerSwitch.click();
+        await page.waitForTimeout(120);
+        assert.equal(await ledgerSwitch.getAttribute('aria-checked'), 'false', `${combo}: auto ledger switch off`);
+        await ledgerSwitch.click();
+        await page.waitForTimeout(120);
+
+        await ov.locator('[data-slate-search-open]').click();
+        const searchInput = ov.locator('[data-slate-search-input]');
+        await searchInput.waitFor({ state: 'visible', timeout: 3000 });
+        assert.equal(await page.evaluate(() => document.activeElement?.hasAttribute('data-slate-search-input')), true, `${combo}: search box focused`);
+        assert.equal(await ov.locator('[data-slate-search-scope="trio"]').count(), 1, `${combo}: trio search scope line`);
+        assert.equal(await ov.locator('[data-slate-search-esc]').count(), 1);
+        await searchInput.fill('cursor');
+        await ov.locator('[data-slate-search-result]').first().waitFor({ state: 'visible', timeout: 3000 });
+        const resultCount = await ov.locator('[data-slate-search-result]').count();
+        assert.ok(resultCount >= 2, `${combo}: search results (${resultCount})`);
+        assert.match(await ov.locator('[data-slate-search-count]').innerText(), locale === 'zh' ? /条结果，按时间从新到旧/ : /Results: \d+, newest first/);
+        const searchOverflow = await page.evaluate(() => {
+          const card = document.querySelector('[data-slate-overlay]');
+          const r = card.getBoundingClientRect();
+          return [...card.querySelectorAll('[data-slate-search-result], [data-slate-search-input]')].filter((el) => el.getBoundingClientRect().right > r.right + 1.5).length;
+        });
+        assert.equal(searchOverflow, 0, `${combo}: search view does not overflow`);
         if (keepShotsDir || readmeDir) {
-          await modal.locator('.sl-v3-modal-card').screenshot({ path: join(shotsDir, `v3-export-${combo}.png`) });
+          await ov.screenshot({ path: join(shotsDir, `v3-search-${combo}.png`) });
+        }
+        await ov.locator('[data-slate-search-result="fold"]').first().click();
+        await ov.locator('[data-slate-fold-detail], [data-slate-fold-meta]').first().waitFor({ state: 'visible', timeout: 3000 });
+        await page.keyboard.press('Escape');
+        await ov.locator('[data-slate-search-result]').first().waitFor({ state: 'visible', timeout: 3000 });
+        await ov.locator('[data-slate-search-result="memory"]').first().click();
+        const detail = ov.locator('[data-slate-search-detail="memory"]');
+        await detail.waitFor({ state: 'visible', timeout: 3000 });
+        assert.match(await detail.innerText(), locale === 'zh' ? /在「迁移订单库索引」里记下（自动）/ : /Noted in "Migrate order DB index" \(automatically\)/);
+        assert.equal(await ov.locator('[data-slate-search-jump]').count(), 1, `${combo}: jump to source chat`);
+        if (keepShotsDir || readmeDir) {
+          await ov.screenshot({ path: join(shotsDir, `v3-search-detail-${combo}.png`) });
         }
         await page.keyboard.press('Escape');
-        await modal.waitFor({ state: 'detached', timeout: 3000 });
-        pass(`${combo}: Export & MCP modal + brief toggle`);
+        await detail.waitFor({ state: 'detached', timeout: 3000 });
+        await searchInput.fill('zzz-none');
+        await ov.locator('[data-slate-search-empty]').waitFor({ state: 'visible', timeout: 3000 });
+        await page.keyboard.press('Escape');
+        await searchInput.waitFor({ state: 'detached', timeout: 3000 });
+        assert.equal(await ov.locator('[data-slate-copy-summary]').count(), 1, `${combo}: back to main view`);
+        pass(`${combo}: 0.3.2 sync strip / relay row / auto-ledger switch / search pages`);
+
+        // 8c. ① the new chat started with progress: card, "what was carried" page, Esc back
+        fx.overlay.v3Ledger.relay = {
+          ...fx.overlay.v3Ledger.relay,
+          contextHigh: false,
+          turns: 1,
+          incoming: {
+            fromSessionId: 'ses_approval_other',
+            fromTitle: t('实现订单列表 cursor 分页', 'Add cursor pagination for orders'),
+            at: Date.now() - 30_000,
+            stageKind: 'fold',
+            stageText: fx.overlay.v3Ledger.strataFolds[0].topic + t('：', ': ') + fx.overlay.v3Ledger.strataFolds[0].summary,
+            memories: fx.overlay.v3Ledger.memories.map((m) => m.text),
+            todos: fx.overlay.v3Ledger.todos.filter((td) => !td.done).map((td) => td.text),
+            delivered: true,
+          },
+        };
+        {
+          const relaySnap = structuredClone(fx.snapshot);
+          relaySnap.revision += 1;
+          await pushSnap(relaySnap);
+          fx.snapshot = relaySnap;
+        }
+        const relayCard = ov.locator('[data-slate-relay-card="delivered"]');
+        await relayCard.waitFor({ state: 'visible', timeout: 3000 });
+        assert.match(await relayCard.innerText(), locale === 'zh' ? /已带上进度，接着「实现订单列表 cursor 分页」[\s\S]*折叠摘要 1 段 · 项目记忆 \d+ 条 · 未完待办 \d+ 条/ : /Progress carried over[\s\S]*Fold summary · project memory: \d+ · open todos: \d+/);
+        if (keepShotsDir || readmeDir) {
+          // The "Copied" bubble from step 8 lasts 1.5 s; shoot the normal "Copy summary" state.
+          await page.waitForFunction(
+            ([sel, label]) => [...document.querySelectorAll(sel)].some((b) => b.innerText.trim() === label),
+            ['[data-slate-copy-summary]', t('复制摘要', 'Copy summary')],
+            { timeout: 4000 },
+          ).catch(() => {});
+          // The switch notice from step 8b lasts 3 s; keep it out of the shot.
+          await ov.locator('[data-slate-undo-bar]').waitFor({ state: 'detached', timeout: 5000 }).catch(() => {});
+          await ov.screenshot({ path: join(shotsDir, `v3-relay-card-${combo}.png`) });
+        }
+        await relayCard.locator('[data-slate-relay-view]').click();
+        const relayPage = ov.locator('[data-slate-relay-page="fold"]');
+        await relayPage.waitFor({ state: 'visible', timeout: 3000 });
+        assert.equal(await ov.locator('[data-slate-relay-source-link]').count(), 1);
+        if (keepShotsDir || readmeDir) {
+          await ov.screenshot({ path: join(shotsDir, `v3-relay-page-${combo}.png`) });
+        }
+        await page.keyboard.press('Escape');
+        await relayPage.waitFor({ state: 'detached', timeout: 3000 });
+        fx.overlay.v3Ledger.relay = { ...fx.overlay.v3Ledger.relay, incoming: null };
+        pass(`${combo}: 0.3.2 relay card and carried-progress page`);
+
+        // 8d. ① Strata says the current chat's context is high -> the dock icon glows, with a hint
+        {
+          const glowSnap = structuredClone(fx.snapshot);
+          glowSnap.revision += 1;
+          const cur = glowSnap.sessions.find((x) => x.id === activeSid);
+          assert.ok(cur, `${combo}: active session in fixture snapshot`);
+          cur.ratio = 0.82;
+          cur.ratioShowMin = 0.65;
+          await pushSnap(glowSnap);
+          const dockBtn = page.locator('.slate-dock[data-context-high="true"]');
+          await dockBtn.waitFor({ state: 'attached', timeout: 3000 });
+          assert.match(await dockBtn.getAttribute('title'), locale === 'zh' ? /上下文偏满，可以带着进度开新对话/ : /context is getting full/);
+          if (keepShotsDir || readmeDir) {
+            await page.locator('.slate-dock-wrap').screenshot({ path: join(shotsDir, `v3-dock-glow-${combo}.png`) });
+          }
+          const plainSnap = structuredClone(glowSnap);
+          plainSnap.revision += 1;
+          delete plainSnap.sessions.find((x) => x.id === activeSid).ratio;
+          await pushSnap(plainSnap);
+          assert.equal(await page.locator('.slate-dock[data-context-high="true"]').count(), 0, `${combo}: glow clears`);
+        }
+        pass(`${combo}: 0.3.2 dock glows when the chat's context is high`);
 
         // 9. Project selector switching (0-session empty project: hides fold button + shows mild empty guide) & stale snapshot revision resistance
         const projSelect = ov.locator('[data-slate-project-select]');
@@ -852,7 +964,7 @@ async function main() {
         for (const ep of [
           'getOverlayState', 'addLedgerMemory', 'deleteLedgerMemory', 'restoreLedgerMemory',
           'promoteLedgerMemory', 'addLedgerTodo', 'toggleLedgerTodo', 'readStrataFoldDetail',
-          'setBriefSync', 'getMcpSetup',
+          'searchLedger', 'setAutoLedger',
         ]) {
           assert.equal(calledEndpoints.has(ep), true, `${combo}: missing RPC call ${ep}`);
         }
@@ -867,14 +979,14 @@ async function main() {
           await page.waitForTimeout(600);
           await page.getByText(/^Slate$/).first().click();
           const sp = page.locator('[data-slate-settings]');
-          await sp.locator('.slate-segment').first().waitFor({ timeout: 15_000 });
+          await sp.locator('[data-slate-dock] [role=switch]').first().waitFor({ timeout: 15_000 });
           const bar = sp.locator('.slate-savebar');
           assert.equal(await bar.count(), 0, `[${combo}] no save bar without changes`);
-          const seconds = sp.locator('[data-slate-refresh] [role=radio]');
+          const details = sp.locator('[data-slate-dock] [role=switch]').last();
           for (const [w, hgt] of [[1600, 1000], [800, 800], [400, 800], [360, 800]]) {
             await page.setViewportSize({ width: w, height: hgt });
             await page.waitForTimeout(250);
-            await seconds.first().click();
+            await details.click();
             await bar.waitFor({ timeout: 3000 });
             const end = await sp.evaluate((el) => {
               el.lastElementChild.scrollIntoView({ block: 'end' });
@@ -896,6 +1008,7 @@ async function main() {
     assert.deepEqual(errors, [], `browser errors:\n${errors.join('\n')}`);
     console.log(`[dsh-slate ui-stress] PASSED ${checks.length} checks, 0 browser errors`);
   } finally {
+    if (errors.length > 0) console.error(`[dsh-slate ui-stress] browser errors so far:\n${errors.join('\n')}`);
     if (browser) await browser.close().catch(() => {});
     if (web) await stopProcess(web.child);
     await rm(runDir, { recursive: true, force: true });

@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Slate",
-    "description": "Manage project docs, quiet first-turn handoffs, and session status from the DSH status bar overlay.",
+    "description": "Keeps a per-project progress recap, project memory and todos, and brings them into new chats; the icon next to the composer opens the project ledger overlay.",
     "detail": "docs/plugin-page.en.md"
   }
 }

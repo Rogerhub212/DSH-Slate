@@ -24,9 +24,15 @@ body:not([data-ds-dark-theme]) .slate-glyph.is-success { color: #38bdf8; filter:
 .slate-glyph.is-hollow:not([data-motion="raise"]) .slate-pulse { fill: none; stroke: currentColor; stroke-width: 1.5px; }
 .slate-dock-text { overflow: hidden; text-overflow: ellipsis; animation: slate-fade .25s ease; }
 @keyframes slate-fade { from { opacity: .25; } to { opacity: 1; } }
+/* ④ 边聊边记: background ledger update -> a quiet "+1" next to the icon, no popup. */
+.slate-dock-plus { flex: none; font-size: 10.5px; font-weight: 600; line-height: 1; color: var(--dsw-alias-label-secondary); animation: slate-plus 2.4s ease forwards; }
+@keyframes slate-plus { 0% { opacity: 0; transform: translateY(2px); } 15% { opacity: 1; transform: none; } 80% { opacity: 1; } 100% { opacity: 0; } }
+/* ① 带着进度开新对话: the current chat's context is high (Strata only) -> the icon glows softly. */
+.slate-dock[data-context-high="true"] .slate-glyph { color: var(--dsw-alias-label-primary); animation: slate-soft-glow 2.6s ease-in-out infinite; }
+@keyframes slate-soft-glow { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }
 /* Reduced motion: colour only. The hollow node and the dashed lanes are static shapes and stay. */
 @media (prefers-reduced-motion: reduce) {
-  .slate-dock-text, .slate-glyph, .slate-glyph *, .slate-glyph.is-sweep .slate-sweep { animation: none; transition: none; }
+  .slate-dock-text, .slate-dock-plus, .slate-glyph, .slate-glyph *, .slate-glyph.is-sweep .slate-sweep { animation: none; transition: none; }
   .slate-glyph.is-sweep .slate-t2 { opacity: .72; }
 }
 .slate-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
@@ -95,83 +101,15 @@ body:not([data-ds-dark-theme]) .slate-glyph.is-success { color: #38bdf8; filter:
 .slate-savebar button { flex: 0 1 auto; max-width: 100%; }
 .slate-savebar-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
 
-/* ---- M10 settings: remind card, level bar (§4.9.4), custom list, board card. Host tokens only. ---- */
+/* ---- M10 settings: card head, custom list, board card. Host tokens only. ---- */
 .slate-card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; min-width: 0; }
-.slate-level-line { margin: 0; font-size: 12px; color: var(--dsw-alias-label-secondary); min-height: 18px; }
-.slate-level-line b { font-weight: 600; color: var(--dsw-alias-label-primary); }
-.slate-level-base { color: var(--dsw-alias-label-tertiary); }
 .slate-text-button { align-self: flex-start; border: 0; background: transparent; padding: 0; font: inherit; font-size: 12px; color: var(--dsw-alias-label-secondary); text-decoration: underline; cursor: pointer; }
 .slate-text-button:hover { color: var(--dsw-alias-label-primary); }
 .slate-text-button:disabled { opacity: .5; cursor: default; }
 .slate-inline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.slate-custom { display: flex; flex-direction: column; gap: 8px; }
-.slate-disclosure { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; padding: 0; font: inherit; font-size: 12px; font-weight: 500; color: var(--dsw-alias-label-secondary); cursor: pointer; }
-.slate-disclosure:hover { color: var(--dsw-alias-label-primary); }
-.slate-disclosure:focus-visible { outline: 2px solid var(--dsw-alias-border-l3); outline-offset: 2px; border-radius: 4px; }
-.slate-disclosure-mark { width: 0; height: 0; border-style: solid; border-width: 4px 0 4px 5px; border-color: transparent transparent transparent currentColor; transition: transform .15s ease; }
-.slate-disclosure[aria-expanded="true"] .slate-disclosure-mark { transform: rotate(90deg); }
-.slate-custom-body { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-2); padding: 12px 14px; }
-.slate-other-line { margin-top: -2px; }
-
-/* Level bar: four stops on one rail; the walked part is label-primary. */
-.slate-steps { position: relative; padding: 4px 28px 0; user-select: none; }
-.slate-steps[aria-disabled="true"] { opacity: .5; }
-.slate-steps-inner { position: relative; height: 58px; }
-.slate-steps-rail, .slate-steps-fill { position: absolute; left: 0; right: 0; top: 8px; height: 2px; border-radius: 1px; }
-.slate-steps-rail { background: var(--dsw-alias-border-l2); }
-.slate-steps-fill { background: var(--dsw-alias-label-primary); transform-origin: left center; transform: scaleX(0); }
-.slate-steps-grains { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
-.slate-steps-grain { position: absolute; width: 2px; height: 2px; margin-left: -1px; border-radius: .5px; background: var(--dsw-alias-label-primary); will-change: transform, opacity; }
-.slate-step { position: absolute; top: -1px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 7px; border: 0; background: transparent; padding: 0; font: inherit; font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-tertiary); cursor: pointer; white-space: nowrap; outline: none; }
-.slate-step:disabled { cursor: default; }
-.slate-step-dot { position: relative; box-sizing: border-box; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: var(--dsw-alias-bg-layer-1); border: 1.5px solid var(--dsw-alias-border-l2); transition: background .18s, border-color .18s, box-shadow .2s; }
-.slate-step-dot > span { grid-area: 1 / 1; }
-.slate-step-check { width: 3.5px; height: 6.5px; margin-top: -2px; border: solid var(--dsw-alias-bg-layer-1); border-width: 0 1.6px 1.6px 0; transform: rotate(45deg) scale(.6); opacity: 0; transition: opacity .15s, transform .18s; }
-.slate-step-inner { width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-bg-layer-1); transform: scale(0); transition: transform .2s; }
-.slate-step:not(:disabled):hover .slate-step-dot { border-color: var(--dsw-alias-border-l3); }
-.slate-step:not(:disabled):hover { color: var(--dsw-alias-label-secondary); }
-.slate-step:focus-visible .slate-step-dot { outline: 2px solid var(--dsw-alias-border-l3); outline-offset: 3px; }
-.slate-step[data-st="done"] { color: var(--dsw-alias-label-secondary); }
-.slate-step[data-st="done"] .slate-step-dot { background: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-primary); }
-.slate-step[data-st="done"] .slate-step-check { opacity: 1; transform: rotate(45deg) scale(1); }
-/* Current stop: solid dot, a small hollow centre and a soft halo; no double ring. */
-.slate-step[data-st="current"] { color: var(--dsw-alias-label-primary); font-weight: 600; }
-.slate-step[data-st="current"] .slate-step-dot { background: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-primary); box-shadow: 0 0 0 5px color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent); }
-.slate-step[data-st="current"] .slate-step-inner { transform: scale(1); }
-.slate-step-name { display: flex; flex-direction: column; align-items: center; }
-.slate-step-default { font-weight: 400; font-size: 11px; line-height: 14px; color: var(--dsw-alias-label-tertiary); }
-@media (prefers-reduced-motion: reduce) {
-  .slate-step-dot, .slate-step-check, .slate-step-inner, .slate-disclosure-mark { transition: none; }
-}
-/* Active-level waking (user 2026-12-03): plain text warning, a select and two number fields. Host tokens only. */
-.slate-wake { display: flex; flex-direction: column; gap: 8px; }
-.slate-wake-warn { margin: 0; font-size: 12px; color: var(--dsw-alias-label-primary); }
-.slate-wake-row { display: grid; grid-template-columns: minmax(110px, 150px) minmax(0, 1fr); column-gap: 12px; align-items: center; min-width: 0; }
-.slate-select { font: inherit; font-size: 12px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; padding: 5px 8px; min-width: 0; max-width: 100%; }
-.slate-select:disabled { opacity: .5; }
-.slate-number { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--dsw-alias-label-secondary); min-width: 0; max-width: 100%; }
-.slate-number-input { width: 64px; font: inherit; font-size: 12px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; padding: 5px 8px; }
-.slate-number-input:disabled { opacity: .5; }
-.slate-wake-sentence { gap: 6px; }
-.slate-wake-lines { display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; }
-.slate-wake-sentence .slate-number-input { width: 52px; }
-@media (max-width: 640px) {
-  .slate-wake-row { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
-  .slate-steps { padding: 4px 18px 0; }
-}
-@container slate-page (max-width: 520px) {
-  .slate-wake-row { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }
-  .slate-steps { padding: 4px 18px 0; }
-}
 @container slate-page (max-width: 360px) {
   .slate-segments { grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: 6px; }
   .slate-segment { white-space: normal; overflow-wrap: anywhere; padding: 6px 8px; }
-  .slate-steps { padding: 4px 0 0; }
-  .slate-steps-inner { height: auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-  .slate-steps-rail, .slate-steps-fill, .slate-steps-grains { display: none; }
-  .slate-step { position: static; left: auto !important; transform: none; flex-direction: row; align-items: center; justify-content: flex-start; gap: 6px; padding: 6px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; white-space: normal; text-align: left; min-width: 0; }
-  .slate-step[data-st="current"] { border-color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); }
-  .slate-step-name { align-items: flex-start; min-width: 0; }
   .slate-savebar { justify-content: flex-start; padding: 8px 10px; }
   .slate-primary, .slate-secondary { white-space: normal; text-align: center; max-width: 100%; }
 }

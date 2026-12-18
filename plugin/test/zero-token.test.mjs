@@ -110,10 +110,9 @@ test('With connection: RPC + SSE routes, 3 static doc tools, and single pre-step
   assert.equal(calls.llmStream, 0);
   assert.equal(calls.llmPrepareCall, 0);
   assert.equal(calls.on.includes('system-prompt/assemble'), false);
-  // Settings hot reload, the optional Strata fold event (SPEC §3.2) and the reminder hooks
-  // (§2.4.1): pre-step is prepended (outermost, sees Strata's decision first). Delivery
-  // waits on every agent's idle (global, user 2026-12-03) and drops waits of a gone agent.
-  assert.deepEqual(calls.on, ['loader/volatile-update', 'strata/fold-landed', 'agent/pre-step:prepend', 'tools/post-execute', 'agent/turn-stopping', 'agent/created', 'agent/status:global', 'agent/disposed:global', 'session/disposed:global']);
+  // Settings hot reload, the optional Strata fold event (SPEC §3.2) and the step hooks
+  // (§2.4.1): pre-step is prepended (outermost, sees Strata's decision first).
+  assert.deepEqual(calls.on, ['loader/volatile-update', 'strata/fold-landed', 'agent/pre-step:prepend', 'tools/post-execute']);
   assert.equal(calls.on.some((n) => n.startsWith('approval/request')), false, 'X18: no Host approval responder');
 
   // Execute a real managed-project first-turn handoff through pre-step: still 0 llm.stream / llm.prepareCall / prompt calls.
@@ -138,12 +137,12 @@ test('With connection: RPC + SSE routes, 3 static doc tools, and single pre-step
   assert.equal(calls.sessionPrompt, 0);
 
   plugin.engine?.dispose();
-  assert.equal(plugin.settings.refreshSeconds, 30);
+  assert.equal(plugin.settings.refreshSeconds, 60, 'refresh interval is internal since 0.3.2');
   assert.equal(plugin.settings.dockDetails, true);
 });
 
 test('config: volatile references are unwrapped and re-read on loader/volatile-update; bad values fall back', () => {
-  let current = { refreshSeconds: 10 };
+  let current = { dockDetails: true };
   const volatile = { get: () => current };
   const handlers = new Map();
   const conn = {
@@ -152,12 +151,13 @@ test('config: volatile references are unwrapped and re-read on loader/volatile-u
     connection: { fetch: { register() { return () => {}; } } },
   };
   const plugin = new DshSlate({ inject: (_deps, cb) => cb(conn) }, volatile);
-  assert.equal(plugin.settings.refreshSeconds, 10);
-  current = { refreshSeconds: 7, recentDoneHours: 72, dockEnabled: 'yes' };
+  assert.equal(plugin.settings.dockDetails, true);
+  current = { refreshSeconds: 7, recentDoneHours: 72, dockEnabled: 'yes', dockDetails: false };
   handlers.get('loader/volatile-update')();
-  assert.equal(plugin.settings.refreshSeconds, 60, 'out-of-range value falls back to default');
-  assert.equal(plugin.settings.recentDoneHours, 72);
-  assert.equal(plugin.settings.dockEnabled, true);
+  assert.equal(plugin.settings.dockDetails, false);
+  assert.equal(plugin.settings.refreshSeconds, 60, 'stored value of a removed setting is ignored');
+  assert.equal(plugin.settings.recentDoneHours, 24);
+  assert.equal(plugin.settings.dockEnabled, true, 'bad value falls back to default');
   assert.doesNotThrow(() => new DshSlate({}, null));
   assert.doesNotThrow(() => new DshSlate(null, undefined));
 });
@@ -192,8 +192,8 @@ test('static: X1 / X2 (write-tools whitelist) / X18 / X20 / X22-X24 hold in Host
   assert.deepEqual(checkRemindGates(sources), []);
 });
 
-// ---- M8: the reminder hooks are a pass-through until something is wrong (AC-01 unit part) ----
-import { remindHost } from './helpers/remind-host.mjs';
+// ---- M8: the step hooks are a pass-through while Slate has nothing to add (AC-01 unit part) ----
+import { sessionHost } from './helpers/session-host.mjs';
 
 async function cleanTurn(h, s) {
   s.turnStart();
@@ -208,7 +208,7 @@ async function cleanTurn(h, s) {
 }
 
 test('no trigger: pre-step / post-execute return exactly next()\'s result; 0 inject, 0 followup', async () => {
-  const h = await remindHost();
+  const h = await sessionHost();
   try {
     const s = h.session('session-a');
     const other = h.session('session-b');
@@ -224,55 +224,35 @@ test('no trigger: pre-step / post-execute return exactly next()\'s result; 0 inj
     const post = await s.postExecute({ name: 'bash', callId: 'x' }, { value: { kind: 'bash', exitCode: 0 }, isError: false });
     assert.equal(post, null, 'post-execute result returned as is');
     assert.equal(s.agent.inbox.length + s.agent.woke.length + other.agent.inbox.length, 0);
-    assert.equal(h.reminders.stats.reminded, 0);
-    assert.equal(h.log().length, 0);
     assert.equal(h.calls.steer + h.calls.send, 0);
   } finally {
     await h.close();
   }
 });
 
-test('trigger: exactly one notice is appended, at the end, with the declaration first', async () => {
-  const h = await remindHost({ settings: { remindLevel: 'restrained' } });
-  try {
-    const s = h.session('session-a');
-    s.turnStart();
-    s.user('Fix the cart total');
-    await s.step();
-    await s.bash('npm test -- --a', 1);
-    await s.bash('npm test -- --b', 1);
-    await s.bash('npm test -- --c', 1);
-    s.turnEnd();
-    // loop reminder sent to the (now idle) session under restrained: queued, delivered with its next turn
-    assert.equal(s.agent.inbox.length, 1);
-    assert.equal(s.agent.woke.length, 0, 'standard never wakes an idle session');
-    s.turnStart();
-    const st = await s.step();
-    assert.equal(st.slate.length, 1);
-    assert.equal(st.decision.messages.at(-1).source.kind, 'dsh-slate');
-    assert.equal(st.decision.messages.at(-1).source.form, 'notice');
-    assert.match(st.decision.messages.at(-1).content[0].text, /^\[Slate auto-reminder, not from the user\]\n/);
-    assert.equal(h.calls.steer + h.calls.send, 0);
-  } finally {
-    await h.close();
-  }
-});
-
-test('level off (setting, switch or DSH_SLATE_REMINDERS=off): a triggering script appends nothing', async () => {
-  for (const opts of [{ settings: { remindLevel: 'off' } }, { settings: { remindEnabled: false } }, { env: { DSH_SLATE_REMINDERS: 'off' } }]) {
-    const h = await remindHost(opts);
+test('no reminder switch: old reminder settings or DSH_SLATE_REMINDERS turn nothing on; failing checks and a shared edit append nothing', async () => {
+  for (const opts of [{}, { settings: { remindEnabled: true, remindLevel: 'active', remindTypes: { failing: true, conflict: true } } }, { env: { DSH_SLATE_REMINDERS: 'active' } }]) {
+    const h = await sessionHost(opts);
     try {
+      const other = h.session('session-b');
+      other.turnStart();
+      await other.step();
+      await other.edit('src/cart.js');
+      other.turnEnd();
       const s = h.session('session-a');
       s.turnStart();
       const a = await s.step();
       await s.edit('src/cart.js');
+      await s.bash('npm test -- --a', 1);
+      await s.bash('npm test -- --b', 1);
+      await s.bash('npm test -- --c', 1);
+      const b = await s.step();
       s.turnEnd();
       s.turnStart();
-      const b = await s.step();
-      assert.equal(a.unchanged && b.unchanged, true, JSON.stringify(opts));
+      const c = await s.step();
+      assert.equal(a.unchanged && b.unchanged && c.unchanged, true, JSON.stringify(opts));
       assert.equal(s.agent.inbox.length + s.agent.woke.length, 0);
-      assert.equal(h.log().length, 0, 'off writes no reminder log');
-      assert.equal(h.snapshot().settings.remind.enabled, false);
+      assert.equal(h.snapshot().settings.remind, undefined);
     } finally {
       await h.close();
     }
@@ -315,7 +295,7 @@ async function loadConfig() {
 }
 
 test('config: lib/config.js schema has the patch defaults, the allowed choices, and is volatile', async (t) => {
-  const { DEFAULT_SETTINGS, REFRESH_SECONDS_CHOICES, RECENT_DONE_HOURS_CHOICES } = await import('../src/settings.js');
+  const { DEFAULT_SETTINGS, LEGACY_BOARD_KEYS } = await import('../src/settings.js');
   const Config = await loadConfig();
   if (!Config) {
     t.skip('@deepseek-ai/schemastery not resolvable here');
@@ -328,20 +308,14 @@ test('config: lib/config.js schema has the patch defaults, the allowed choices, 
   const { resolveSettings } = await import('../src/settings.js');
   assert.deepEqual(resolveSettings(live({})), { ...DEFAULT_SETTINGS }, 'empty config resolves to the defaults');
   const raw = live({});
-  for (const key of Object.keys(DEFAULT_SETTINGS)) assert.equal(raw[key], DEFAULT_SETTINGS[key], `schema default for ${key}`);
-  assert.equal(raw.remindLoopThreshold, undefined, 'custom keys have no default (follow the level)');
-  assert.equal(raw.remindMaxRepeats, undefined);
-  assert.equal(Object.keys(raw.remindTypes || {}).length, 0);
-  for (const level of ['off', 'restrained', 'standard', 'active']) assert.equal(live({ remindLevel: level }).remindLevel, level);
+  for (const key of Object.keys(DEFAULT_SETTINGS)) {
+    if (LEGACY_BOARD_KEYS.includes(key)) assert.equal(raw[key], undefined, `${key} is internal: not in the schema`);
+    else assert.equal(raw[key], DEFAULT_SETTINGS[key], `schema default for ${key}`);
+  }
+  assert.equal(raw.remindLevel, undefined, 'the removed reminder card keys have no schema default');
   for (const action of ['board', 'send', 'spawn']) assert.equal(live({ otherSessionAction: action }).otherSessionAction, action);
-  assert.throws(() => live({ remindLevel: 'loud' }));
   assert.throws(() => live({ otherSessionAction: 'fork' }));
-  assert.throws(() => live({ remindLoopThreshold: 5 }));
-  assert.equal(live({ remindTypes: { gap: false } }).remindTypes.gap, false);
-  for (const value of REFRESH_SECONDS_CHOICES) assert.equal(live({ refreshSeconds: value }).refreshSeconds, value);
-  for (const value of RECENT_DONE_HOURS_CHOICES) assert.equal(live({ recentDoneHours: value }).recentDoneHours, value);
-  assert.throws(() => live({ refreshSeconds: 7 }), 'refreshSeconds outside the choices is rejected');
-  assert.throws(() => live({ recentDoneHours: 5 }));
+  assert.doesNotThrow(() => live({ refreshSeconds: 7, recentDoneHours: 5, awaySummary: 'no' }), 'old values of removed settings never fail the config');
   assert.throws(() => live({ dockDetails: 'yes' }));
   const zhDesc = Config.dict?.dockDetails?.meta?.description;
   if (zhDesc && typeof zhDesc === 'object') assert.match(String(zhDesc.zh || ''), /停留 8 秒/);
@@ -365,7 +339,7 @@ test('config: the Client never reads configForms outside the settings page (§4.
 });
 
 test('config: hot reload listens on the plugin\'s own ctx (the loader never emits on the connection child)', () => {
-  let current = { refreshSeconds: 60 };
+  let current = { dockDetails: false };
   const volatile = { get: () => current };
   const rootHandlers = new Map();
   const childHandlers = new Map();
@@ -382,9 +356,9 @@ test('config: hot reload listens on the plugin\'s own ctx (the loader never emit
   const plugin = new DshSlate(root, volatile);
   assert.equal(childHandlers.has('loader/volatile-update'), false, 'not on the inject child');
   assert.equal(typeof rootHandlers.get('loader/volatile-update'), 'function', 'on the root ctx');
-  current = { refreshSeconds: 10, dockDetails: true };
+  current = { dockEnabled: false, dockDetails: true };
   rootHandlers.get('loader/volatile-update')([[]]);
-  assert.equal(plugin.settings.refreshSeconds, 10);
+  assert.equal(plugin.settings.dockEnabled, false);
   assert.equal(plugin.settings.dockDetails, true);
   disposed.forEach((dispose) => dispose?.());
   assert.equal(rootHandlers.has('loader/volatile-update'), false, 'listener goes away with the connection child');

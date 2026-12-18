@@ -244,14 +244,13 @@ const AWAY_WAITING_STATES = new Set(['approval', 'question', 'interrupted']);
  * - done / verified: sessions now `done` whose `doneAt` is in the absence (verified = the
  *   Host's `verified`: last check passed, no code change after it);
  * - failing / errors: sessions now `failing` / `error` whose `stateAt` is in the absence;
- * - reminders / unanswered: reminder log entries whose `at` is in the absence;
  * - checklist: this project's checked count when you left → after you came back (project view;
  *   left out while the count after coming back is still loading, so a banner with nothing else
  *   to say waits for it);
- * - waiting: sessions that need you now (approval, question, interrupted, or escalated while
- *   not failing / error). Shown alongside, never a reason for the banner on its own.
+ * - waiting: sessions that need you now (approval, question, interrupted). Shown alongside,
+ *   never a reason for the banner on its own.
  * Returns null when nothing happened in the absence.
- * @returns {null | { sinceMs, untilMs, durationText, done, verified, failing, errors, waiting, checklistFrom, checklistTo, reminders, unanswered }}
+ * @returns {null | { sinceMs, untilMs, durationText, done, verified, failing, errors, waiting, checklistFrom, checklistTo }}
  */
 export function awaySummary(t, snapshot, last, { projectId = null } = {}) {
   if (!last || last.dismissed || !snapshot) return null;
@@ -271,20 +270,13 @@ export function awaySummary(t, snapshot, last, { projectId = null } = {}) {
       if (s.verified === true) verified += 1;
     } else if (s.state === 'failing' && during(awayMs(s.stateAt))) failing += 1;
     else if (s.state === 'error' && during(awayMs(s.stateAt))) errors += 1;
-    else if (AWAY_WAITING_STATES.has(s.state) || (s.escalated === true && s.state !== 'failing' && s.state !== 'error')) waiting += 1;
+    else if (AWAY_WAITING_STATES.has(s.state)) waiting += 1;
   }
-  let reminders = 0;
-  let unanswered = 0;
   let checklistFrom = NaN;
   let checklistTo = NaN;
   const back = last.checklistBack || {};
   for (const p of Array.isArray(snapshot.projects) ? snapshot.projects : []) {
     if (!p || !inScope(p.projectId)) continue;
-    for (const e of Array.isArray(p.reminderLog) ? p.reminderLog : []) {
-      if (!e || !during(awayMs(e.at))) continue;
-      reminders += 1;
-      if (e.response === 'none') unanswered += 1;
-    }
     if (projectId !== null && Number.isInteger(last.checklist?.[p.projectId])) {
       // Only the count after coming back; never today's count (it may include later ticks).
       if (Number.isInteger(back[p.projectId])) {
@@ -296,7 +288,7 @@ export function awaySummary(t, snapshot, last, { projectId = null } = {}) {
   const checklistMoved = Number.isFinite(checklistFrom) && checklistTo !== checklistFrom;
   // Nothing to report: no banner — unless this project's checklist count after coming back is
   // still loading; then the decision waits for it (null for now, re-checked on the next snapshot).
-  if (!done && !failing && !errors && !reminders && !checklistMoved) return null;
+  if (!done && !failing && !errors && !checklistMoved) return null;
   return {
     sinceMs: since,
     untilMs: until,
@@ -308,7 +300,5 @@ export function awaySummary(t, snapshot, last, { projectId = null } = {}) {
     waiting,
     checklistFrom,
     checklistTo,
-    reminders,
-    unanswered,
   };
 }

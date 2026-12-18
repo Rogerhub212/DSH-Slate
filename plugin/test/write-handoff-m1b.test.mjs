@@ -12,11 +12,10 @@ import { applyUndoEdit } from '../src/docs/undo.js';
 import { createUserMessageCache } from '../src/docs/user-messages.js';
 import { mountWriteTools, SLATE_TOOL_NAMES } from '../src/docs/write-tools.js';
 import { buildHandoffBrief, createHandoffPlanner, HANDOFF_MAX_CHARS } from '../src/handoff/brief.js';
-import { mountReminderHooks } from '../src/remind/deliver.js';
-import { createReminderEngine } from '../src/remind/engine.js';
+import { mountStepHooks, planSlateNotices } from '../src/remind/deliver.js';
 import { classifyCheckKind, createShellPairer, shellCheckTier } from '../src/observer.js';
 import { createIdentityResolver } from '../src/identity.js';
-import { DEFAULT_SETTINGS, resolveSettings } from '../src/settings.js';
+import { DEFAULT_SETTINGS, LEGACY_REMIND_KEYS, resolveSettings, settingsLegacyDropOps, settingsResetOps, snapshotSettings } from '../src/settings.js';
 import { createSessionIndex, createTracker } from '../src/tracker.js';
 
 async function withTempDir(fn) {
@@ -38,24 +37,55 @@ function makeFakeRepo(baseDir) {
   return repo;
 }
 
-test('settings defaults: 0.3.0 keeps legacy reads intact while turning off 0.2.x reminders & learn by default and adding autonomyLevel', () => {
-  assert.equal(DEFAULT_SETTINGS.remindEnabled, false);
-  assert.equal(DEFAULT_SETTINGS.learnEnabled, false);
+test('settings defaults: no learn or reminder-model keys; autonomyLevel and handoff kept', () => {
+  assert.equal('learnEnabled' in DEFAULT_SETTINGS, false);
   assert.equal(DEFAULT_SETTINGS.autonomyLevel, 'default');
   assert.equal(DEFAULT_SETTINGS.handoffEnabled, true);
+  for (const key of LEGACY_REMIND_KEYS) assert.equal(key in DEFAULT_SETTINGS, false, key);
 
   const legacy = resolveSettings({
-    remindEnabled: true,
-    remindLevel: 'active',
     learnEnabled: true,
     autonomyLevel: 'confirm',
     handoffEnabled: false,
   });
-  assert.equal(legacy.remindEnabled, true);
-  assert.equal(legacy.remindLevel, 'active');
-  assert.equal(legacy.learnEnabled, true);
+  assert.equal('learnEnabled' in legacy, false, 'old learnEnabled is ignored on read');
   assert.equal(legacy.autonomyLevel, 'confirm');
   assert.equal(legacy.handoffEnabled, false);
+});
+
+test('old stored reminder-model keys (0.3.1 and earlier) are ignored on read, never echoed back, and dropped on the next save', () => {
+  const stored = {
+    dockDetails: true,
+    otherSessionAction: 'board',
+    remindEnabled: true,
+    remindLevel: 'active',
+    remindTypes: { failing: true, gap: false, loop: true, conflict: false },
+    remindLoopThreshold: 2,
+    remindMaxRepeats: 3,
+    remindWakeFirstMinutes: 10,
+    remindWakeStepMinutes: 0,
+    remindWakeMaxHours: 2,
+    remindWakeMax: 9,
+  };
+  let resolved;
+  assert.doesNotThrow(() => { resolved = resolveSettings(stored); });
+  assert.doesNotThrow(() => resolveSettings({ remindLevel: 'loud', remindTypes: 'x', remindWakeMax: -1 }), 'odd old values do not throw either');
+  for (const key of LEGACY_REMIND_KEYS) assert.equal(key in resolved, false, `${key} is not echoed back`);
+  assert.equal(resolved.dockDetails, true, 'other keys still resolve');
+  assert.equal(resolved.otherSessionAction, 'board');
+  // Also through a volatile reference, as the Host passes it.
+  const viaRef = resolveSettings({ get: () => stored });
+  for (const key of LEGACY_REMIND_KEYS) assert.equal(key in viaRef, false, key);
+  // The snapshot never carries them, nor an effective `remind`.
+  const snap = snapshotSettings(resolved);
+  assert.equal('remind' in snap, false);
+  for (const key of LEGACY_REMIND_KEYS) assert.equal(key in snap, false, key);
+  // The next save (and "restore defaults") unsets every stored key of the removed card.
+  assert.deepEqual(settingsLegacyDropOps(stored), LEGACY_REMIND_KEYS.map((key) => ({ op: 'unset', path: [key] })));
+  assert.deepEqual(settingsLegacyDropOps({ dockDetails: true }), [], 'nothing to drop when none is stored');
+  assert.deepEqual(settingsLegacyDropOps({ get: () => ({ remindLevel: 'off' }) }), [{ op: 'unset', path: ['remindLevel'] }]);
+  const reset = settingsResetOps().map((op) => op.path[0]);
+  for (const key of LEGACY_REMIND_KEYS) assert.ok(reset.includes(key), key);
 });
 
 test('write-tools: static 2 tools, SPEC quote enforcement, test-count guard, supersede event, confirm pending, zero repo writes', async () => {
@@ -284,8 +314,8 @@ test('handoff: silent first-turn brief, >24h automatic backfill, single pre-step
     const fakeCtx = {
       on(name, fn) { hooks.set(name, fn); return () => {}; },
     };
-    const stubEngine = { planStep: () => ({ messages: null, reinject: [] }) };
-    mountReminderHooks(fakeCtx, stubEngine, null, { handoffPlanner: planner });
+    const stubEngine = { onToolExecuted: () => {} };
+    mountStepHooks(fakeCtx, stubEngine, null, { handoffPlanner: planner });
     const preStep = hooks.get('agent/pre-step');
     assert.equal(typeof preStep, 'function');
 
@@ -961,9 +991,9 @@ test('round-2 regressions P1-5/P1-6/P1-7/P2-1/P2-4: alias migration settings, ti
       getSettings: () => ({ ...DEFAULT_SETTINGS }),
       now: () => nowMs + 3000,
     });
-    mountReminderHooks(
+    mountStepHooks(
       { on: (n, fn) => { hooks.set(n, fn); return () => {}; } },
-      { planStep: () => ({ messages: null, reinject: [] }) },
+      { onToolExecuted: () => {} },
       null,
       { handoffPlanner: planner },
     );
@@ -1261,16 +1291,8 @@ test('round-3 regressions P0-1/P1-1..P1-9/P2-2..P2-5: tx recovery, evidence trut
     });
     assert.equal(stale24hBf.backfilled, true, 'P2-2: >24h stale only triggers backfill');
 
-    // P1-8: Real createReminderEngine().planStep() ignores historical notices/handoffs after assistant reply!
-    const remIdx = createSessionIndex({ onChange: () => {} });
-    remIdx.ensure('s-rem').projectId = pidIso;
-    remIdx.get('s-rem').turnOpen = true;
-    const remEngine = createReminderEngine({
-      index: remIdx,
-      dshHome: dir,
-      getSettings: () => ({ ...DEFAULT_SETTINGS, remind: { enabled: true, level: 'balanced' } }),
-    });
-    const planOut = remEngine.planStep('s-rem', null, [
+    // P1-8: planSlateNotices() ignores historical notices/handoffs after assistant reply!
+    const planOut = planSlateNotices([
       { role: 'user', content: 'hi' },
       { role: 'user', content: 'strata notice', source: { kind: 'strata', form: 'notice' } },
       { role: 'assistant', content: 'working' },
@@ -1293,9 +1315,9 @@ test('round-3 regressions P0-1/P1-1..P1-9/P2-2..P2-5: tx recovery, evidence trut
       now: () => nowMs,
     });
     assert.equal(coldPlanner('s-iso', { deriveMessages: () => [{ role: 'user', content: 'Go' }] }, []), null);
-    mountReminderHooks(
+    mountStepHooks(
       { on: (n, fn) => { coldHooks.set(n, fn); return () => {}; } },
-      { planStep: () => ({ messages: null, reinject: [] }) },
+      { onToolExecuted: () => {} },
       null,
       {
         handoffPlanner: coldPlanner,
@@ -1490,9 +1512,9 @@ test('round-4 regressions P1-1..P1-7/P2-2..P2-4: preload recovery failure, unifi
     const sRetry = uniIdx.ensure('s-retry-hist');
     sRetry.projectId = uniPid;
     sRetry.turn = 1;
-    mountReminderHooks(
+    mountStepHooks(
       { on: (n, fn) => { retryHooks.set(n, fn); return () => {}; } },
-      { planStep: () => ({ messages: null, reinject: [] }) },
+      { onToolExecuted: () => {} },
       null,
       { handoffPlanner: retryPlanner },
     );

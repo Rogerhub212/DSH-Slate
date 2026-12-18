@@ -8,6 +8,24 @@ A short version. The complete notes are in the repository root [RELEASE.md](http
 
 Creating a GitHub release in `light-cheng/DSH-Slate` publishes `plugin/` (`@lightcheng/dsh-slate`) to npm automatically via `.github/workflows/release.yml` (npm OIDC trusted publishing, no npm token). Tag the release `vX.Y.Z`, matching `version` in `package.json`.
 
+### v0.3.2 — 2026-12-18
+
+Turns the overlay into a self-updating project ledger and removes older pieces to make room (PR #65, PR #66, PR #67). No manual steps when upgrading from 0.3.1.
+
+#### What changes for you
+
+- **Note as you chat.** Agreements, todos and "done" from your own messages go into the project ledger after the reply, each with its own undo; acks, code, slash commands and pasted paths are skipped. Switch at the bottom of the overlay.
+- **Search from the overlay.** 🔍 searches project memory, todos and fold summaries in place, newest first; works with Slate alone.
+- **New chat with progress.** Starts a clean, named chat whose first turn carries the fold summary (with DSH-Strata) or a two-line recap, plus project memory and open todos.
+- **Parallel-chat sync.** New conclusions from another chat in the same project reach this chat's next turn once, with a light strip in the overlay.
+- **Readable summaries.** Fold summaries read like a person wrote them; Copy summary, progress recap and `/recap` are plain text.
+- **Removed.** Read-only MCP server, export modal, `brief.md` sync, conflict / relay / guess-based reminders and their reminder-model settings, the old rule learning, and the unused sidebar. Old stored settings are dropped on the next save.
+- **Checked by** `npm run verify` (501 pass / 0 fail, 10 skipped across 57 suites, 470 i18n keys), `TRIO_REQUIRED=1 npm run verify` (509 pass / 0 fail, 2 skipped) and Chromium `ui-stress` (48 checks, 0 browser errors).
+
+#### Included PRs
+
+#65 unified project ledger, `/recap` capsule and Strata drawer · #66 live-test polish (Strata fold detail, handoff todos, Mem0 delete guard, IME protection) · #67 note as you chat, search, new chat with progress, parallel-chat sync
+
 ### v0.3.1 — 2026-12-17
 
 Fixes four UI and display issues reported in Issue #62 (PR #63) alongside secret-redaction and snapshot-consistency hardening.
@@ -280,6 +298,24 @@ A rewrite: Slate watches sessions from the host side. Nothing is added to any re
 ### 如何发布
 
 在 `light-cheng/DSH-Slate` 发布 GitHub Release 会通过 `.github/workflows/release.yml` 自动把 `plugin/`（`@lightcheng/dsh-slate`）发布到 npm（npm OIDC Trusted Publishing，不用 npm token）。Release tag 写成 `vX.Y.Z`，和 `package.json` 的 `version` 一致。
+
+### v0.3.2 — 2026-12-18
+
+把浮窗改成会自己更新的项目账本，并删掉几块旧功能腾出位置（PR #65、PR #66、PR #67）。从 0.3.1 升级无需手动操作。
+
+#### 你能看到的变化
+
+- **边聊边记。** 你说出的约定、待办和「做完了」在回复结束后记进项目账本，每条可单独撤回；应答、代码、斜杠命令和粘贴的路径不记。开关在浮窗底部。
+- **浮窗内搜索。** 🔍 直接搜索项目记忆、待办和折叠摘要，最新的在前；只装 Slate 也能用。
+- **带着进度开新对话。** 新建并命名一个干净对话，第一轮带上折叠摘要（装了 DSH-Strata 时）或两行进度回顾，以及项目记忆和未完成待办。
+- **并行对话汇流。** 同项目另一个对话的新结论，在本对话下一轮带上一次，浮窗显示浅色提示。
+- **摘要更好读。** 折叠摘要像人写的；复制摘要、进度回顾和 `/recap` 都是纯文本。
+- **删除的功能。** 只读 MCP 服务、导出弹窗、`brief.md` 同步、冲突 / 接力 / 猜测式提醒及「提醒模型」设置、旧的规则学习、没用到的侧栏。旧设置在下次保存时清掉。
+- **验证：** `npm run verify`（501 通过 / 0 失败，10 跳过，57 组测试，470 个 i18n 键）、`TRIO_REQUIRED=1 npm run verify`（509 通过 / 0 失败，2 跳过）、Chromium `ui-stress`（48 项，浏览器 0 报错）。
+
+#### 包含的 PR
+
+#65 统一项目账本、`/recap` 胶囊与 Strata 抽屉 · #66 实测打磨（Strata 折叠详情、交接待办、Mem0 防误删、输入法保护） · #67 边聊边记、搜索、带进度开新对话、并行对话汇流
 
 ### v0.3.1 — 2026-12-17
 

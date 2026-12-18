@@ -1,19 +1,12 @@
 /**
- * Project work mode & per-project reminder policy (FR-33 / AC-40).
- *
- * Splits the 8 reminder kinds into general collaboration (`conflict`, `relay`, `recon`,
- * `loop`) and code verification (`failing`, `gap`, `stale`, `regress`). Projects without a
- * software manifest default to `'general'` mode in `'auto'`, silencing code verification
- * reminders while keeping collaboration reminders active.
+ * Project work mode (FR-33): `'code'` for projects with a software manifest, `'general'`
+ * otherwise (in `'auto'`). The per-project reminder policy it used to drive went with the
+ * removed guess-based reminder kinds.
  */
 
 import { readdir } from 'node:fs/promises';
 
 export const PROJECT_MODES = Object.freeze(['auto', 'code', 'general']);
-
-export const CODE_REMIND_KINDS = Object.freeze(new Set(['failing', 'gap', 'stale', 'regress']));
-
-export const GENERAL_REMIND_KINDS = Object.freeze(new Set(['conflict', 'relay', 'recon', 'loop']));
 
 export const CODE_MANIFEST_FILES = Object.freeze(
   new Set([
@@ -114,24 +107,4 @@ export function effectiveProjectMode(manualMode, detectedMode, ruleMode) {
   if (manualMode === 'code' || manualMode === 'general') return manualMode;
   if (ruleMode === 'code' || ruleMode === 'general') return ruleMode;
   return detectedMode === 'code' ? 'code' : 'general';
-}
-
-/**
- * Apply the project's effective mode onto the global effective reminder configuration.
- * In `'general'` mode, disables every kind in `CODE_REMIND_KINDS` while keeping
- * `GENERAL_REMIND_KINDS` untouched (returns a shallow copy, never mutates input).
- * @template T
- * @param {T} globalRemind
- * @param {'code' | 'general' | string} effectiveMode
- * @returns {T}
- */
-export function effectiveProjectRemind(globalRemind, effectiveMode) {
-  if (!globalRemind || typeof globalRemind !== 'object') return globalRemind;
-  if (effectiveMode === 'code') return globalRemind;
-  if (effectiveMode === 'general') {
-    const types = { ...(globalRemind.types || {}) };
-    for (const kind of CODE_REMIND_KINDS) types[kind] = false;
-    return { ...globalRemind, types };
-  }
-  return globalRemind;
 }

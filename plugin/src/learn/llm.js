@@ -1,5 +1,6 @@
 /**
- * Out-of-session LLM client for DSH-Slate optional rule learning (FR-37, X22).
+ * Out-of-session LLM client for DSH-Slate 边聊边记 (Notes as you chat) and the correction
+ * extractor that feeds it (FR-37, X22).
  *
  * This module is the ONLY file in the plugin permitted to touch `ctx.llm` or `.stream(`.
  * Contract matches DSH 0.2.2 (`@deepseek-ai/dsh-llm`):
@@ -10,7 +11,7 @@
  * - Callers MUST redact all prompts before invoking `completeLearningJson`.
  */
 
-import { isInsecureDecisionBaseUrl, LEARN_MODEL_MODES, sanitizeDecisionBaseUrl } from '../settings.js';
+import { isInsecureDecisionBaseUrl, sanitizeDecisionBaseUrl } from '../settings.js';
 
 export const LEARN_PURPOSE = 'dsh-slate/rule-learning';
 export const DEFAULT_LEARN_TIMEOUT_MS = 120_000;
@@ -244,109 +245,6 @@ export async function refreshRegisteredModels(llm) {
 }
 
 /**
- * Build a grouped model catalog from DSH's LLM registry and default model service
- * for the decision-model assist dialog. Handles async `llm.listModels(provider)` cleanly.
- * Never returns raw API keys or credentials.
- * @param {{ llm?: object, agentDefaultModel?: object } | null | undefined} services
- * @returns {Promise<{
- *   defaultKey: string,
- *   defaultModel: { provider: string, model: string } | null,
- *   groups: Array<{ id: string, name: string, models: Array<{ id: string, name: string, provider: string, value: string }> }>,
- *   options: Array<{ value: string, label: string, group: string, groupId: string, selection: { provider: string, model: string } }>,
- * } | null>}
- */
-export async function listRegisteredModelCatalog(services) {
-  const llm = services?.llm;
-  const def = defaultModel(services?.agentDefaultModel);
-  const providerNames = new Map();
-  if (llm && typeof llm.listProviders === 'function') {
-    try {
-      const providers = await llm.listProviders();
-      if (Array.isArray(providers)) {
-        for (const p of providers) {
-          const pid = typeof p === 'string' ? p.trim() : String(p?.id ?? p?.provider ?? '').trim();
-          const pname = typeof p === 'object' && p ? String(p.name ?? p.displayName ?? p.label ?? pid).trim() : pid;
-          if (pid) providerNames.set(pid, pname || pid);
-        }
-      }
-    } catch {
-      // Ignore provider listing errors.
-    }
-  }
-
-  let registered = [];
-  if (llm) {
-    try {
-      const refreshed = await refreshRegisteredModels(llm);
-      if (Array.isArray(refreshed) && refreshed.length > 0) {
-        registered = refreshed.map((item) => ({
-          provider: item.provider,
-          model: item.model,
-          name: typeof item.meta?.name === 'string' && item.meta.name.trim()
-            ? item.meta.name.trim()
-            : (typeof item.meta?.displayName === 'string' && item.meta.displayName.trim() ? item.meta.displayName.trim() : item.model),
-        }));
-      }
-    } catch {
-      // Fallback to synchronous collector.
-    }
-    if (registered.length === 0) {
-      registered = collectRegisteredModels(llm).map((item) => ({
-        provider: item.provider,
-        model: item.model,
-        name: item.name || item.model,
-      }));
-    }
-  }
-
-  if (def && def.provider && def.model) {
-    const hasDef = registered.some((item) => item.provider === def.provider && item.model === def.model);
-    if (!hasDef) {
-      registered.unshift({ provider: def.provider, model: def.model, name: def.model });
-    }
-  }
-
-  if (registered.length === 0) return null;
-
-  const groupMap = new Map();
-  const options = [];
-  const seen = new Set();
-  for (const item of registered) {
-    const provider = String(item.provider || '').trim();
-    const model = String(item.model || '').trim();
-    if (!provider || !model) continue;
-    const value = `${provider}/${model}`;
-    if (seen.has(value)) continue;
-    seen.add(value);
-    const label = String(item.name || model).trim() || model;
-    const groupName = providerNames.get(provider) || provider;
-    let group = groupMap.get(provider);
-    if (!group) {
-      group = { id: provider, name: groupName, models: [] };
-      groupMap.set(provider, group);
-    }
-    group.models.push({ id: model, name: label, provider, value });
-    options.push({
-      value,
-      label,
-      group: groupName,
-      groupId: provider,
-      selection: { provider, model },
-    });
-  }
-
-  if (options.length === 0) return null;
-  const rawDefaultKey = def?.provider && def?.model ? `${def.provider}/${def.model}` : '';
-  const defaultKey = options.some((opt) => opt.value === rawDefaultKey) ? rawDefaultKey : '';
-  return {
-    defaultKey,
-    defaultModel: defaultKey ? { provider: def.provider, model: def.model } : null,
-    groups: [...groupMap.values()],
-    options,
-  };
-}
-
-/**
  * Scan the Host LLM service for any registered decision/classifier models.
  * @param {object | null | undefined} llm
  * @returns {{ detected: boolean, models: Array<{ provider: string, model: string, name: string }>, primary: { provider: string, model: string, name: string } | null }}
@@ -439,20 +337,21 @@ export function resolveDecisionApiKey(rawKey, env = process.env) {
 }
 
 /**
- * Compute the 3-state rule-learning model environment for both the settings UI and runner.
- * Never returns raw API keys.
+ * The decision-model environment for the settings page and the model choice. The order is fixed:
+ * a custom decision model when its address and ID are filled in, else a decision model registered
+ * in the Host, else the Host default model. Never returns raw API keys.
  * @param {object | null | undefined} services
  * @param {object | null | undefined} settings
  * @param {Record<string, string | undefined>} [env]
  */
 export function inspectLearnModelEnvironment(services, settings = {}, env = process.env) {
-  const mode = LEARN_MODEL_MODES.includes(settings?.learnModelMode) ? settings.learnModelMode : 'auto';
   const detected = detectDecisionModels(services?.llm);
   const defaultInfo = inspectDefaultModelReasoning(services);
   const customBaseUrl = sanitizeDecisionBaseUrl(settings?.learnDecisionBaseUrl);
   const customModel = typeof settings?.learnDecisionModel === 'string' ? settings.learnDecisionModel.trim() : '';
   const keyInfo = resolveDecisionApiKey(settings?.learnDecisionApiKey, env);
   const customConfigured = Boolean(customBaseUrl && customModel);
+  const mode = customConfigured ? 'custom' : 'auto';
 
   const detectedDecision = detected.primary
     ? { provider: detected.primary.provider, model: detected.primary.model, name: detected.primary.name }
@@ -1275,75 +1174,6 @@ async function callOpenAiCompatibleDecision({
 }
 
 /**
- * Execute one closed-set decision classification via either a Host-registered decision model
- * or a custom OpenAI-compatible decision endpoint.
- *
- * @param {{ llm?: object, agentDefaultModel?: object }} services
- * @param {{
- *   target: { kind: 'host', provider: string, model: string } | { kind: 'custom', baseUrl: string, model: string, apiKey?: string },
- *   system?: string,
- *   prompt: string,
- *   options: readonly string[],
- *   maxTokens?: number,
- *   timeoutMs?: number,
- *   signal?: AbortSignal,
- *   env?: Record<string, string | undefined>,
- *   fetchImpl?: typeof fetch,
- * }} req
- */
-export async function completeDecisionChoice(services, req) {
-  const { target, system, prompt, options, maxTokens = 160, timeoutMs = DEFAULT_DECISION_TIMEOUT_MS, signal, env, fetchImpl } = req || {};
-  if (!target || typeof target !== 'object') {
-    throw new DshLlmError('No decision model target specified', { code: 'NO_MODEL' });
-  }
-  if (target.kind === 'custom') {
-    return callOpenAiCompatibleDecision({
-      baseUrl: target.baseUrl,
-      model: target.model,
-      apiKey: target.apiKey,
-      system,
-      prompt,
-      options,
-      maxTokens,
-      timeoutMs,
-      signal,
-      env,
-      fetchImpl,
-    });
-  }
-
-  const startedAt = Date.now();
-  const res = await completeLearningJson(services, {
-    system,
-    prompt,
-    maxTokens,
-    temperature: 0,
-    timeoutMs,
-    signal,
-    selection: { provider: target.provider, model: target.model },
-  });
-  const parsed = parseDecisionResult({
-    json: res.json,
-    rawText: res.rawText,
-    options,
-  });
-  if (!parsed) {
-    throw new DshLlmError('Decision model answer did not match allowed options', {
-      code: 'BAD_JSON',
-      usage: res.usage,
-      rawText: res.rawText,
-    });
-  }
-  return {
-    ...parsed,
-    rawText: res.rawText,
-    usage: res.usage,
-    latencyMs: Date.now() - startedAt,
-    model: res.model,
-  };
-}
-
-/**
  * Run a single minimal closed-set connectivity probe against a custom OpenAI-compatible
  * decision model endpoint. Never echoes the API key.
  * @param {{ baseUrl?: string, model?: string, apiKey?: string }} config
@@ -1481,4 +1311,122 @@ export async function completeCustomLearningJson({
   } finally {
     abortCtx.dispose?.();
   }
+}
+
+/**
+ * Which model 边聊边记 and the correction extractor call, in the fixed order custom decision
+ * model → Host decision model → Host default model. `null` when none can be reached.
+ */
+export function resolveRuleLearningTarget(services, settings = {}, env) {
+  const modelEnv = inspectLearnModelEnvironment(services, settings, env);
+  const canUseHostLlm = Boolean(services?.llm && typeof services.llm.stream === 'function');
+  const hostDefaultModel = defaultModel(services?.agentDefaultModel);
+
+  if (modelEnv.activeSource === 'custom-decision') {
+    return {
+      kind: 'custom',
+      baseUrl: settings.learnDecisionBaseUrl,
+      model: settings.learnDecisionModel,
+      apiKey: settings.learnDecisionApiKey,
+    };
+  }
+  if (modelEnv.activeSource === 'host-decision' && canUseHostLlm && modelEnv.detectedDecision) {
+    return {
+      kind: 'host',
+      provider: modelEnv.detectedDecision.provider,
+      model: modelEnv.detectedDecision.model,
+    };
+  }
+  if (canUseHostLlm && hostDefaultModel) {
+    return {
+      kind: 'default',
+      provider: hostDefaultModel.provider,
+      model: hostDefaultModel.model,
+    };
+  }
+  return null;
+}
+
+/**
+ * The settings page's 决策模型 item: what is in use now, a rescan of registered models and a
+ * connection test of a custom endpoint. `services` is `{ llm, agentDefaultModel }` or a getter.
+ */
+export function createDecisionModelService({ ctx = null, services = null, getSettings = () => ({}), env, fetchImpl } = {}) {
+  const resolve = () => {
+    if (typeof services === 'function') {
+      try {
+        return services() || {};
+      } catch {
+        return {};
+      }
+    }
+    if (services && typeof services === 'object') return services;
+    return resolveLlmServicesFromCtx(ctx);
+  };
+  const settingsNow = () => {
+    try {
+      return getSettings() || {};
+    } catch {
+      return {};
+    }
+  };
+  return {
+    getModelEnv: () => inspectLearnModelEnvironment(resolve(), settingsNow(), env),
+    async refreshModelEnv() {
+      const svc = resolve();
+      await refreshRegisteredModels(svc?.llm).catch(() => {});
+      return inspectLearnModelEnvironment(svc, settingsNow(), env);
+    },
+    hasLlm() {
+      const svc = resolve();
+      return Boolean(resolveRuleLearningTarget(svc, settingsNow(), env));
+    },
+    async testDecisionModel(config = {}) {
+      const s = settingsNow();
+      const pick = (key, fallback) => (typeof config[key] === 'string' && config[key].trim() ? config[key].trim() : fallback);
+      return testDecisionEndpoint({
+        baseUrl: pick('baseUrl', s.learnDecisionBaseUrl),
+        model: pick('model', s.learnDecisionModel),
+        apiKey: pick('apiKey', s.learnDecisionApiKey),
+      }, { env, fetchImpl });
+    },
+  };
+}
+
+/**
+ * One out-of-session JSON call to the decision model, in the order custom decision model → Host
+ * decision model → Host default model. Resolves to `null` when no model can be reached (nothing was
+ * called); a failed call throws.
+ */
+export async function completeWithDecisionModel({ ctx = null, settings = {}, system, prompt, maxTokens = 360, timeoutMs = DEFAULT_DECISION_TIMEOUT_MS, env, fetchImpl } = {}) {
+  let target = null;
+  let services = null;
+  try {
+    services = resolveLlmServicesFromCtx(ctx);
+    target = resolveRuleLearningTarget(services, settings, env);
+  } catch {
+    target = null;
+  }
+  if (!target) return null;
+  return target.kind === 'custom'
+    ? completeCustomLearningJson({
+        baseUrl: target.baseUrl,
+        model: target.model,
+        apiKey: target.apiKey,
+        system,
+        prompt,
+        maxTokens,
+        timeoutMs,
+        env,
+        fetchImpl,
+      })
+    : completeLearningJson(services, {
+        system,
+        prompt,
+        maxTokens,
+        temperature: 0,
+        timeoutMs,
+        selection: target.kind === 'host' ? { provider: target.provider, model: target.model } : undefined,
+        providerWaitMs: 250,
+      });
 }

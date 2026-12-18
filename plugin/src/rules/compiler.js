@@ -1,10 +1,11 @@
 /**
- * 6-layer rule merger, fast in-memory compiler, synchronous query engine,
- * and deterministic quick-rule draft generator (SPEC 0.2.x FR-35, FR-36, AC-43..45).
+ * 6-layer rule merger, fast in-memory compiler and synchronous query engine
+ * (SPEC 0.2.x FR-35, FR-36, AC-43..44).
  *
  * Layer merge order (latter overrides former):
  *   0. builtin          (optional passed-in builtin rules, plus pass-through fallback)
- *   1. global.learned   (skipped when `disableLearned()` is true)
+ *   1. global.learned   (skipped when `disableLearned()` is true; 0.3.2 always skips them:
+ *                        the rule learning that wrote them was removed)
  *   2. global.user
  *   3. project.learned  (skipped when `disableLearned()` is true)
  *   4. project.repo     (read-only `<root>/.dsh/slate-rules.json`)
@@ -17,11 +18,8 @@ import { stripHeredocBodies } from '../evidence.js';
 import { scanShellSegments, tokenizeSegment } from '../shell-command.js';
 import {
   compileGlob,
-  isOverbroadPathGlob,
   normalizeRelPath,
   parseGlobBranches,
-  userRuleId,
-  validateRule,
 } from './schema.js';
 
 const LAYER_BUILTIN = 0;
@@ -679,260 +677,6 @@ function compileLayers(layers, { fileError, version }) {
 
 const EMPTY_QUERY = compileLayers([], { fileError: false, version: 0 });
 
-function parseEntryFiles(params) {
-  const raw = [];
-  if (Array.isArray(params?.files)) {
-    for (const f of params.files) {
-      if (typeof f === 'string') raw.push(f);
-    }
-  } else if (typeof params?.files === 'string' && params.files.trim()) {
-    for (const part of params.files.split(/[,、]/)) {
-      const t = part.trim();
-      if (t) raw.push(t);
-    }
-  }
-  if (typeof params?.file === 'string' && params.file.trim()) {
-    raw.push(params.file.trim());
-  }
-  const clean = [];
-  const seen = new Set();
-  for (const item of raw) {
-    const norm = normalizeRelPath(item);
-    if (norm && !seen.has(norm)) {
-      seen.add(norm);
-      clean.push(norm);
-    }
-  }
-  return clean;
-}
-
-function isSimpleCleanExt(ext) {
-  if (!ext || ext.length < 2 || ext.length > 13 || ext[0] !== '.') return false;
-  for (let i = 1; i < ext.length; i++) {
-    const c = ext.charCodeAt(i);
-    const ok = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
-    if (!ok) return false;
-  }
-  return true;
-}
-
-function commonParentDirectory(files) {
-  const dirs = [];
-  for (const f of files) {
-    const slash = f.lastIndexOf('/');
-    if (slash > 0) dirs.push(f.slice(0, slash).split('/'));
-  }
-  if (dirs.length === 0) return '';
-  let prefix = dirs[0].slice();
-  for (let i = 1; i < dirs.length; i++) {
-    let k = 0;
-    while (k < prefix.length && k < dirs[i].length && prefix[k] === dirs[i][k]) k += 1;
-    prefix = prefix.slice(0, k);
-    if (prefix.length === 0) return '';
-  }
-  return prefix.join('/');
-}
-
-function buildVerifyNoneDraft(rawCmd, lang) {
-  const text = String(rawCmd || '').trim();
-  if (!text) return null;
-
-  const segments = splitSegmentsFast(text);
-  // Pick the last non-empty command segment that isn't a directory-change prefix.
-  let feat = null;
-  for (const seg of segments) {
-    const f = extractSegmentFeatures(seg);
-    if (!f) continue;
-    if (f.exe === 'cd' || f.exe === 'pushd' || f.exe === 'export' || f.exe === 'set') continue;
-    feat = f;
-    break;
-  }
-  if (!feat) return null;
-
-  const normExe = feat.exe === 'python3' || feat.exe === 'py' ? 'python' : feat.exe;
-  let match = null;
-  let display = '';
-
-  if (normExe === 'python' && feat.args[0] === '-m' && feat.args[1]) {
-    match = { exe: 'python', args: ['-m', feat.args[1]] };
-    display = `python -m ${feat.args[1]}`;
-  } else if (JS_PM_EXES.has(normExe) && feat.script) {
-    match = { exe: normExe, script: feat.script };
-    display = `${normExe} ${feat.script}`;
-  } else if (SCRIPT_RUNNERS.has(feat.exe) && feat.paths.length > 0) {
-    const scriptPath = feat.paths[0];
-    match = { exe: normExe, path: scriptPath };
-    display = scriptPath;
-  } else if (feat.rawExe.includes('/') || feat.rawExe.includes('\\')) {
-    const directPath = normalizeRelPath(feat.rawExe);
-    if (directPath) {
-      match = { path: directPath };
-      display = directPath;
-    }
-  } else if (normExe === 'node' && feat.args[0] === '--test') {
-    match = { exe: 'node', args: ['--test'] };
-    display = 'node --test';
-  } else if ((normExe === 'cargo' || normExe === 'go' || normExe === 'dotnet') && feat.args[0] && !feat.args[0].startsWith('-')) {
-    match = { exe: normExe, args: [feat.args[0]] };
-    display = `${normExe} ${feat.args[0]}`;
-  } else if (normExe) {
-    match = { exe: normExe };
-    display = normExe;
-  }
-
-  if (!match) return null;
-  const baseRule = {
-    enabled: true,
-    type: 'verifyCommand',
-    match,
-    effect: { tier: 'none' },
-    source: { kind: 'user' },
-  };
-  const rule = { id: userRuleId(baseRule), ...baseRule };
-  const checked = validateRule(rule, { scope: 'project' });
-  if (!checked.ok) return null;
-
-  const zh = lang !== 'en';
-  return {
-    id: checked.rule.id,
-    label: zh ? `不再将 ${display} 视为验证` : `Stop treating ${display} as a check`,
-    rule: checked.rule,
-  };
-}
-
-/**
- * Deterministically generate 1–3 concrete, ready-to-apply project user rule drafts
- * from a reminder log entry (SPEC 0.2.x FR-36, AC-45).
- * Every returned draft passes `validateRule(draft.rule, { scope: 'project' })`.
- *
- * @param {{ kind?: string, causeKey?: string, params?: { files?: string[] | string, file?: string, cmd?: string, runner?: string } }} entry
- * @param {'zh' | 'en'} [lang]
- * @returns {Array<{ id: string, label: string, rule: object }>}
- */
-export function quickRulesForReminder(entry, lang = 'zh') {
-  if (!entry || typeof entry !== 'object' || !CODE_REMIND_KINDS.has(entry.kind)) {
-    return [];
-  }
-  const zh = lang !== 'en';
-  const params = entry.params && typeof entry.params === 'object' ? entry.params : {};
-  const files = parseEntryFiles(params);
-
-  let extDraft = null;
-  let dirDraft = null;
-  let runnerDraft = null;
-  let modeDraft = null;
-
-  if (files.length > 0) {
-    // 1. Common extension pathClass -> doc
-    const exts = [];
-    const seenExt = new Set();
-    for (const f of files) {
-      const slash = f.lastIndexOf('/');
-      const base = slash >= 0 ? f.slice(slash + 1) : f;
-      const dot = base.lastIndexOf('.');
-      if (dot > 0) {
-        const ext = base.slice(dot).toLowerCase();
-        if (isSimpleCleanExt(ext) && !seenExt.has(ext)) {
-          seenExt.add(ext);
-          exts.push(ext);
-        }
-      }
-    }
-    if (exts.length >= 1 && exts.length <= 3) {
-      const globs = exts.map((ext) => `**/*${ext}`);
-      const baseRule = {
-        enabled: true,
-        type: 'pathClass',
-        match: { glob: globs },
-        effect: { class: 'doc' },
-        source: { kind: 'user' },
-      };
-      const rule = { id: userRuleId(baseRule), ...baseRule };
-      const checked = validateRule(rule, { scope: 'project' });
-      if (checked.ok) {
-        const extDisplay = exts.map((ext) => `*${ext}`).join(' / ');
-        extDraft = {
-          id: checked.rule.id,
-          label: zh ? `忽略 ${extDisplay} 改动` : `Ignore ${extDisplay} changes`,
-          rule: checked.rule,
-        };
-      }
-    }
-
-    // 2. Common parent directory pathClass -> doc
-    const dir = commonParentDirectory(files);
-    if (dir) {
-      const dirGlob = `${dir}/**`;
-      if (!isOverbroadPathGlob(dirGlob)) {
-        const baseRule = {
-          enabled: true,
-          type: 'pathClass',
-          match: { glob: [dirGlob] },
-          effect: { class: 'doc' },
-          source: { kind: 'user' },
-        };
-        const rule = { id: userRuleId(baseRule), ...baseRule };
-        const checked = validateRule(rule, { scope: 'project' });
-        if (checked.ok) {
-          dirDraft = {
-            id: checked.rule.id,
-            label: zh ? `忽略 ${dirGlob} 改动` : `Ignore ${dirGlob} changes`,
-            rule: checked.rule,
-          };
-        }
-      }
-    }
-  }
-
-  // 3. Runner / command verifyCommand -> tier: 'none' (stale / failing)
-  if (entry.kind === 'stale' || entry.kind === 'failing') {
-    const rawCmd = params.cmd || params.runner || entry.causeKey || '';
-    runnerDraft = buildVerifyNoneDraft(rawCmd, lang);
-  }
-
-  // 4. Switch project to general mode
-  {
-    const baseRule = {
-      enabled: true,
-      type: 'projectMode',
-      match: { project: true },
-      effect: { mode: 'general' },
-      source: { kind: 'user' },
-    };
-    const rule = { id: userRuleId(baseRule), ...baseRule };
-    const checked = validateRule(rule, { scope: 'project' });
-    if (checked.ok) {
-      modeDraft = {
-        id: checked.rule.id,
-        label: zh ? '切本项目为通用任务' : 'Switch project to general mode',
-        rule: checked.rule,
-      };
-    }
-  }
-
-  const out = [];
-  const seenIds = new Set();
-  const push = (draft) => {
-    if (!draft || seenIds.has(draft.id) || out.length >= 3) return;
-    seenIds.add(draft.id);
-    out.push(draft);
-  };
-
-  // Prioritize the most concrete file rule, then runner rule (or directory rule), then projectMode.
-  if (extDraft) push(extDraft);
-  else if (dirDraft) push(dirDraft);
-
-  if (runnerDraft) push(runnerDraft);
-  else if (dirDraft) push(dirDraft);
-
-  push(modeDraft);
-
-  // Fill remaining slot up to 3 if directory draft wasn't included yet.
-  if (dirDraft) push(dirDraft);
-
-  return out;
-}
-
 /**
  * Create the 6-layer rule compiler backed by a rules store.
  * @param {{ store?: object, disableLearned?: () => boolean, builtins?: object[] }} [options]
@@ -1031,6 +775,5 @@ export function createRuleCompiler(options = {}) {
   return {
     compile,
     queryFor,
-    quickRulesForReminder,
   };
 }

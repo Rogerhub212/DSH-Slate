@@ -3,15 +3,16 @@
 Package metadata for DSH Marketplace & npm publishing:
 
 - npm package name: `@lightcheng/dsh-slate` (<https://www.npmjs.com/package/@lightcheng/dsh-slate>)
-- Version: see [package.json](https://github.com/light-cheng/DSH-Slate/blob/main/plugin/package.json) (release target `0.3.1`; latest published `0.3.0`)
+- Version: see [package.json](https://github.com/light-cheng/DSH-Slate/blob/main/plugin/package.json) (release target `0.3.2`; latest published `0.3.1`)
 - Marketplace submission PR: <https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/21162> (entry `light-cheng/DSH-Slate`; updated `0.2.5` description in the repository root `MARKETPLACE.md`)
 - `private: false`, `license: "MIT"`, `publishConfig.access: "public"`
 - `dsh.bundle.patch`: `./cordis.patch.yml` (`name: '@lightcheng/dsh-slate'`)
 - `icon`: `./icon.png` (S1 scale-track icon, rendered from `./icon.svg`; dark & light variants in `./assets/`)
-- `screenshots.json`: 6 PNG screenshots under `assets/screenshots/` (refreshed for 0.3.0 from neutral test fixtures; English UI: 4-tab overlay Overview in light and dark, Docs tab with diff/quote & `docs/` setup entry, status-bar icon states, reminder level bar, and Rule learning settings card)
+- `screenshots.json`: 5 PNG screenshots under `assets/screenshots/` (refreshed for 0.3.0 from neutral test fixtures; English UI: 4-tab overlay Overview in light and dark, Docs tab with diff/quote & `docs/` setup entry, status-bar icon states, and the Note as you chat settings card)
 
 ## Recent versions
 
+- **0.3.2:** Turns the overlay into a self-updating project ledger (PR #65, #66, #67): note as you chat (agreements, todos and "done" recorded after the reply, each with undo), in-place search over project memory, todos and fold summaries, new chat with progress (fold summary or two-line recap, memory and open todos), parallel-chat sync, and plain-text readable summaries. Removes the read-only MCP server, export modal, `brief.md` sync, guess-based reminders with their reminder-model settings, the old rule learning and the unused sidebar.
 - **0.3.1:** Fixes Issue #62 (PR #63): readable disambiguated project names across overlay, header, and handoff toasts (POSIX/Windows/UNC, zero full OS path leaks), bounded narrow-container settings layout alongside the Timeline sidebar, `document.body` portaled full-viewport modals with `Tab`/`Shift+Tab` focus trap, left-aligned Docs tab "Documents & Autonomy" card, and hardened credential redaction.
 - **0.3.0:** Pivots to project documents (`Spec`, `Context`, `Decision`, `Progress`) with quiet first-turn handoffs (`<= 800` chars) and 4-second status-bar toast, replaces the right-sidebar panel with the 4-tab status overlay (`Overview` / `Docs` / `Rules` / `Links`), adds optional repo `docs/` mode (`docs/.slate.json`, 5-step token-guarded `slate_init` wizard, external-edit conflict detection, handwritten-section preservation), two-source rule learning + persistent mute + rule deletion + Mem0 cross-project promotion, read-only Strata archive inspection & `strata/fold-landed` links, DSH `0.3.x` `pendingInteractions` inbox compatibility, and refreshed 0.3.0 overlay/toast/modal screenshots.
 - **0.2.9:** Adds the floating settings save bar (aligned with DSH-Mem0 and DSH-Strata) with updated bilingual light/dark screenshots, hardens data safety (never overwrites unreadable rules/project files, checkpointed exact rule revert, wider secret redaction, HTTPS-only remote custom decision endpoints), adds reminder persistence backoff retries, single-flight click guards, dynamic prompt code fences, and learning lock heartbeat/eviction, removes dead passive observer code, and upgrades sibling-plugin forward compatibility (`family.js` + `compat` + `trio-contract` CI).

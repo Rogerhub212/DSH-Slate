@@ -1,28 +1,24 @@
 {
   "screenshots": [
     {
-      "path": "plugin/assets/screenshots/01-overlay-overview-en-light.png",
-      "alt": "Status bar 4-tab overlay Overview tab in English light mode: pending approvals, parallel edit warning, unsynced handoff backfill, and quick jumps"
+      "path": "plugin/assets/screenshots/01-overlay-ledger-en-light.png",
+      "alt": "Project ledger overlay in English light mode: progress recap, New chat with progress, project memory, and the Note as you chat switch"
     },
     {
-      "path": "plugin/assets/screenshots/01-overlay-overview-en-dark.png",
-      "alt": "Status bar 4-tab overlay Overview tab in English dark mode: pending approvals, parallel edit warning, unsynced handoff backfill, and quick jumps"
+      "path": "plugin/assets/screenshots/01-overlay-ledger-en-dark.png",
+      "alt": "Project ledger overlay in English dark mode: progress recap, New chat with progress, project memory, and the Note as you chat switch"
     },
     {
-      "path": "plugin/assets/screenshots/02-overlay-docs-en-light.png",
-      "alt": "Docs tab in English light mode: edit mode switcher, Preview docs/ setup wizard entry, expandable red/green diff lines, user quote source, and Approve/Reject"
+      "path": "plugin/assets/screenshots/02-overlay-search-en-light.png",
+      "alt": "Search in English light mode: results from fold summaries, todos and project memory, newest first"
     },
     {
       "path": "plugin/assets/screenshots/06-dock-states-en-light.png",
-      "alt": "Status bar icon states next to the composer, English light mode: ready, running, new error, waiting for you, a reminder for you, done in ice blue and unavailable"
+      "alt": "Status bar icon states next to the composer, English light mode: ready, running, new error, waiting for you, done in ice blue and unavailable"
     },
     {
-      "path": "plugin/assets/screenshots/08-settings-strength-en-light.png",
-      "alt": "Settings page in English light mode: the Remind the model card with the Off / Light / Standard / Active reminder level bar"
-    },
-    {
-      "path": "plugin/assets/screenshots/11-settings-learn-en-light.png",
-      "alt": "Settings page Rule learning card in English light mode: decision model selector (detected decision model vs DSH default), frequency picker, pause switch, and expanded What Slate learned with plain-language headlines and collapsible technical details"
+      "path": "plugin/assets/screenshots/11-settings-ledger-en-light.png",
+      "alt": "Settings page in English light mode: the Note as you chat card with its switch and the Decision model in use, address, model ID and API key"
     }
   ]
 }

@@ -3,12 +3,12 @@ window.__ModuleLoader__.load({
   factory: (require) => {
     var module = { exports: {} };
     var exports = module.exports;
-    const STYLE_CSS = "/* DSH-Slate 0.2.0 — right sidebar \"Projects\" tab (SPEC §4.1–§4.7). M3-owned.\n   Host variable names as DSH 0.2.2-rc.5 defines them (same as DSH-Strata / DSH-Mem0):\n   --dsw-alias-state-error-primary, --dsw-alias-state-warn-primary, --dsw-alias-label-dimmed.\n   verify.mjs rejects any --dsw-* name the host does not define.\n   Graphite only: DSH host tokens with grey fallbacks. No green, no blue (gate X5),\n   no forced mid-word breaks (X6), no progress bars (X7) except the checklist's\n   2px `.slate-ck-bar` in the project card (SPEC §2.12.3, §4.1). Red / yellow only through\n   --dsw-alias-state-error-primary / --dsw-alias-state-warn-primary. */\n\n.slate-root {\n  box-sizing: border-box;\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  font-family: var(--dsw-font-family, -apple-system, BlinkMacSystemFont, \"PingFang SC\", sans-serif);\n  font-size: 14px;\n  line-height: 1.45;\n  overflow-wrap: anywhere;\n  word-break: normal;\n}\n\n.slate-root *,\n.slate-root *::before,\n.slate-root *::after {\n  box-sizing: border-box;\n}\n\n.slate-root button {\n  font-family: inherit;\n}\n\n.slate-root :focus-visible {\n  outline: 2px solid var(--dsw-alias-border-l3, #9a9a9a);\n  outline-offset: -2px;\n}\n\n/* ---------------------------------------------------------------- header (32px) */\n\n.sl-head {\n  height: 32px;\n  flex: none;\n  padding: 0 10px 0 12px;\n  border-bottom: 1px solid var(--dsw-alias-border-l1, #ececec);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  min-width: 0;\n}\n\n.sl-seg {\n  display: inline-flex;\n  align-items: center;\n  flex: none;\n  padding: 2px;\n  border-radius: 7px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n}\n\n.sl-seg-btn {\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  font-size: 12px;\n  line-height: 18px;\n  padding: 0 9px;\n  border-radius: 5px;\n  cursor: pointer;\n  white-space: nowrap;\n}\n\n.sl-seg-btn:hover {\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.sl-seg-btn[data-active=\"true\"] {\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  font-weight: 500;\n  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08);\n}\n\n.sl-head-right {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  min-width: 0;\n  font-size: 12px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-updated {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-updated[data-error=\"true\"] {\n  color: var(--dsw-alias-state-error-primary, #d23c3c);\n}\n\n.sl-refresh-btn {\n  width: 22px;\n  height: 22px;\n  flex: none;\n  border: 0;\n  padding: 0;\n  background: transparent;\n  border-radius: 5px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  cursor: pointer;\n  display: grid;\n  place-items: center;\n}\n\n.sl-refresh-btn:hover {\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n@keyframes sl-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.sl-refresh-btn[aria-busy=\"true\"] svg {\n  animation: sl-spin 0.7s linear infinite;\n}\n\n/* ---------------------------------------------------------------- body */\n\n.sl-body {\n  flex: 1;\n  min-height: 0;\n  overflow-x: hidden;\n  overflow-y: auto;\n  display: flex;\n  flex-direction: column;\n}\n\n.sl-view {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n\n.sl-empty {\n  padding: 18px 12px;\n  font-size: 12px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n/* ---------------------------------------------------------------- inputs and buttons */\n\n.sl-input,\n.sl-textarea {\n  width: 100%;\n  min-width: 0;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 7px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  padding: 5px 8px;\n  font: inherit;\n  font-size: 13px;\n  outline: none;\n}\n\n.sl-textarea {\n  resize: vertical;\n  min-height: 72px;\n  line-height: 1.5;\n}\n\n.sl-input:focus,\n.sl-textarea:focus {\n  border-color: var(--dsw-alias-border-l3, #9a9a9a);\n}\n\n.sl-input::placeholder,\n.sl-textarea::placeholder {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-inline-error {\n  margin-top: 4px;\n  font-size: 12px;\n  color: var(--dsw-alias-state-error-primary, #d23c3c);\n}\n\n/* ---------------------------------------------------------------- buttons */\n\n.sl-btn-sm {\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  background: transparent;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  border-radius: 6px;\n  padding: 2px 9px;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n  white-space: nowrap;\n  flex: none;\n}\n\n.sl-btn-sm:hover:not(:disabled) {\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-btn-sm.is-primary {\n  background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-label-primary, #1f1f1f));\n  border-color: transparent;\n  color: var(--dsw-alias-label-primary-foreground, var(--dsw-alias-bg-layer-1, #ffffff));\n}\n\n.sl-btn-sm.is-primary:hover:not(:disabled) {\n  background: var(--dsw-alias-button-primary-hover, var(--dsw-alias-button-primary-fill, var(--dsw-alias-label-primary, #1f1f1f)));\n  color: var(--dsw-alias-label-primary-foreground, var(--dsw-alias-bg-layer-1, #ffffff));\n}\n\n.sl-btn-sm:disabled {\n  opacity: 0.55;\n  cursor: default;\n}\n\n.sl-text-btn {\n  border: 0;\n  background: transparent;\n  padding: 0;\n  font-size: 12px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  text-decoration: underline;\n  text-underline-offset: 2px;\n  cursor: pointer;\n  flex: none;\n  white-space: nowrap;\n}\n\n.sl-text-btn:hover:not(:disabled) {\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n/* ---------------------------------------------------------------- sections */\n\n.sl-sec {\n  border-bottom: 1px solid var(--dsw-alias-border-l1, #ececec);\n  min-width: 0;\n}\n\n.sl-sec:last-child {\n  border-bottom: 0;\n}\n\n.sl-sec-head {\n  width: 100%;\n  border: 0;\n  background: transparent;\n  padding: 8px 12px 4px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  font-size: 12px;\n  font-weight: 500;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  text-align: left;\n}\n\n.sl-sec-head.is-toggle {\n  cursor: pointer;\n}\n\n.sl-sec-head.is-toggle:hover {\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.sl-chev {\n  font-size: 10px;\n}\n\n.sl-more-rows {\n  display: block;\n  width: 100%;\n  border: 0;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: transparent;\n  padding: 7px 12px;\n  text-align: left;\n  font-size: 12px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  cursor: pointer;\n}\n\n.sl-more-rows:hover {\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n/* ---------------------------------------------------------------- session row (2 lines, 54px) */\n\n.sl-row-wrap {\n  position: relative;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  border-left: 2px solid transparent;\n  min-width: 0;\n}\n\n.sl-sec-head + .sl-row-wrap {\n  border-top: 0;\n}\n\n.sl-row-wrap[data-attention=\"error\"] {\n  border-left-color: var(--dsw-alias-state-error-primary, #d23c3c);\n}\n\n.sl-row-wrap[data-attention=\"warning\"] {\n  border-left-color: var(--dsw-alias-state-warn-primary, #c98a1b);\n}\n\n.sl-row {\n  height: 54px;\n  padding: 7px 12px 7px 10px;\n  display: flex;\n  flex-direction: column;\n  justify-content: center;\n  gap: 2px;\n  cursor: pointer;\n  min-width: 0;\n  overflow: hidden;\n}\n\n.sl-row:hover,\n.sl-row[aria-expanded=\"true\"] {\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n.sl-line1 {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  height: 20px;\n  min-width: 0;\n}\n\n.sl-glyph {\n  width: 14px;\n  flex: none;\n  text-align: center;\n  font-size: 12px;\n  line-height: 1;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-glyph[data-s=\"error\"],\n.sl-glyph[data-s=\"failing\"] {\n  color: var(--dsw-alias-state-error-primary, #d23c3c);\n}\n\n.sl-glyph[data-s=\"approval\"],\n.sl-glyph[data-s=\"question\"],\n.sl-glyph[data-s=\"interrupted\"] {\n  color: var(--dsw-alias-state-warn-primary, #c98a1b);\n}\n\n.sl-glyph[data-s=\"done\"] {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-glyph[data-s=\"idle\"] {\n  color: var(--dsw-alias-label-dimmed, #b5b5b5);\n}\n\n.sl-proj-prefix {\n  flex: 0 1 auto;\n  max-width: 34%;\n  font-size: 12px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-title {\n  flex: 1 1 0;\n  min-width: 48px;\n  font-size: 14px;\n  line-height: 20px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-branch {\n  flex: 0 1 auto;\n  max-width: 28%;\n  font-size: 12px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-ratio {\n  flex: none;\n  font-size: 12px;\n  font-weight: 500;\n  font-variant-numeric: tabular-nums;\n}\n\n.sl-ratio[data-tone=\"warning\"] {\n  color: var(--dsw-alias-state-warn-primary, #c98a1b);\n}\n\n.sl-ratio[data-tone=\"error\"] {\n  color: var(--dsw-alias-state-error-primary, #d23c3c);\n}\n\n.sl-time {\n  flex: none;\n  font-size: 12px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  white-space: nowrap;\n}\n\n.sl-line2 {\n  height: 18px;\n  line-height: 18px;\n  padding-left: 20px;\n  padding-right: 22px;\n  font-size: 12px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-line2[data-empty=\"true\"] {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n/* ⋯ overflow button: visible on hover / keyboard focus */\n.sl-more-btn {\n  position: absolute;\n  right: 8px;\n  top: 28px;\n  width: 24px;\n  height: 20px;\n  border: 0;\n  padding: 0;\n  border-radius: 5px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  cursor: pointer;\n  line-height: 1;\n  opacity: 0;\n  transition: opacity 0.12s;\n}\n\n.sl-row-wrap:hover .sl-more-btn,\n.sl-row-wrap:focus-within .sl-more-btn,\n.sl-more-btn[aria-expanded=\"true\"] {\n  opacity: 1;\n}\n\n.sl-more-btn:hover {\n  background: var(--dsw-alias-bg-layer-3, #ebebeb);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-menu {\n  position: absolute;\n  right: 8px;\n  top: 50px;\n  z-index: 40;\n  min-width: 128px;\n  max-width: calc(100% - 16px);\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);\n  padding: 4px;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.sl-menu-item {\n  border: 0;\n  background: transparent;\n  padding: 5px 8px;\n  border-radius: 5px;\n  text-align: left;\n  font-size: 12px;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  cursor: pointer;\n  white-space: nowrap;\n}\n\n.sl-menu-item:hover:not(:disabled) {\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n.sl-menu-item:disabled {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  cursor: default;\n}\n\n.sl-row-notice {\n  padding: 0 12px 7px 30px;\n  font-size: 12px;\n  color: var(--dsw-alias-state-warn-primary, #c98a1b);\n}\n\n/* ---------------------------------------------------------------- expanded detail (≤320px) */\n\n.sl-detail {\n  max-height: 320px;\n  overflow-y: auto;\n  overflow-x: hidden;\n  padding: 8px 12px 10px 30px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  font-size: 12px;\n  min-width: 0;\n}\n\n.sl-detail-block {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n}\n\n.sl-detail-label {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-detail-note {\n  font-size: 12px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-ev {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n\n.sl-ev-row {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 8px;\n  min-width: 0;\n}\n\n.sl-ev-text {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ev-text[data-s=\"failed\"] {\n  color: var(--dsw-alias-state-error-primary, #d23c3c);\n}\n\n.sl-ev-text[data-s=\"passed\"] .sl-ev-mark {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-output {\n  display: flex;\n  flex-direction: column;\n  min-width: 0;\n}\n\n.sl-output-box {\n  margin: 4px 0 0;\n  max-height: 240px;\n  overflow: auto;\n  padding: 8px 10px;\n  border-radius: 7px;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  font-family: \"SF Mono\", ui-monospace, Menlo, Consolas, monospace;\n  font-size: 11.5px;\n  line-height: 1.5;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n}\n\n.sl-output-bar {\n  display: flex;\n  justify-content: flex-end;\n  align-items: baseline;\n  gap: 10px;\n  margin-top: 4px;\n  min-width: 0;\n}\n\n.sl-output-bar.is-left {\n  justify-content: flex-start;\n}\n\n.sl-output-trunc {\n  margin-right: auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-path-list,\n.sl-plain-list {\n  margin: 0;\n  padding: 0;\n  list-style: none;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  min-width: 0;\n}\n\n.sl-path-list li,\n.sl-plain-list li {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-path-list li {\n  font-family: \"SF Mono\", ui-monospace, Menlo, Consolas, monospace;\n  font-size: 11.5px;\n}\n\n.sl-todo {\n  display: flex;\n  gap: 8px;\n}\n\n.sl-todo-status {\n  flex: none;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-todo[data-status=\"in_progress\"] .sl-todo-status {\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-todo-text {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-todo[data-status=\"completed\"] .sl-todo-text {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-detail-actions {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 8px;\n  padding-top: 2px;\n}\n\n.sl-dispatch-box {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  min-width: 0;\n}\n\n/* ---------------------------------------------------------------- project background (Phase 2) */\n\n.sl-bg-body {\n  padding: 2px 12px 10px;\n  font-size: 12px;\n  line-height: 1.6;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  white-space: pre-line;\n}\n\n.sl-bg-src {\n  margin-top: 6px;\n  font-size: 12px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n/* ---------------------------------------------------------------- tab title */\n\n.sl-tab-title {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  line-height: 1;\n}\n\n.sl-tab-icon {\n  width: 16px;\n  height: 16px;\n  flex: none;\n  display: block;\n  object-fit: contain;\n}\n\n.sl-tab-icon-dark {\n  display: none;\n}\n\nbody[data-ds-dark-theme] .sl-tab-icon-light {\n  display: none;\n}\n\nbody[data-ds-dark-theme] .sl-tab-icon-dark {\n  display: block;\n}\n\n/* ---------------------------------------------------------------- M9: monitoring desk P4 (§4.2.1, §4.3) */\n\n/* Session row with the reminder line: 2 lines + 1 = 74px ±1 (X15). */\n.sl-row[data-remind=\"true\"] {\n  height: 74px;\n}\n\n.sl-remind {\n  height: 18px;\n  line-height: 18px;\n  padding-left: 20px;\n  padding-right: 22px;\n  font-size: 12px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-remind {\n  display: flex;\n  min-width: 0;\n}\n\n.sl-remind-pre,\n.sl-remind-kind,\n.sl-remind-arrow {\n  flex: none;\n  white-space: pre;\n}\n\n.sl-remind-resp {\n  flex: 1 1 0;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-remind-kind {\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.sl-remind-resp[data-tone=\"escalated\"] {\n  font-weight: 600;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-up {\n  flex: none;\n  font-size: 12px;\n  font-weight: 700;\n  line-height: 1;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-row-wrap[data-attention=\"escalated\"] {\n  border-left-color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-visually-hidden {\n  position: absolute;\n  width: 1px;\n  height: 1px;\n  overflow: hidden;\n  clip: rect(0 0 0 0);\n  white-space: nowrap;\n}\n\n/* ① away summary banner (data from M11) */\n.sl-away {\n  margin: 8px 10px 2px;\n  padding: 8px 8px 8px 10px;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  display: flex;\n  gap: 8px;\n  align-items: flex-start;\n  min-width: 0;\n}\n\n.sl-away-main {\n  flex: 1;\n  min-width: 0;\n}\n\n.sl-away-title {\n  font-size: 13px;\n  font-weight: 500;\n  line-height: 18px;\n}\n\n.sl-away-sum {\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.sl-away-num {\n  font-variant-numeric: tabular-nums;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-away-err,\n.sl-away-err .sl-away-num {\n  color: var(--dsw-alias-state-error-primary, #d23c3c);\n}\n\n.sl-away-x {\n  flex: none;\n  width: 22px;\n  height: 22px;\n  border: 0;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  cursor: pointer;\n  font-size: 13px;\n  line-height: 1;\n}\n\n.sl-away-x:hover {\n  background: var(--dsw-alias-bg-layer-3, #ebebeb);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n/* ② project card */\n.sl-pcard {\n  padding: 10px 12px 8px;\n  border-bottom: 1px solid var(--dsw-alias-border-l1, #ececec);\n  min-width: 0;\n}\n\n.sl-pc-top {\n  display: flex;\n  align-items: baseline;\n  gap: 8px;\n  min-width: 0;\n}\n\n.sl-pc-name {\n  flex: 0 1 auto;\n  min-width: 0;\n  font-size: 14px;\n  font-weight: 600;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-pc-meta {\n  flex: 1 1 0;\n  min-width: 0;\n  display: flex;\n  overflow: hidden;\n  font-size: 12px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  white-space: nowrap;\n}\n\n.sl-pc-branch {\n  flex: 0 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.sl-pc-sep,\n.sl-pc-count {\n  flex: none;\n}\n\n.sl-pc-sep {\n  white-space: pre;\n}\n\n.sl-ck-prog {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  margin-top: 6px;\n  font-size: 12px;\n  min-width: 0;\n}\n\n.sl-ck-count {\n  flex: none;\n  font-weight: 600;\n  font-variant-numeric: tabular-nums;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n/* The only bar allowed in the plugin (X7 whitelist): 2px, checkbox counts only. */\n.slate-ck-bar {\n  flex: 1 1 0;\n  min-width: 40px;\n  height: 2px;\n  border-radius: 1px;\n  background: var(--dsw-alias-border-l2, #dcdcdc);\n  overflow: hidden;\n}\n\n.slate-ck-bar > i {\n  display: block;\n  height: 100%;\n  border-radius: 1px;\n  background: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.sl-ck-file {\n  flex: 0 1 auto;\n  min-width: 0;\n  max-width: 96px;\n  font-family: \"SF Mono\", ui-monospace, Menlo, monospace;\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-ck-prog .sl-text-btn {\n  flex: none;\n}\n\n.sl-ck-list {\n  list-style: none;\n  margin: 6px -6px 0;\n  padding: 0;\n  min-width: 0;\n}\n\n.sl-ck-list.is-all {\n  max-height: 300px;\n  overflow-y: auto;\n}\n\n.sl-ck-item {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 26px;\n  padding: 3px 6px;\n  border-radius: 6px;\n  font-size: 13px;\n  line-height: 18px;\n  min-width: 0;\n}\n\n.sl-ck-item:hover,\n.sl-ck-item:focus-within,\n.sl-ck-item.is-next {\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n.sl-ck-box {\n  flex: none;\n  width: 12px;\n  height: 12px;\n  border-radius: 3px;\n  border: 1px solid var(--dsw-alias-label-tertiary, #8a8a8a);\n  display: grid;\n  place-items: center;\n}\n\n.sl-ck-box svg {\n  width: 9px;\n  height: 9px;\n}\n\n.sl-ck-item[data-done=\"true\"] .sl-ck-box {\n  background: var(--dsw-alias-label-tertiary, #8a8a8a);\n  border-color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  color: var(--dsw-alias-bg-layer-1, #ffffff);\n}\n\n.sl-ck-item.is-next .sl-ck-box {\n  border: 1.5px solid var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ck-text {\n  flex: 1 1 0;\n  min-width: 0;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-ck-item[data-done=\"true\"] .sl-ck-text {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-ck-item.is-next .sl-ck-text {\n  font-weight: 600;\n}\n\n.sl-ck-tag {\n  flex: none;\n  font-size: 11px;\n  line-height: 16px;\n  padding: 0 5px;\n  border-radius: 4px;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  white-space: nowrap;\n}\n\n.sl-ck-tag.is-solid {\n  background: var(--dsw-alias-label-primary, #1f1f1f);\n  border-color: transparent;\n  color: var(--dsw-alias-bg-layer-1, #ffffff);\n}\n\n.sl-ck-acts {\n  position: absolute;\n  right: 4px;\n  top: 50%;\n  transform: translateY(-50%);\n  display: flex;\n  gap: 4px;\n  opacity: 0;\n  pointer-events: none;\n  transition: opacity 0.12s;\n}\n\n.sl-ck-item:hover .sl-ck-acts,\n.sl-ck-item:focus-within .sl-ck-acts {\n  opacity: 1;\n  pointer-events: auto;\n}\n\n.sl-ck-go,\n.sl-ck-edit {\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 6px;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  padding: 0 8px;\n  font-size: 12px;\n  line-height: 20px;\n  white-space: nowrap;\n  cursor: pointer;\n}\n\n.sl-ck-go:hover,\n.sl-ck-edit:hover {\n  background: var(--dsw-alias-bg-layer-3, #ebebeb);\n}\n\n.sl-ck-gap-li {\n  list-style: none;\n}\n\n.sl-ck-gap {\n  display: block;\n  width: 100%;\n  border: 0;\n  background: transparent;\n  padding: 2px 6px;\n  text-align: left;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  cursor: pointer;\n}\n\n.sl-ck-gap:hover {\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.sl-ck-dispatch {\n  list-style: none;\n  margin: 2px 0 6px 20px;\n  padding: 8px;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n}\n\n.sl-ck-dispatch-label {\n  font-size: 12px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-ck-dispatch-actions,\n.sl-ck-source-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n  align-items: center;\n}\n\n.sl-ck-source {\n  margin-top: 6px;\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n}\n\n.sl-ck-note {\n  list-style: none;\n  margin-top: 4px;\n  padding: 0 6px;\n  font-size: 12px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n/* checklist hint: one faint line with inline text buttons (§2.12.5) */\n.sl-ck-hint-wrap {\n  margin-top: 6px;\n  min-width: 0;\n}\n\n.sl-ck-hint {\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-ck-hint .sl-code {\n  font-family: \"SF Mono\", ui-monospace, Menlo, monospace;\n  font-size: 11px;\n}\n\n.sl-ck-hint-btn {\n  border: 0;\n  padding: 0;\n  background: transparent;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  text-decoration: underline;\n  text-decoration-color: var(--dsw-alias-border-l3, #9a9a9a);\n  text-underline-offset: 2px;\n  cursor: pointer;\n}\n\n.sl-ck-hint-btn:hover:not(:disabled) {\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ck-hint-btn:disabled {\n  cursor: default;\n  text-decoration: none;\n  color: var(--dsw-alias-label-dimmed, #b5b5b5);\n}\n\n.sl-ck-hint-dot {\n  margin: 0 5px;\n  color: var(--dsw-alias-label-dimmed, #b5b5b5);\n}\n\n/* project background line (Phase 2) */\n.sl-pc-bg {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: 100%;\n  margin-top: 8px;\n  padding: 5px 0 0;\n  border: 0;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: transparent;\n  font-size: 12px;\n  text-align: left;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  cursor: pointer;\n  min-width: 0;\n}\n\n.sl-pc-bg-k,\n.sl-pc-bg-src {\n  flex: none;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-pc-bg-src {\n  font-size: 11px;\n}\n\n.sl-pc-bg-v {\n  flex: 1 1 0;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-pc-bg-wrap .sl-bg-body {\n  padding: 4px 0 2px;\n}\n\n/* ③ needs you: chips */\n.sl-need {\n  padding-bottom: 8px;\n}\n\n.sl-chips {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  padding: 0 12px;\n  min-width: 0;\n}\n\n.sl-chip {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  max-width: 100%;\n  min-width: 0;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 6px;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  padding: 1px 8px 1px 6px;\n  font-size: 12px;\n  line-height: 20px;\n  white-space: nowrap;\n  cursor: pointer;\n}\n\n.sl-chip:hover,\n.sl-chip[aria-expanded=\"true\"] {\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  border-color: var(--dsw-alias-border-l3, #9a9a9a);\n}\n\n.sl-chip .sl-glyph {\n  width: 12px;\n}\n\n.sl-chip-t {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.sl-chip-open {\n  margin-top: 8px;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n}\n\n.sl-chip-open .sl-row-wrap {\n  border-top: 0;\n}\n\n/* ③ inbox: in-place actions under the open \"Needs you\" row (§4.2.4, M11). Grey only. */\n.sl-inbox {\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  padding: 6px 12px 8px 30px;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  min-width: 0;\n  font-size: 12px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.sl-ib-block {\n  min-width: 0;\n}\n\n/* 0.2.1: the escalated block uses the reminder log's three layers (.sl-rl-st, .sl-rl-hint). */\n.sl-ib-block[data-inbox=\"escalated\"] {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n\n.sl-ib-l1 {\n  font-size: 13px;\n  line-height: 20px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  overflow-wrap: anywhere;\n}\n\n.sl-ib-l1 .sl-ib-kind {\n  font-weight: 600;\n  margin-right: 6px;\n}\n\n.sl-ib-label {\n  color: var(--dsw-alias-label-primary, #1a1a1a);\n  font-weight: 500;\n  overflow-wrap: anywhere;\n}\n\n.sl-ib-text {\n  line-height: 18px;\n  overflow-wrap: anywhere;\n}\n\n.sl-ib-kind {\n  color: var(--dsw-alias-label-primary, #1a1a1a);\n  font-weight: 500;\n}\n\n.sl-ib-count {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-ib-reason {\n  margin: 2px 0 0;\n  font-family: \"SF Mono\", ui-monospace, Menlo, Consolas, monospace;\n  font-size: 12px;\n  line-height: 18px;\n  max-height: 54px;\n  overflow: hidden;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.sl-ib-reason.is-open {\n  max-height: 240px;\n  overflow: auto;\n}\n\n.sl-ib-q {\n  margin: 0 0 6px;\n  padding: 0;\n  border: 0;\n  min-width: 0;\n}\n\n.sl-ib-qt {\n  padding: 0;\n  margin-bottom: 4px;\n  color: var(--dsw-alias-label-primary, #1a1a1a);\n  overflow-wrap: anywhere;\n}\n\n.sl-ib-qh {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-ib-opts {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.sl-ib-opt {\n  font: inherit;\n  font-size: 12px;\n  line-height: 20px;\n  padding: 0 8px;\n  max-width: 100%;\n  border-radius: 6px;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  background: transparent;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  cursor: pointer;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-ib-opt:hover:not(:disabled) {\n  color: var(--dsw-alias-label-primary, #1a1a1a);\n}\n\n.sl-ib-opt[aria-checked=\"true\"] {\n  border-color: var(--dsw-alias-label-primary, #1a1a1a);\n  background: var(--dsw-alias-bg-layer-2, #f4f4f4);\n  color: var(--dsw-alias-label-primary, #1a1a1a);\n}\n\n.sl-ib-check {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  max-width: 100%;\n  cursor: pointer;\n}\n\n.sl-ib-check input {\n  accent-color: var(--dsw-alias-label-primary, #1a1a1a);\n  margin: 0;\n}\n\n.sl-ib-actions {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n\n.sl-ib-note {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n/* ⑤ reminder log */\n.sl-sec-right {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n}\n\n.sl-sec-sub {\n  font-weight: 400;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* 0.2.1 (user 2026-12-04, third mock-up): three layers.\n   1 = kind + subject (13px; kind 600 label-primary, subject label-secondary);\n   2 = status tag + one sentence (12px; tag 500, 「要你看」 600);\n   3 = how it goes away, session · times (11px, label-tertiary).\n   Order: for you → waiting for the model → 「已处理 N」 → done (compact, grey, no opacity). */\n.sl-rl {\n  position: relative;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  min-width: 0;\n}\n\n.sl-sec-head + .sl-rl,\n.sl-rl-div + .sl-rl,\n.sl-rl-group + .sl-rl {\n  border-top: 0;\n}\n\n/* handed to you: the escalation rail of the session row ([data-attention=\"escalated\"]), inset so nothing shifts */\n.sl-rl[data-status=\"handed\"] {\n  box-shadow: inset 2px 0 0 var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-rl-main {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  width: 100%;\n  border: 0;\n  background: transparent;\n  padding: 10px 12px 0;\n  text-align: left;\n  color: inherit;\n  font: inherit;\n  cursor: pointer;\n  min-width: 0;\n}\n\n.sl-rl-main:hover {\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n.sl-rl-l1 {\n  display: flex;\n  align-items: baseline;\n  gap: 8px;\n  min-width: 0;\n  font-size: 13px;\n  line-height: 20px;\n}\n\n.sl-rl-kind {\n  flex: none;\n  font-weight: 600;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  white-space: nowrap;\n}\n\n.sl-rl-subj {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.sl-rl-st {\n  display: block;\n  font-size: 12px;\n  line-height: 20px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.sl-rl-st > .sl-tag {\n  margin-right: 6px;\n}\n\n.sl-rl-lead {\n  font-weight: 600;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-tag {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  height: 20px;\n  padding: 0 7px;\n  border: 1px solid transparent;\n  border-radius: 5px;\n  font-size: 12px;\n  font-weight: 500;\n  line-height: 18px;\n  white-space: nowrap;\n  vertical-align: top;\n}\n\n.sl-tag-ic {\n  font-size: 11px;\n  line-height: 1;\n}\n\n.sl-tag svg {\n  flex: none;\n}\n\n/* strongest: filled, the same fill / foreground as .sl-btn-sm.is-primary */\n.sl-tag[data-tone=\"handed\"] {\n  background: var(--dsw-alias-button-primary-fill, var(--dsw-alias-label-primary, #1f1f1f));\n  color: var(--dsw-alias-label-primary-foreground, var(--dsw-alias-bg-layer-1, #ffffff));\n  font-weight: 600;\n}\n\n/* middle: outlined */\n.sl-tag[data-tone=\"waiting\"] {\n  border-color: var(--dsw-alias-border-l3, #9a9a9a);\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n/* weakest: no box, icon + grey text */\n.sl-tag[data-tone=\"handled\"] {\n  padding: 0;\n  font-weight: 400;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  font-variant-numeric: tabular-nums;\n}\n\n/* commands: a monospace chip; the host's markdown code family, else a system stack.\n   Scoped: the checklist hint keeps its own plain .sl-code. */\n.sl-rl .sl-code,\n.sl-ib-block .sl-code {\n  display: inline-block;\n  max-width: 100%;\n  vertical-align: top;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  font-family: var(--dsw-font-markdown-code-font-family, ui-monospace, \"SF Mono\", Menlo, Consolas, monospace);\n  font-size: 11px;\n  line-height: 16px;\n  padding: 1px 5px;\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n  border-radius: 4px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-rl-cmd {\n  display: block;\n  min-width: 0;\n  line-height: 0;\n}\n\n/* file names: base name shown, full path in the title; the dotted underline says \"hover me\" */\n.sl-file {\n  text-decoration: underline dotted var(--dsw-alias-border-l3, #9a9a9a);\n  text-underline-offset: 3px;\n}\n\n.sl-rl-hint {\n  display: block;\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-rl-foot {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  min-height: 24px;\n  padding: 4px 12px 10px;\n  min-width: 0;\n}\n\n.sl-rl-meta {\n  display: flex;\n  min-width: 0;\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  white-space: nowrap;\n}\n\n.sl-rl-who {\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.sl-rl-times {\n  flex: none;\n  font-variant-numeric: tabular-nums;\n}\n\n.sl-rl-acts {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.sl-rl-more {\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  padding: 0 4px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  cursor: pointer;\n  white-space: nowrap;\n}\n\n.sl-rl-more:hover {\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.sl-rl-err {\n  padding: 0 12px 8px;\n}\n\n/* 「已处理 N」: after every open problem; its rows compact and grey */\n.sl-rl-group {\n  position: relative;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  padding: 10px 12px 0;\n  font-size: 11px;\n  line-height: 16px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-rl[data-done=\"true\"] .sl-rl-main {\n  padding-top: 6px;\n  gap: 0;\n}\n\n.sl-rl[data-done=\"true\"] .sl-rl-kind {\n  font-weight: 500;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.sl-rl[data-done=\"true\"] .sl-rl-subj {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-rl[data-done=\"true\"] .sl-rl-foot {\n  padding-top: 0;\n  padding-bottom: 6px;\n}\n\n.sl-rl[data-done=\"true\"] .sl-rl-st {\n  line-height: 18px;\n}\n\n.sl-rl[data-done=\"true\"] .sl-tag {\n  height: 18px;\n}\n\n/* details: a light inset block, 12px between reminders */\n.sl-rl-each {\n  list-style: none;\n  margin: 0 12px 10px;\n  padding: 10px;\n  border-radius: 6px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n}\n\n.sl-rl-one {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n  font-size: 12px;\n  line-height: 18px;\n}\n\n.sl-rl-one-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  font-variant-numeric: tabular-nums;\n}\n\n.sl-rl-one-resp {\n  flex: none;\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n/* 0.2.3 「查看输出」 on the 「第 N 次」 line: the line's 11px, not the detail's 12px */\n.sl-rl-one-head .sl-text-btn {\n  font-size: 11px;\n  line-height: 16px;\n}\n\n.sl-rl-one-sum {\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  overflow-wrap: anywhere;\n}\n\n.sl-rl-each .sl-code {\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  vertical-align: -3px;\n}\n\n.sl-rl-one.is-end {\n  padding-top: 10px;\n  border-top: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n}\n\n.sl-rl-off {\n  padding: 4px 12px 10px;\n  font-size: 12px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-rl-div {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  padding: 6px 12px 2px;\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-rl-div::before,\n.sl-rl-div::after {\n  content: \"\";\n  flex: 1;\n  height: 1px;\n  background: var(--dsw-alias-border-l1, #ececec);\n}\n\n/* ⑥ recently done: one line */\n.sl-done-line {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  width: 100%;\n  border: 0;\n  background: transparent;\n  padding: 8px 12px;\n  text-align: left;\n  font-size: 12px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  cursor: pointer;\n  min-width: 0;\n}\n\n.sl-done-line:hover {\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n.sl-done-n {\n  flex: none;\n  font-weight: 500;\n}\n\n.sl-done-titles {\n  flex: 1 1 0;\n  min-width: 0;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* ---------------------------------------------------------------- reduced motion */\n\n@media (prefers-reduced-motion: reduce) {\n  .sl-refresh-btn[aria-busy=\"true\"] svg {\n    animation: none;\n  }\n\n  .sl-more-btn,\n  .sl-ck-acts {\n    transition: none;\n  }\n}\n\n/* ---------------------------------------------------------------- 0.2.2: failing / error rows\n   (NOTES 「知道了」「在原会话修复」, user 2026-12-05). Red only on the state tag text. */\n\n.sl-fail {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n\n.sl-tag[data-tone=\"fail\"] {\n  border-color: var(--dsw-alias-border-l2, #dcdcdc);\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-state-error-primary, #d23c3c);\n  font-family: var(--dsw-font-markdown-code-font-family, ui-monospace, \"SF Mono\", Menlo, Consolas, monospace);\n  font-weight: 400;\n}\n\n.sl-rl-when {\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  font-variant-numeric: tabular-nums;\n}\n\n/* the whole command / error text, wrapped, at most 3 lines */\n.sl-ib-block .sl-code.is-wrap {\n  display: -webkit-box;\n  -webkit-box-orient: vertical;\n  -webkit-line-clamp: 3;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  text-overflow: clip;\n  font-size: 12px;\n  line-height: 18px;\n  padding: 2px 6px;\n}\n\n.sl-fix {\n  position: relative;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n\n.sl-fix-note {\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-fix-more {\n  position: relative;\n  display: inline-flex;\n}\n\n.sl-fix-menu {\n  top: 26px;\n  right: auto;\n  left: 0;\n}\n\n/* hover preview of 在原会话修复 / 处理: the text that is sent, as is */\n.sl-fix-preview {\n  position: absolute;\n  top: 30px;\n  left: 0;\n  right: 0;\n  z-index: 40;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);\n  padding: 8px 10px 10px;\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-fix-preview-head b {\n  font-weight: 600;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.sl-fix-preview-text {\n  margin: 6px 0 0;\n  max-height: 240px;\n  overflow: auto;\n  padding: 8px;\n  border-radius: 6px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n}\n\n/* the row under an open chip opens its session: 「打开 ↗」 in place of the time on hover */\n.sl-open-hint {\n  display: none;\n  flex: none;\n  font-size: 12px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  white-space: nowrap;\n}\n\n.sl-row[data-opens=\"session\"]:hover .sl-open-hint,\n.sl-row[data-opens=\"session\"]:focus-visible .sl-open-hint {\n  display: inline;\n}\n\n.sl-row[data-opens=\"session\"]:hover .sl-time,\n.sl-row[data-opens=\"session\"]:focus-visible .sl-time {\n  display: none;\n}\n\n.sl-row[data-opens=\"session\"]:hover .sl-title {\n  text-decoration: underline;\n  text-underline-offset: 3px;\n}\n\n/* 「已处理 N」: acknowledged failing / error, grey, until the session's next turn */\n.sl-acked {\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  padding: 6px 0 4px;\n}\n\n.sl-acked .sl-rl-group {\n  padding: 0 12px 2px;\n}\n\n.sl-acked-row {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  width: 100%;\n  border: 0;\n  background: transparent;\n  padding: 4px 12px;\n  text-align: left;\n  font: inherit;\n  cursor: pointer;\n  min-width: 0;\n}\n\n.sl-acked-row:hover {\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n.sl-acked[data-variant=\"row\"] .sl-acked-row {\n  min-height: 46px;\n  justify-content: center;\n}\n\n.sl-acked-l1 {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n  font-size: 13px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-acked-l1 .sl-glyph {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-acked-t {\n  flex: 1;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-acked-tag {\n  flex: none;\n  font-size: 12px;\n  white-space: nowrap;\n  font-variant-numeric: tabular-nums;\n}\n\n.sl-acked-l2 {\n  padding-left: 20px;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-detail-line {\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n/* ---------------------------------------------------------------- 0.2.x: project mode, rules, feedback & rule learning (FR-33, FR-36, FR-38) */\n\n.sl-mode-btn {\n  flex: none;\n  margin-left: auto;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 5px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  padding: 0 6px;\n  font-size: 11px;\n  line-height: 18px;\n  white-space: nowrap;\n  cursor: pointer;\n}\n\n.sl-mode-btn:hover,\n.sl-mode-btn[aria-expanded=\"true\"] {\n  border-color: var(--dsw-alias-border-l3, #9a9a9a);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-mode-picker {\n  margin-top: 6px;\n  padding: 6px 8px;\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n  border-radius: 7px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  min-width: 0;\n}\n\n.sl-mode-opts {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 4px;\n}\n\n.sl-mode-opt {\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 5px;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  padding: 1px 8px;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n  white-space: nowrap;\n}\n\n.sl-mode-opt:hover:not(:disabled) {\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  border-color: var(--dsw-alias-border-l3, #9a9a9a);\n}\n\n.sl-mode-opt[aria-pressed=\"true\"] {\n  border-color: var(--dsw-alias-label-primary, #1f1f1f);\n  background: var(--dsw-alias-bg-layer-3, #ebebeb);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  font-weight: 500;\n}\n\n.sl-mode-opt:disabled {\n  opacity: 0.55;\n  cursor: default;\n}\n\n.sl-mode-hint {\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-rules-wrap {\n  margin-top: 8px;\n  padding-top: 5px;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  min-width: 0;\n}\n\n.sl-rules-bar {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  width: 100%;\n  border: 0;\n  padding: 0;\n  background: transparent;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  text-align: left;\n  cursor: pointer;\n  min-width: 0;\n}\n\n.sl-rules-bar:hover {\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-rules-label {\n  flex: none;\n}\n\n.sl-rules-badge {\n  flex: none;\n  font-size: 11px;\n  line-height: 16px;\n  padding: 0 5px;\n  border-radius: 4px;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  white-space: nowrap;\n}\n\n.sl-rules-bar .sl-chev {\n  margin-left: auto;\n}\n\n.sl-rules-warn {\n  margin-top: 4px;\n  font-size: 11px;\n  line-height: 16px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-rules-drawer {\n  margin-top: 6px;\n  padding: 8px;\n  border-radius: 7px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  min-width: 0;\n}\n\n.sl-rules-sec {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n}\n\n.sl-rules-sec-title {\n  font-size: 11px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-rules-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  font-size: 12px;\n  line-height: 18px;\n  min-width: 0;\n}\n\n.sl-rules-row.is-disabled .sl-rules-text {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  text-decoration: line-through;\n}\n\n.sl-rules-text {\n  flex: 1 1 0;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-rules-acts {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.sl-rules-tag {\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  white-space: nowrap;\n}\n\n.sl-rl-wrong {\n  border: 0;\n  border-radius: 4px;\n  background: transparent;\n  padding: 0 4px;\n  font-size: 11px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  cursor: pointer;\n  white-space: nowrap;\n}\n\n.sl-rl-wrong:hover,\n.sl-rl-wrong[aria-expanded=\"true\"] {\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-wrong-box {\n  margin: 0 12px 10px;\n  padding: 8px 10px;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 7px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n  min-width: 0;\n}\n\n.sl-wrong-head {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-wrong-chips {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 4px;\n}\n\n.sl-wrong-chip {\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 5px;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  padding: 1px 7px;\n  font-size: 11px;\n  line-height: 18px;\n  cursor: pointer;\n  max-width: 100%;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-wrong-chip:hover:not(:disabled) {\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  border-color: var(--dsw-alias-border-l3, #9a9a9a);\n}\n\n.sl-wrong-chip[aria-pressed=\"true\"] {\n  border-color: var(--dsw-alias-label-primary, #1f1f1f);\n  background: var(--dsw-alias-bg-layer-3, #ebebeb);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  font-weight: 500;\n}\n\n.sl-wrong-note {\n  font-size: 12px;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n}\n\n.sl-quick-rules {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  padding-top: 4px;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  min-width: 0;\n}\n\n.sl-quick-title {\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.sl-quick-list {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n}\n\n.sl-quick-btn {\n  display: block;\n  width: 100%;\n  text-align: left;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 6px;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  padding: 4px 8px;\n  font-size: 12px;\n  line-height: 18px;\n  cursor: pointer;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-quick-btn:hover:not(:disabled) {\n  background: var(--dsw-alias-bg-layer-3, #ebebeb);\n  border-color: var(--dsw-alias-border-l3, #9a9a9a);\n}\n\n.sl-quick-btn[data-applied=\"true\"],\n.sl-quick-btn:disabled {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  cursor: default;\n}\n\n.sl-wrong-actions {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.sl-wrong-status {\n  font-size: 11px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n/* Settings page: Rule learning card (FR-38, graphite only) */\n\n.slate-learn-meta {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  min-width: 0;\n}\n\n.slate-learn-line {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 12px;\n  font-size: 12px;\n  min-width: 0;\n}\n\n.slate-learn-val {\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.slate-learn-actions {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 10px;\n}\n\n.slate-learn-head-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n\n.slate-learn-list {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  min-width: 0;\n}\n\n.slate-learn-item {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 10px;\n  font-size: 12px;\n  line-height: 18px;\n  min-width: 0;\n}\n\n.slate-learn-item-main {\n  flex: 1 1 0;\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n\n.slate-learn-item-meta {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 8px;\n  min-width: 0;\n}\n\n.slate-learn-item.is-disabled .slate-learn-item-text {\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  text-decoration: line-through;\n}\n\n.slate-learn-item-text {\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  line-height: 18px;\n}\n\n.slate-learn-item-reason {\n  font-size: 11px;\n  line-height: 15px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.slate-learn-detail-btn {\n  padding: 0;\n  border: 0;\n  background: transparent;\n  font-size: 11px;\n  line-height: 15px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  cursor: pointer;\n}\n\n.slate-learn-detail-btn:hover {\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.slate-learn-tech-detail {\n  margin-top: 2px;\n  padding: 4px 8px;\n  border-radius: 6px;\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n  font-size: 11px;\n  line-height: 16px;\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  word-break: break-word;\n}\n\n.slate-learn-item-acts {\n  flex: none;\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n}\n\n.slate-learn-tag {\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n  white-space: nowrap;\n}\n\n.slate-learn-bugs {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding-top: 6px;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n}\n\n/* Phase 2: 3-state decision model selector box (host CSS tokens only, X5/M5 compliant) */\n.slate-learn-model-box {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  padding: 12px;\n  border-radius: 8px;\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  min-width: 0;\n}\n\n.slate-learn-model-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n\n.slate-learn-pill {\n  font-size: 11px;\n  line-height: 16px;\n  padding: 2px 8px;\n  border-radius: 999px;\n  font-weight: 500;\n  background: var(--dsw-alias-bg-layer-3, #ebebeb);\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.slate-learn-pill.is-success {\n  background: var(--dsw-alias-state-success-tertiary, #ebebeb);\n  color: var(--dsw-alias-state-success-primary, #1f1f1f);\n}\n\n.slate-learn-pill.is-warn {\n  background: var(--dsw-alias-state-warn-tertiary, #ebebeb);\n  color: var(--dsw-alias-state-warn-primary, #1f1f1f);\n}\n\n.slate-learn-env {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  min-width: 0;\n}\n\n.slate-learn-rec-banner {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 8px;\n  padding: 8px 10px;\n  border-radius: 6px;\n  border: 1px solid var(--dsw-alias-state-success-secondary, #dcdcdc);\n  background: var(--dsw-alias-state-success-tertiary, #f5f5f5);\n  font-size: 12px;\n  line-height: 17px;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.slate-learn-rec-text {\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  min-width: 0;\n}\n\n.slate-learn-dot {\n  width: 7px;\n  height: 7px;\n  border-radius: 999px;\n  flex: none;\n  background: var(--dsw-alias-state-success-primary, #1f1f1f);\n}\n\n.slate-learn-cards {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(190px, 100%), 1fr));\n  gap: 8px;\n  min-width: 0;\n}\n\n.slate-learn-opt-card {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  padding: 10px;\n  text-align: left;\n  border-radius: 7px;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  cursor: pointer;\n  min-width: 0;\n}\n\n.slate-learn-opt-card:hover:not(:disabled) {\n  background: var(--dsw-alias-card-fill-hover, #f5f5f5);\n}\n\n.slate-learn-opt-card[data-active=\"true\"] {\n  border-color: var(--dsw-alias-border-selected, #1f1f1f);\n  box-shadow: inset 0 0 0 1px var(--dsw-alias-border-selected, #1f1f1f);\n}\n\n.slate-learn-opt-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 6px;\n  min-width: 0;\n}\n\n.slate-learn-opt-title {\n  font-size: 12px;\n  font-weight: 600;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.slate-learn-opt-mono {\n  font-size: 11px;\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.slate-learn-opt-desc {\n  font-size: 11px;\n  line-height: 15px;\n  color: var(--dsw-alias-label-tertiary, #8a8a8a);\n}\n\n.slate-learn-badge {\n  font-size: 11px;\n  line-height: 15px;\n  padding: 1px 6px;\n  border-radius: 4px;\n  font-weight: 500;\n  max-width: 100%;\n  white-space: normal;\n  background: var(--dsw-alias-bg-layer-3, #ebebeb);\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.slate-learn-badge.is-success {\n  background: var(--dsw-alias-state-success-tertiary, #ebebeb);\n  color: var(--dsw-alias-state-success-primary, #1f1f1f);\n}\n\n.slate-learn-badge.is-warn {\n  background: var(--dsw-alias-state-warn-tertiary, #ebebeb);\n  color: var(--dsw-alias-state-warn-primary, #1f1f1f);\n}\n\n.slate-learn-fallback-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 8px;\n  padding: 9px 10px;\n  border-radius: 6px;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n}\n\n.slate-learn-fallback-copy {\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n  min-width: 0;\n}\n\n.slate-learn-warn-box {\n  padding: 8px 10px;\n  border-radius: 6px;\n  border: 1px solid var(--dsw-alias-state-warn-secondary, #dcdcdc);\n  background: var(--dsw-alias-state-warn-tertiary, #f5f5f5);\n  font-size: 12px;\n  line-height: 17px;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.slate-learn-setup-row {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 8px;\n}\n\n.slate-learn-btn-sm {\n  font-size: 12px;\n  padding: 4px 10px;\n}\n\n.slate-learn-assist-hint {\n  padding: 8px 10px;\n  border-radius: 6px;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  font-size: 12px;\n  line-height: 17px;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.slate-learn-assist-hint.is-warn {\n  border-color: var(--dsw-alias-state-warn-secondary, #dcdcdc);\n  background: var(--dsw-alias-state-warn-tertiary, #f5f5f5);\n}\n\n.slate-learn-manual {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  padding: 10px 12px;\n  border-radius: 7px;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  min-width: 0;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.slate-learn-manual-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 6px;\n}\n\n.slate-learn-manual-grid {\n  display: grid;\n  grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr));\n  gap: 8px;\n  min-width: 0;\n}\n\n.slate-learn-input-wrap {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  min-width: 0;\n}\n\n.slate-learn-input-full {\n  grid-column: 1 / -1;\n}\n\n.slate-learn-input {\n  width: 100%;\n  box-sizing: border-box;\n  padding: 5px 8px;\n  border-radius: 6px;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 12px;\n}\n\n.slate-learn-manual-foot {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: wrap;\n  gap: 8px;\n  min-width: 0;\n}\n\n.slate-learn-manual-btns {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 8px;\n  min-width: 0;\n  max-width: 100%;\n}\n\n.slate-learn-conf {\n  font-size: 11px;\n  line-height: 15px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n/* Decision-model assist dialog (aligned with DSH-Mem0 modal; host tokens only) */\n.slate-modal-bg {\n  position: fixed;\n  inset: 0;\n  box-sizing: border-box;\n  font-family: var(--dsw-font-family, -apple-system, BlinkMacSystemFont, \"PingFang SC\", sans-serif);\n  overflow-wrap: anywhere;\n  background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.35));\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 16px;\n  z-index: 1200;\n}\n\n.slate-modal-bg *,\n.slate-modal-bg *::before,\n.slate-modal-bg *::after {\n  box-sizing: border-box;\n}\n\n.slate-modal {\n  width: min(480px, 92vw);\n  max-height: 88vh;\n  overflow-y: auto;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 14px;\n  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.22);\n  padding: 18px;\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  font-size: 13px;\n}\n\n.slate-modal-title {\n  margin: 0;\n  font-size: 15px;\n  font-weight: 600;\n  line-height: 21px;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.slate-modal-intro {\n  margin: 0;\n  font-size: 12px;\n  line-height: 18px;\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n.slate-modal-field {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  min-width: 0;\n}\n\n.slate-select {\n  width: 100%;\n  box-sizing: border-box;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  border-radius: 8px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  padding: 7px 9px;\n  font: inherit;\n  font-size: 12px;\n  line-height: 18px;\n  outline: none;\n}\n\n.slate-select:focus {\n  border-color: var(--dsw-alias-border-selected, #1f1f1f);\n}\n\n.slate-select:disabled {\n  opacity: 0.6;\n  cursor: default;\n}\n\n.slate-assist-prompt {\n  margin: 0;\n  padding: 8px 10px;\n  max-height: 132px;\n  overflow-y: auto;\n  border-radius: 8px;\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-secondary, #5c5c5c);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 11px;\n  line-height: 16px;\n  white-space: pre-wrap;\n  word-break: break-word;\n}\n\n.slate-modal-actions {\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  flex-wrap: wrap;\n  gap: 8px;\n  margin-top: 2px;\n}\n\n/* Settings page: dot of the floating save bar (layout in dock.css), colours as DSH-Mem0's .mem0-dot. */\n.slate-savebar-dot {\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  flex: none;\n  background: var(--dsw-alias-state-success-primary);\n  box-shadow: 0 0 0 3px var(--dsw-alias-state-success-tertiary);\n}\n.slate-savebar-dot[data-tone=\"warn\"] {\n  background: var(--dsw-alias-state-warn-primary);\n  box-shadow: 0 0 0 3px var(--dsw-alias-state-warn-tertiary);\n}\n.slate-savebar-dot[data-tone=\"error\"] {\n  background: var(--dsw-alias-state-error-primary);\n  box-shadow: 0 0 0 3px var(--dsw-alias-state-warn-tertiary);\n}\n\n/* ---- 0.3.0 M1 Status bar 4-tab overlay, 4s handoff toast, and full-doc modal ---- */\n\n.slate-dock-wrap[data-overlay-open=\"true\"] .slate-dock-card {\n  display: none;\n}\n\n.sl-handoff-toast {\n  position: absolute;\n  left: 0;\n  bottom: calc(100% + 6px);\n  z-index: 65;\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  max-width: min(360px, 85vw);\n  padding: 5px 11px;\n  border-radius: 999px;\n  border: 1px solid var(--dsw-alias-border-l2, #d4d4d4);\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  box-shadow: var(--dsw-elevation-soft, 0 4px 14px rgba(0, 0, 0, 0.14));\n  font: inherit;\n  font-size: 11px;\n  font-weight: 500;\n  line-height: 1.4;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  cursor: pointer;\n  animation: sl-ov-fade-in 0.18s ease;\n}\n\n.sl-handoff-toast:hover {\n  border-color: var(--dsw-alias-border-l3, #a3a3a3);\n}\n\n.sl-handoff-toast-mark {\n  color: var(--dsw-alias-state-success-primary);\n  font-weight: 700;\n  flex: none;\n}\n\n.sl-handoff-toast-text {\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n@keyframes sl-ov-fade-in {\n  from { opacity: 0; transform: translateY(3px); }\n  to { opacity: 1; transform: translateY(0); }\n}\n\n.sl-ov-card {\n  z-index: 80;\n  box-sizing: border-box;\n  width: min(440px, calc(100vw - 24px));\n  max-height: min(560px, calc(100vh - 96px));\n  display: flex;\n  flex-direction: column;\n  border: 1px solid var(--dsw-alias-border-l2, #d4d4d4);\n  border-radius: 12px;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  box-shadow: var(--dsw-elevation-prominent, 0 12px 32px rgba(0, 0, 0, 0.18));\n  font: inherit;\n  font-size: 13px;\n  line-height: 1.5;\n  overflow: hidden;\n  overflow-wrap: anywhere;\n  text-align: left;\n}\n\n.sl-ov-card.is-fallback {\n  position: absolute;\n  left: 0;\n  bottom: calc(100% + 8px);\n}\n\n.sl-ov-card *,\n.sl-ov-card *::before,\n.sl-ov-card *::after,\n.sl-ov-modal *,\n.sl-ov-modal *::before,\n.sl-ov-modal *::after {\n  box-sizing: border-box;\n}\n\n.sl-ov-top {\n  flex: none;\n  padding: 12px 14px 10px;\n  border-bottom: 1px solid var(--dsw-alias-border-l1, #ececec);\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n\n.sl-ov-head-top {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  min-width: 0;\n}\n\n.sl-ov-head-meta {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  min-width: 0;\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary, #737373);\n}\n\n.sl-ov-proj-name {\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  font-weight: 600;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  max-width: 160px;\n}\n\n.sl-ov-proj-select {\n  font: inherit;\n  font-size: 11px;\n  font-weight: 600;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  border: 1px solid var(--dsw-alias-border-l2, #d4d4d4);\n  border-radius: 6px;\n  padding: 2px 6px;\n  max-width: 165px;\n}\n\n.sl-ov-head-right {\n  display: inline-flex;\n  align-items: center;\n  gap: 8px;\n  flex: none;\n}\n\n.sl-ov-close-x {\n  border: 0;\n  background: transparent;\n  color: var(--dsw-alias-label-tertiary, #737373);\n  font: inherit;\n  font-size: 16px;\n  line-height: 1;\n  padding: 2px 4px;\n  border-radius: 4px;\n  cursor: pointer;\n}\n\n.sl-ov-close-x:hover {\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n.sl-ov-head-title {\n  font-size: 14px;\n  font-weight: 600;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ov-head-title.is-calm {\n  color: var(--dsw-alias-label-secondary, #525252);\n}\n\n.sl-ov-banner {\n  margin-top: 4px;\n  padding: 5px 8px;\n  border-radius: 7px;\n  font-size: 11px;\n  line-height: 1.4;\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ov-banner.is-ok {\n  border-color: var(--dsw-alias-state-success-primary);\n  background: var(--dsw-alias-state-success-tertiary);\n}\n\n.sl-ov-banner.is-warn {\n  border-color: var(--dsw-alias-state-warn-primary);\n  background: var(--dsw-alias-state-warn-tertiary);\n}\n\n.sl-ov-banner.is-error {\n  border-color: var(--dsw-alias-state-error-primary);\n  color: var(--dsw-alias-state-error-primary);\n}\n\n.sl-ov-tabs {\n  flex: none;\n  display: grid;\n  grid-template-columns: repeat(4, minmax(0, 1fr));\n  gap: 4px;\n  padding: 6px 10px;\n  border-bottom: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n.sl-ov-tab {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 5px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--dsw-alias-label-secondary, #525252);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  line-height: 1.3;\n  padding: 5px 6px;\n  border-radius: 7px;\n  cursor: pointer;\n  white-space: nowrap;\n  min-width: 0;\n}\n\n.sl-ov-tab:hover {\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ov-tab.is-on {\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  border-color: var(--dsw-alias-border-l2, #d4d4d4);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  font-weight: 600;\n}\n\n.sl-ov-tab-cnt {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  min-width: 16px;\n  height: 16px;\n  padding: 0 4px;\n  border-radius: 999px;\n  font-size: 10px;\n  font-weight: 600;\n  background: var(--dsw-alias-bg-layer-3, #e5e5e5);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ov-body {\n  flex: 1;\n  min-height: 0;\n  overflow-y: auto;\n  padding: 10px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n.sl-ov-mod-card {\n  border: 1px solid var(--dsw-alias-border-l2, #d4d4d4);\n  border-radius: 10px;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  padding: 10px 12px;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.sl-ov-mod-card.is-highlight {\n  border-color: var(--dsw-alias-state-success-primary);\n}\n\n.sl-ov-mod-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.sl-ov-mod-title {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 12px;\n  font-weight: 600;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ov-mod-stat {\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary, #737373);\n}\n\n.sl-ov-ico {\n  width: 7px;\n  height: 7px;\n  border-radius: 2px;\n  background: var(--dsw-alias-label-tertiary, #737373);\n  flex: none;\n}\n\n.sl-ov-ico.is-ok {\n  background: var(--dsw-alias-state-success-primary);\n}\n\n.sl-ov-ico.is-warn {\n  background: var(--dsw-alias-state-warn-primary);\n}\n\n.sl-ov-row {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  padding-top: 7px;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n}\n\n.sl-ov-row.is-muted {\n  opacity: 0.6;\n}\n\n.sl-ov-row-top {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.sl-ov-row-title {\n  font-size: 12px;\n  font-weight: 500;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  min-width: 0;\n  overflow-wrap: anywhere;\n}\n\n.sl-ov-row-sub {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  flex-wrap: wrap;\n  font-size: 11px;\n  color: var(--dsw-alias-label-tertiary, #737373);\n}\n\n.sl-ov-inline-acts {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n}\n\n.sl-ov-acts {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.sl-ov-badge {\n  display: inline-flex;\n  align-items: center;\n  padding: 1px 6px;\n  border-radius: 5px;\n  font-size: 10px;\n  font-weight: 500;\n  line-height: 1.5;\n  white-space: nowrap;\n  flex: none;\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-secondary, #525252);\n}\n\n.sl-ov-badge.is-ok {\n  border-color: var(--dsw-alias-state-success-primary);\n  background: var(--dsw-alias-state-success-tertiary);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ov-badge.is-warn {\n  border-color: var(--dsw-alias-state-warn-primary);\n  background: var(--dsw-alias-state-warn-tertiary);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ov-btn {\n  border: 1px solid var(--dsw-alias-border-l2, #d4d4d4);\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  border-radius: 6px;\n  padding: 3px 9px;\n  font: inherit;\n  font-size: 11px;\n  font-weight: 500;\n  line-height: 1.45;\n  cursor: pointer;\n  white-space: nowrap;\n}\n\n.sl-ov-btn:hover:not(:disabled) {\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n.sl-ov-btn.is-pri {\n  background: var(--dsw-alias-label-primary, #1f1f1f);\n  border-color: var(--dsw-alias-label-primary, #1f1f1f);\n  color: var(--dsw-alias-bg-layer-1, #ffffff);\n}\n\n.sl-ov-btn.is-pri:hover:not(:disabled) {\n  opacity: 0.88;\n}\n\n.sl-ov-btn:disabled {\n  opacity: 0.5;\n  cursor: default;\n}\n\n.sl-ov-link {\n  border: 0;\n  background: transparent;\n  padding: 0;\n  font: inherit;\n  font-size: 11px;\n  color: var(--dsw-alias-label-secondary, #525252);\n  text-decoration: underline;\n  cursor: pointer;\n  white-space: nowrap;\n}\n\n.sl-ov-link:hover:not(:disabled) {\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ov-code {\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 11px;\n  padding: 1px 4px;\n  border-radius: 4px;\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ov-detail-box {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  padding: 7px 9px;\n  border-radius: 7px;\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n.sl-ov-diff-line {\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 11px;\n  line-height: 1.45;\n  padding: 2px 6px;\n  border-radius: 4px;\n  overflow-wrap: anywhere;\n}\n\n.sl-ov-diff-line.is-del {\n  background: var(--dsw-alias-file-diff-deleted-bg);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  border-left: 3px solid var(--dsw-alias-state-error-primary);\n}\n\n.sl-ov-diff-line.is-add {\n  background: var(--dsw-alias-file-diff-added-bg);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  border-left: 3px solid var(--dsw-alias-state-success-primary);\n}\n\n.sl-ov-quote {\n  font-size: 11px;\n  line-height: 1.45;\n  color: var(--dsw-alias-label-secondary, #525252);\n  padding: 4px 7px;\n  border-left: 2px solid var(--dsw-alias-border-l3, #a3a3a3);\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  border-radius: 0 5px 5px 0;\n  overflow-wrap: anywhere;\n}\n\n.sl-ov-conflict-box {\n  display: flex;\n  flex-direction: column;\n  gap: 6px;\n  padding: 7px 9px;\n  border-radius: 7px;\n  border: 1px solid var(--dsw-alias-state-warn-primary);\n  background: var(--dsw-alias-state-warn-tertiary);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  font-size: 11px;\n}\n\n.sl-ov-handoff-item {\n  display: flex;\n  align-items: flex-start;\n  gap: 6px;\n  font-size: 11px;\n  line-height: 1.45;\n}\n\n.sl-ov-handoff-text {\n  color: var(--dsw-alias-label-secondary, #525252);\n  min-width: 0;\n  overflow-wrap: anywhere;\n}\n\n.sl-ov-jump {\n  width: 100%;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  border: 0;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: transparent;\n  padding: 7px 0 2px;\n  font: inherit;\n  text-align: left;\n  cursor: pointer;\n}\n\n.sl-ov-jump:hover .sl-ov-row-title {\n  text-decoration: underline;\n}\n\n.sl-ov-row.sl-ov-docs-mode {\n  gap: 10px;\n  padding-top: 8px;\n}\n\n.sl-ov-docs-mode .sl-ov-row-sub,\n.sl-ov-docs-mode-desc {\n  justify-content: flex-start;\n  text-align: left;\n  width: 100%;\n}\n\n.sl-ov-auto-row {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  width: 100%;\n  box-sizing: border-box;\n  margin: 0;\n  padding: 0;\n}\n\n.sl-ov-label {\n  display: block;\n  margin: 0;\n  padding: 0;\n  font-size: 11px;\n  line-height: 1.4;\n  font-weight: 500;\n  text-align: left;\n  color: var(--dsw-alias-label-secondary, #525252);\n}\n\n.sl-ov-seg {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 6px;\n  width: 100%;\n  box-sizing: border-box;\n  margin: 0;\n  padding: 0;\n}\n\n.sl-ov-seg-btn {\n  box-sizing: border-box;\n  min-width: 0;\n  border: 1px solid var(--dsw-alias-border-l2, #d4d4d4);\n  background: transparent;\n  color: var(--dsw-alias-label-secondary, #525252);\n  border-radius: 7px;\n  padding: 5px 8px;\n  font: inherit;\n  font-size: 11px;\n  line-height: 1.35;\n  cursor: pointer;\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  text-align: center;\n}\n\n.sl-ov-seg-btn.is-on {\n  border-color: var(--dsw-alias-label-primary, #1f1f1f);\n  background: var(--dsw-alias-bg-layer-3, #e5e5e5);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  font-weight: 600;\n}\n\n.sl-ov-docs-mode .sl-ov-acts {\n  gap: 8px;\n  margin-top: 2px;\n  padding: 0;\n}\n\n.sl-ov-rule-row {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 8px;\n  padding-top: 7px;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n}\n\n.sl-ov-rule-row.is-off {\n  opacity: 0.6;\n}\n\n.sl-ov-rule-main {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n}\n\n.sl-ov-add-rule {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  padding-top: 7px;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n}\n\n.sl-ov-input {\n  flex: 1;\n  min-width: 0;\n  font: inherit;\n  font-size: 11px;\n  padding: 5px 8px;\n  border-radius: 6px;\n  border: 1px solid var(--dsw-alias-border-l2, #d4d4d4);\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ov-eco-row {\n  display: grid;\n  grid-template-columns: 76px minmax(0, 1fr);\n  gap: 8px;\n  padding-top: 6px;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  font-size: 11px;\n}\n\n.sl-ov-eco-k {\n  color: var(--dsw-alias-label-tertiary, #737373);\n  font-weight: 500;\n}\n\n.sl-ov-eco-v {\n  color: var(--dsw-alias-label-secondary, #525252);\n  overflow-wrap: anywhere;\n}\n\n.sl-ov-empty {\n  padding: 10px 4px;\n  font-size: 12px;\n  color: var(--dsw-alias-label-tertiary, #737373);\n  text-align: center;\n}\n\n.sl-ov-foot {\n  flex: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 8px 12px;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n}\n\n/* ---- Full-doc preview modal ---- */\n\n.sl-ov-modal-backdrop {\n  position: fixed;\n  inset: 0;\n  z-index: 1200;\n  box-sizing: border-box;\n  background: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.45));\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 16px;\n}\n\n.sl-ov-modal {\n  width: min(620px, 100%);\n  max-height: min(640px, 88vh);\n  display: flex;\n  flex-direction: column;\n  border: 1px solid var(--dsw-alias-border-l2, #d4d4d4);\n  border-radius: 12px;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  box-shadow: var(--dsw-elevation-prominent, 0 16px 40px rgba(0, 0, 0, 0.25));\n  overflow: hidden;\n  font: inherit;\n  font-size: 13px;\n}\n\n.sl-ov-modal-head {\n  flex: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 12px 16px;\n  border-bottom: 1px solid var(--dsw-alias-border-l1, #ececec);\n}\n\n.sl-ov-modal-title {\n  margin: 0;\n  font-size: 14px;\n  font-weight: 600;\n}\n\n.sl-ov-modal-tabs {\n  flex: none;\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  flex-wrap: wrap;\n  padding: 10px 16px;\n  border-bottom: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n.sl-ov-pill-cnt {\n  margin-left: 4px;\n  font-size: 10px;\n  opacity: 0.75;\n}\n\n.sl-ov-modal-body {\n  flex: 1;\n  min-height: 0;\n  overflow-y: auto;\n  padding: 14px 16px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.sl-ov-meta-box {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  padding: 9px 11px;\n  border-radius: 8px;\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  font-size: 12px;\n}\n\n.sl-ov-meta-row {\n  display: flex;\n  align-items: baseline;\n  gap: 6px;\n  flex-wrap: wrap;\n}\n\n.sl-ov-doc-list {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.sl-ov-doc-item {\n  padding: 9px 11px;\n  border-radius: 8px;\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n\n.sl-ov-doc-item.is-superseded {\n  opacity: 0.6;\n}\n\n.sl-ov-doc-item.is-superseded .sl-ov-doc-text {\n  text-decoration: line-through;\n}\n\n.sl-ov-doc-item-top {\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.sl-ov-doc-text {\n  font-size: 12px;\n  line-height: 1.5;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  overflow-wrap: anywhere;\n}\n\n.sl-ov-ext-card {\n  border-color: var(--dsw-alias-state-warn-primary);\n}\n\n.sl-ov-path-list {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 5px;\n  margin-top: 2px;\n}\n\n.sl-ov-init-steps {\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n\n.sl-ov-init-opt {\n  display: flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 12px;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  cursor: pointer;\n}\n\n.sl-ov-init-section-list {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n}\n\n.sl-ov-init-pre {\n  margin: 4px 0 0;\n  padding: 8px 10px;\n  border-radius: 6px;\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  font-size: 11px;\n  line-height: 1.45;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  max-height: 140px;\n  overflow-y: auto;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ov-modal-foot {\n  flex: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 10px 16px;\n  border-top: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n}\n\n.sl-ov-archive-pre {\n  margin: 0;\n  padding: 10px 12px;\n  border-radius: 6px;\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;\n  font-size: 11px;\n  line-height: 1.5;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ov-stat-grid {\n  display: grid;\n  grid-template-columns: repeat(3, minmax(0, 1fr));\n  gap: 6px;\n  margin-top: 4px;\n}\n\n.sl-ov-stat-cell {\n  padding: 6px 8px;\n  border-radius: 6px;\n  border: 1px solid var(--dsw-alias-border-l1, #ececec);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.sl-ov-stat-num {\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n}\n\n.sl-ov-stat-lbl {\n  font-size: 10.5px;\n  color: var(--dsw-alias-label-secondary, #666);\n}\n\n/* ---- 0.3.2: v3 Single-Layer Invisible Project Ledger, Recap Capsule, Strata Drawer & Export Modal ---- */\n\n.sl-v3-pop,\n.sl-v3-recap-cap,\n.sl-v3-modal-backdrop {\n  --sl-bg-surface: var(--dsw-alias-bg-layer-1, #ffffff);\n  --sl-bg-subtle: var(--dsw-alias-bg-layer-2, #f4f4f5);\n  --sl-bg-hover: var(--dsw-alias-bg-layer-3, #efeff1);\n  --sl-bg-mask: var(--dsw-alias-bg-mask-1, rgba(18, 18, 20, 0.36));\n  --sl-text-1: var(--dsw-alias-label-primary, #18181b);\n  --sl-text-2: var(--dsw-alias-label-secondary, #52525b);\n  --sl-text-3: var(--dsw-alias-label-tertiary, #8c8c96);\n  --sl-line-1: var(--dsw-alias-border-l1, rgba(24, 24, 27, 0.07));\n  --sl-line-2: var(--dsw-alias-border-l2, rgba(24, 24, 27, 0.12));\n  --sl-pri-bg: var(--dsw-alias-label-primary, #18181b);\n  --sl-pri-fg: var(--dsw-alias-bg-layer-1, #ffffff);\n  --sl-red: var(--dsw-alias-state-error-primary, #d14343);\n  --sl-red-soft: rgba(209, 67, 67, 0.1);\n  --sl-shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.04);\n  --sl-shadow-pop: 0 14px 40px rgba(0, 0, 0, 0.11), 0 2px 8px rgba(0, 0, 0, 0.05);\n  --sl-shadow-modal: 0 22px 54px rgba(0, 0, 0, 0.18);\n  font-family: var(--dsw-font-family, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif);\n  font-size: 13px;\n  line-height: 1.5;\n  color: var(--sl-text-1);\n  box-sizing: border-box;\n  overflow-wrap: anywhere;\n  word-break: normal;\n}\n\nbody[data-ds-dark-theme] .sl-v3-pop,\nbody[data-ds-dark-theme] .sl-v3-recap-cap,\nbody[data-ds-dark-theme] .sl-v3-modal-backdrop {\n  --sl-bg-surface: var(--dsw-alias-bg-layer-1, #1c1c1f);\n  --sl-bg-subtle: var(--dsw-alias-bg-layer-2, #242428);\n  --sl-bg-hover: var(--dsw-alias-bg-layer-3, #2b2b30);\n  --sl-bg-mask: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.6));\n  --sl-text-1: var(--dsw-alias-label-primary, #ececf0);\n  --sl-text-2: var(--dsw-alias-label-secondary, #a1a1aa);\n  --sl-text-3: var(--dsw-alias-label-tertiary, #71717a);\n  --sl-line-1: var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.07));\n  --sl-line-2: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.13));\n  --sl-pri-bg: var(--dsw-alias-label-primary, #ececf0);\n  --sl-pri-fg: var(--dsw-alias-bg-layer-1, #141416);\n  --sl-red: var(--dsw-alias-state-error-primary, #ef6b6b);\n  --sl-red-soft: rgba(239, 107, 107, 0.14);\n  --sl-shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.25);\n  --sl-shadow-pop: 0 18px 48px rgba(0, 0, 0, 0.5), 0 2px 10px rgba(0, 0, 0, 0.25);\n  --sl-shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.62);\n}\n\n.sl-v3-pop *,\n.sl-v3-recap-cap *,\n.sl-v3-modal-backdrop * {\n  box-sizing: border-box;\n}\n\n.sl-v3-pop button,\n.sl-v3-pop input,\n.sl-v3-pop select,\n.sl-v3-recap-cap button,\n.sl-v3-modal-backdrop button {\n  font-family: inherit;\n}\n\n.sl-v3-pop :focus-visible,\n.sl-v3-recap-cap :focus-visible,\n.sl-v3-modal-backdrop :focus-visible {\n  outline: 2px solid var(--dsw-alias-border-l3, #9a9a9a);\n  outline-offset: -2px;\n}\n\n.sl-v3-pop {\n  position: fixed;\n  z-index: 1120;\n  width: min(490px, calc(100vw - 24px));\n  max-height: min(525px, calc(100vh - 140px));\n  display: flex;\n  flex-direction: column;\n  background: var(--sl-bg-surface);\n  border: 1px solid var(--sl-line-2);\n  border-radius: 14px;\n  box-shadow: var(--sl-shadow-pop);\n  overflow: hidden;\n}\n\n.sl-v3-pop-top {\n  flex: none;\n  min-height: 44px;\n  padding: 4px 12px 4px 14px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  border-bottom: 1px solid var(--sl-line-1);\n}\n\n.sl-v3-proj-select {\n  appearance: none;\n  -webkit-appearance: none;\n  max-width: 260px;\n  min-width: 0;\n  border: 0;\n  background: transparent;\n  color: var(--sl-text-1);\n  font-size: 13.5px;\n  font-weight: 600;\n  padding: 4px 20px 4px 4px;\n  border-radius: 6px;\n  cursor: pointer;\n  outline: none;\n  text-overflow: ellipsis;\n  background-image: linear-gradient(45deg, transparent 50%, var(--sl-text-3) 50%),\n    linear-gradient(135deg, var(--sl-text-3) 50%, transparent 50%);\n  background-position: calc(100% - 10px) 52%, calc(100% - 5px) 52%;\n  background-size: 5px 5px, 5px 5px;\n  background-repeat: no-repeat;\n}\n\n.sl-v3-proj-select:hover,\n.sl-v3-proj-select:focus-visible {\n  background-color: var(--sl-bg-subtle);\n}\n\n.sl-v3-pop-top-right {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex: none;\n}\n\n.sl-v3-ghost-btn {\n  border: 0;\n  background: transparent;\n  color: var(--sl-text-2);\n  font-size: 12px;\n  font-weight: 500;\n  padding: 4px 9px;\n  border-radius: 6px;\n  cursor: pointer;\n  white-space: nowrap;\n}\n\n.sl-v3-ghost-btn:hover {\n  background: var(--sl-bg-subtle);\n  color: var(--sl-text-1);\n}\n\n.sl-v3-close-x {\n  border: 0;\n  background: transparent;\n  color: var(--sl-text-3);\n  font-size: 16px;\n  line-height: 1;\n  width: 26px;\n  height: 26px;\n  border-radius: 6px;\n  cursor: pointer;\n  display: inline-grid;\n  place-items: center;\n}\n\n.sl-v3-close-x:hover {\n  background: var(--sl-bg-subtle);\n  color: var(--sl-text-1);\n}\n\n.sl-v3-jump-strip {\n  flex: none;\n  padding: 8px 14px;\n  background: var(--sl-bg-subtle);\n  border-bottom: 1px solid var(--sl-line-1);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  font-size: 12px;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-jump-left {\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  min-width: 0;\n}\n\n.sl-v3-jump-dot,\n.sl-v3-recap-dot {\n  width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--sl-pri-bg);\n  flex: none;\n}\n\n.sl-v3-mini-btn {\n  border: 1px solid var(--sl-line-2);\n  background: var(--sl-bg-surface);\n  color: var(--sl-text-1);\n  border-radius: 6px;\n  padding: 3px 9px;\n  font-size: 11.5px;\n  font-weight: 500;\n  cursor: pointer;\n  white-space: nowrap;\n}\n\n.sl-v3-mini-btn:hover {\n  background: var(--sl-bg-hover);\n}\n\n.sl-v3-mini-btn.is-pri {\n  background: var(--sl-pri-bg);\n  border-color: var(--sl-pri-bg);\n  color: var(--sl-pri-fg);\n}\n\n.sl-v3-mini-btn:disabled {\n  opacity: 0.55;\n  cursor: default;\n}\n\n.sl-v3-pop-body {\n  flex: 1;\n  min-height: 0;\n  overflow-y: auto;\n  padding: 11px 16px 12px;\n  display: flex;\n  flex-direction: column;\n  gap: 13px;\n}\n\n.sl-v3-sec {\n  display: flex;\n  flex-direction: column;\n}\n\n.sl-v3-sec-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 5px;\n}\n\n.sl-v3-sec-title {\n  font-size: 11.5px;\n  font-weight: 600;\n  color: var(--sl-text-3);\n}\n\n.sl-v3-sec-action {\n  border: 0;\n  background: transparent;\n  padding: 0;\n  font-size: 11.5px;\n  color: var(--sl-text-2);\n  cursor: pointer;\n}\n\n.sl-v3-sec-action:hover {\n  color: var(--sl-text-1);\n  text-decoration: underline;\n}\n\n.sl-v3-recap-box {\n  padding: 8px 11px;\n  border-radius: 8px;\n  background: var(--sl-bg-subtle);\n  font-size: 12.5px;\n  line-height: 1.55;\n  color: var(--sl-text-1);\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.sl-v3-recap-muted {\n  font-size: 12px;\n  color: var(--sl-text-2);\n}\n\n.sl-v3-mem-row {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 33px;\n  padding: 4px 4px 4px 6px;\n  border-bottom: 1px solid var(--sl-line-1);\n  border-radius: 5px;\n  transition: background 0.12s ease;\n}\n\n.sl-v3-mem-row:hover,\n.sl-v3-mem-row:focus-within {\n  background: var(--sl-bg-subtle);\n}\n\n.sl-v3-mem-dot {\n  width: 5px;\n  height: 5px;\n  border-radius: 50%;\n  flex: none;\n  background: transparent;\n}\n\n.sl-v3-mem-row.is-veto .sl-v3-mem-dot {\n  background: var(--sl-red);\n}\n\n.sl-v3-mem-text {\n  flex: 1;\n  min-width: 0;\n  font-size: 12.5px;\n  color: var(--sl-text-1);\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.sl-v3-mem-global-tag {\n  flex: none;\n  font-size: 11px;\n  color: var(--sl-text-3);\n  white-space: nowrap;\n}\n\n.sl-v3-mem-row:hover .sl-v3-mem-global-tag,\n.sl-v3-mem-row:focus-within .sl-v3-mem-global-tag {\n  display: none;\n}\n\n.sl-v3-mem-acts {\n  display: none;\n  align-items: center;\n  gap: 4px;\n  flex: none;\n}\n\n.sl-v3-mem-row:hover .sl-v3-mem-acts,\n.sl-v3-mem-row:focus-within .sl-v3-mem-acts {\n  display: inline-flex;\n}\n\n@media (hover: none) {\n  .sl-v3-mem-acts {\n    display: inline-flex;\n  }\n  .sl-v3-mem-global-tag {\n    display: none;\n  }\n}\n\n.sl-v3-row-act {\n  border: 0;\n  background: transparent;\n  padding: 2px 5px;\n  font-size: 11px;\n  color: var(--sl-text-2);\n  cursor: pointer;\n  border-radius: 4px;\n  white-space: nowrap;\n}\n\n.sl-v3-row-act:hover {\n  background: var(--sl-bg-surface);\n  color: var(--sl-text-1);\n}\n\n.sl-v3-row-del {\n  border: 0;\n  background: transparent;\n  padding: 0 5px;\n  font-size: 14px;\n  line-height: 1;\n  color: var(--sl-text-3);\n  cursor: pointer;\n  border-radius: 4px;\n}\n\n.sl-v3-row-del:hover {\n  color: var(--sl-red);\n  background: var(--sl-red-soft);\n}\n\n.sl-v3-add-form {\n  margin-top: 6px;\n}\n\n.sl-v3-add-input {\n  width: 100%;\n  border: 0;\n  background: var(--sl-bg-subtle);\n  color: var(--sl-text-1);\n  border-radius: 7px;\n  padding: 6px 10px;\n  font-size: 12px;\n  outline: none;\n}\n\n.sl-v3-add-input::placeholder {\n  color: var(--sl-text-3);\n}\n\n.sl-v3-add-input:focus {\n  background: var(--sl-bg-surface);\n  box-shadow: 0 0 0 1px var(--sl-line-2);\n}\n\n.sl-v3-todo-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 30px;\n  padding: 3px 4px;\n  border-bottom: 1px solid var(--sl-line-1);\n  cursor: pointer;\n  font-size: 12.5px;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-todo-row input[type=\"checkbox\"] {\n  margin: 0;\n  accent-color: var(--sl-text-1);\n  cursor: pointer;\n  flex: none;\n}\n\n.sl-v3-todo-row.is-done span {\n  color: var(--sl-text-3);\n  text-decoration: line-through;\n}\n\n.sl-v3-todo-add-trigger {\n  align-self: flex-start;\n  border: 0;\n  background: transparent;\n  padding: 5px 4px 1px;\n  font-size: 12px;\n  color: var(--sl-text-3);\n  cursor: pointer;\n}\n\n.sl-v3-todo-add-trigger:hover {\n  color: var(--sl-text-1);\n}\n\n.sl-v3-empty-hint {\n  font-size: 12px;\n  color: var(--sl-text-3);\n  padding: 2px 4px;\n}\n\n.sl-v3-undo-strip {\n  flex: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 7px 14px;\n  background: var(--sl-pri-bg);\n  color: var(--sl-pri-fg);\n  font-size: 11.5px;\n}\n\n.sl-v3-undo-btn {\n  border: 0;\n  background: transparent;\n  color: inherit;\n  font-size: 11.5px;\n  font-weight: 600;\n  text-decoration: underline;\n  text-underline-offset: 2px;\n  cursor: pointer;\n  flex: none;\n}\n\n.sl-v3-pop-foot {\n  flex: none;\n  min-height: 26px;\n  padding: 2px 14px;\n  border-top: 1px solid var(--sl-line-1);\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  font-size: 11px;\n  color: var(--sl-text-3);\n}\n\n/* ---- Recap Capsule (Claude Code style above composer) ---- */\n\n.sl-v3-recap-cap {\n  position: fixed;\n  z-index: 1110;\n  width: min(680px, calc(100vw - 24px));\n  padding: 9px 14px;\n  border-radius: 11px;\n  background: var(--sl-bg-surface);\n  border: 1px solid var(--sl-line-2);\n  box-shadow: var(--sl-shadow-sm);\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n  cursor: pointer;\n}\n\n.sl-v3-recap-cap:hover {\n  border-color: var(--sl-text-3);\n}\n\n.sl-v3-recap-main {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.sl-v3-recap-head {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11.5px;\n  font-weight: 600;\n  color: var(--sl-text-2);\n}\n\n.sl-v3-recap-text {\n  font-size: 12.5px;\n  color: var(--sl-text-1);\n  line-height: 1.5;\n}\n\n.sl-v3-recap-detail {\n  margin-top: 4px;\n  padding-top: 6px;\n  border-top: 1px solid var(--sl-line-1);\n  font-size: 12px;\n  color: var(--sl-text-2);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n\n/* ---- Inline Strata Fold Detail View ---- */\n\n.sl-v3-back-btn {\n  border: 0;\n  background: transparent;\n  padding: 4px 8px;\n  border-radius: 6px;\n  font-size: 12.5px;\n  font-weight: 600;\n  color: var(--sl-text-1);\n  cursor: pointer;\n}\n\n.sl-v3-back-btn:hover {\n  background: var(--sl-bg-subtle);\n}\n\n.sl-v3-empty-guide {\n  padding: 8px 10px;\n  border-radius: 8px;\n  background: var(--sl-bg-subtle);\n  font-size: 12px;\n  line-height: 1.5;\n  color: var(--sl-text-2);\n}\n\n.sl-v3-fold-layer {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n\n.sl-v3-fold-topic {\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-fold-raw {\n  max-height: 165px;\n  overflow-y: auto;\n}\n\n.sl-v3-fold-foot {\n  flex: none;\n  padding: 9px 14px;\n  border-top: 1px solid var(--sl-line-1);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  font-size: 11px;\n  color: var(--sl-text-3);\n}\n\n.sl-v3-fold-foot > span:first-child {\n  flex: 1;\n  min-width: 0;\n}\n\n.sl-v3-modal-backdrop {\n  position: fixed;\n  inset: 0;\n  z-index: 1210;\n  background: var(--sl-bg-mask);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 20px;\n}\n\n.sl-v3-modal-card {\n  width: min(580px, 100%);\n  max-height: min(740px, 90vh);\n  display: flex;\n  flex-direction: column;\n  background: var(--sl-bg-surface);\n  border: 1px solid var(--sl-line-2);\n  border-radius: 14px;\n  box-shadow: var(--sl-shadow-modal);\n  overflow: hidden;\n}\n\n.sl-v3-modal-head {\n  flex: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  padding: 12px 16px;\n  border-bottom: 1px solid var(--sl-line-1);\n}\n\n.sl-v3-modal-title {\n  margin: 0;\n  font-size: 14px;\n  font-weight: 600;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-modal-tabs-row {\n  flex: none;\n  padding: 8px 16px;\n  border-bottom: 1px solid var(--sl-line-1);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n\n.sl-v3-seg {\n  display: inline-flex;\n  align-items: center;\n  padding: 2px;\n  border-radius: 8px;\n  background: var(--sl-bg-subtle);\n}\n\n.sl-v3-seg-btn {\n  border: 0;\n  background: transparent;\n  color: var(--sl-text-3);\n  font-size: 11.5px;\n  font-weight: 500;\n  padding: 3px 9px;\n  border-radius: 6px;\n  cursor: pointer;\n  white-space: nowrap;\n}\n\n.sl-v3-seg-btn:hover {\n  color: var(--sl-text-1);\n}\n\n.sl-v3-seg-btn.is-active {\n  background: var(--sl-bg-surface);\n  color: var(--sl-text-1);\n  font-weight: 600;\n  box-shadow: var(--sl-shadow-sm);\n}\n\n.sl-v3-modal-body {\n  flex: 1;\n  min-height: 0;\n  overflow-y: auto;\n  padding: 14px 16px;\n  display: flex;\n  flex-direction: column;\n  gap: 12px;\n}\n\n.sl-v3-modal-foot {\n  flex: none;\n  padding: 10px 16px;\n  border-top: 1px solid var(--sl-line-1);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  font-size: 11.5px;\n  color: var(--sl-text-3);\n}\n\n.sl-v3-modal-foot > span:first-child {\n  flex: 1;\n  min-width: 0;\n}\n\n.sl-v3-strata-meta {\n  font-size: 11.5px;\n  color: var(--sl-text-3);\n}\n\n.sl-v3-strata-card {\n  padding: 11px 13px;\n  border-radius: 9px;\n  background: var(--sl-bg-subtle);\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n  font-size: 12.5px;\n  line-height: 1.55;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-strata-card-title {\n  font-size: 11.5px;\n  font-weight: 600;\n  color: var(--sl-text-2);\n}\n\n.sl-v3-strata-bullets {\n  margin: 0;\n  padding-left: 16px;\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n\n.sl-v3-raw-pre {\n  margin: 0;\n  padding: 10px 12px;\n  border-radius: 8px;\n  border: 1px solid var(--sl-line-1);\n  background: var(--sl-bg-subtle);\n  font-family: ui-monospace, \"SF Mono\", Menlo, Monaco, Consolas, monospace;\n  font-size: 11.5px;\n  line-height: 1.5;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-modal-plain {\n  margin: 0;\n  padding: 12px 14px;\n  border-radius: 9px;\n  background: var(--sl-bg-subtle);\n  font-size: 12.5px;\n  line-height: 1.62;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-modal-pre {\n  margin: 0;\n  padding: 10px 12px;\n  border-radius: 8px;\n  background: var(--sl-bg-subtle);\n  font-family: ui-monospace, \"SF Mono\", Menlo, Monaco, Consolas, monospace;\n  font-size: 11.5px;\n  line-height: 1.48;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-inline-code {\n  font-family: ui-monospace, \"SF Mono\", Menlo, Monaco, Consolas, monospace;\n  font-size: 11.5px;\n  padding: 1px 5px;\n  border-radius: 4px;\n  background: var(--sl-bg-subtle);\n  color: var(--sl-text-1);\n}\n\n.sl-v3-switch-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  padding-top: 10px;\n  border-top: 1px solid var(--sl-line-1);\n  font-size: 12.5px;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-toggle-pill {\n  position: relative;\n  flex: none;\n  width: 34px;\n  height: 20px;\n  border-radius: 999px;\n  border: 0;\n  background: var(--sl-line-2);\n  padding: 0;\n  cursor: pointer;\n}\n\n.sl-v3-toggle-pill span {\n  position: absolute;\n  top: 3px;\n  left: 3px;\n  width: 14px;\n  height: 14px;\n  border-radius: 50%;\n  background: var(--sl-bg-surface);\n  transition: left 0.14s ease;\n}\n\n.sl-v3-toggle-pill[aria-checked=\"true\"] {\n  background: var(--sl-pri-bg);\n}\n\n.sl-v3-toggle-pill[aria-checked=\"true\"] span {\n  left: 17px;\n  background: var(--sl-pri-fg);\n}\n";
+    const STYLE_CSS = "/* DSH-Slate styles: settings page, status bar overlay (project ledger, recap capsule, fold detail,\n   search, new chat with progress), handoff toast and full-doc modal.\n   Host variable names as DSH 0.2.2-rc.5 defines them (same as DSH-Strata / DSH-Mem0):\n   --dsw-alias-state-error-primary, --dsw-alias-state-warn-primary, --dsw-alias-label-dimmed.\n   verify.mjs rejects any --dsw-* name the host does not define.\n   Graphite only: DSH host tokens with grey fallbacks. No green, no blue (gate X5),\n   no forced mid-word breaks (X6), no progress bars (X7) except the checklist's\n   2px `.slate-ck-bar` (SPEC §2.12.3). Red / yellow only through\n   --dsw-alias-state-error-primary / --dsw-alias-state-warn-primary. */\n\n.slate-root {\n  box-sizing: border-box;\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  font-family: var(--dsw-font-family, -apple-system, BlinkMacSystemFont, \"PingFang SC\", sans-serif);\n  font-size: 14px;\n  line-height: 1.45;\n  overflow-wrap: anywhere;\n  word-break: normal;\n}\n\n.slate-root *,\n.slate-root *::before,\n.slate-root *::after {\n  box-sizing: border-box;\n}\n\n.slate-root button {\n  font-family: inherit;\n}\n\n.slate-root :focus-visible {\n  outline: 2px solid var(--dsw-alias-border-l3, #9a9a9a);\n  outline-offset: -2px;\n}\n\n/* The only bar allowed in the plugin (X7 whitelist): 2px, checkbox counts only. */\n.slate-ck-bar {\n  flex: 1 1 0;\n  min-width: 40px;\n  height: 2px;\n  border-radius: 1px;\n  background: var(--dsw-alias-border-l2, #dcdcdc);\n  overflow: hidden;\n}\n\n.slate-ck-bar > i {\n  display: block;\n  height: 100%;\n  border-radius: 1px;\n  background: var(--dsw-alias-label-secondary, #5c5c5c);\n}\n\n/* Settings page: 边聊边记 card, 决策模型 item (graphite only) */\n\n.slate-decision {\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  padding: 10px 12px;\n  border-radius: 7px;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  background: var(--dsw-alias-bg-layer-1, #ffffff);\n  min-width: 0;\n  max-width: 100%;\n  box-sizing: border-box;\n}\n\n.slate-decision-row {\n  display: flex;\n  align-items: center;\n  flex-wrap: wrap;\n  gap: 8px;\n  min-width: 0;\n}\n\n/* Address and model ID share one row (wrapping when narrow); the API key takes a row of its own. */\n.slate-decision-grid {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n  min-width: 0;\n}\n\n.slate-decision-field {\n  display: flex;\n  flex-direction: column;\n  flex: 1 1 200px;\n  gap: 4px;\n  min-width: 0;\n}\n\n.slate-decision-full {\n  flex-basis: 100%;\n}\n\n.slate-decision-input {\n  width: 100%;\n  box-sizing: border-box;\n  padding: 5px 8px;\n  border-radius: 6px;\n  border: 1px solid var(--dsw-alias-border-l2, #dcdcdc);\n  background: var(--dsw-alias-bg-layer-2, #f5f5f5);\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;\n  font-size: 12px;\n}\n\n.slate-decision-using {\n  font-size: 12px;\n  line-height: 17px;\n  color: var(--dsw-alias-label-primary, #1f1f1f);\n  overflow-wrap: anywhere;\n}\n\n.slate-decision-btn {\n  font-size: 12px;\n  padding: 4px 10px;\n}\n\n/* Settings page: dot of the floating save bar (layout in dock.css), colours as DSH-Mem0's .mem0-dot. */\n.slate-savebar-dot {\n  width: 8px;\n  height: 8px;\n  border-radius: 50%;\n  flex: none;\n  background: var(--dsw-alias-state-success-primary);\n  box-shadow: 0 0 0 3px var(--dsw-alias-state-success-tertiary);\n}\n.slate-savebar-dot[data-tone=\"warn\"] {\n  background: var(--dsw-alias-state-warn-primary);\n  box-shadow: 0 0 0 3px var(--dsw-alias-state-warn-tertiary);\n}\n.slate-savebar-dot[data-tone=\"error\"] {\n  background: var(--dsw-alias-state-error-primary);\n  box-shadow: 0 0 0 3px var(--dsw-alias-state-warn-tertiary);\n}\n\n/* ---- 0.3.0 M1 Status bar 4-tab overlay, 4s handoff toast, and full-doc modal ---- */\n\n.slate-dock-wrap[data-overlay-open=\"true\"] .slate-dock-card {\n  display: none;\n}\n\n/* ---- 0.3.2: v3 Single-Layer Invisible Project Ledger, Recap Capsule, Strata Drawer & Copy Summary ---- */\n\n.sl-v3-pop,\n.sl-v3-recap-cap {\n  --sl-bg-surface: var(--dsw-alias-bg-layer-1, #ffffff);\n  --sl-bg-subtle: var(--dsw-alias-bg-layer-2, #f4f4f5);\n  --sl-bg-hover: var(--dsw-alias-bg-layer-3, #efeff1);\n  --sl-bg-mask: var(--dsw-alias-bg-mask-1, rgba(18, 18, 20, 0.36));\n  --sl-text-1: var(--dsw-alias-label-primary, #18181b);\n  --sl-text-2: var(--dsw-alias-label-secondary, #52525b);\n  --sl-text-3: var(--dsw-alias-label-tertiary, #8c8c96);\n  --sl-line-1: var(--dsw-alias-border-l1, rgba(24, 24, 27, 0.07));\n  --sl-line-2: var(--dsw-alias-border-l2, rgba(24, 24, 27, 0.12));\n  --sl-pri-bg: var(--dsw-alias-label-primary, #18181b);\n  --sl-pri-fg: var(--dsw-alias-bg-layer-1, #ffffff);\n  --sl-red: var(--dsw-alias-state-error-primary, #d14343);\n  --sl-red-soft: rgba(209, 67, 67, 0.1);\n  --sl-shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.04);\n  --sl-shadow-pop: 0 14px 40px rgba(0, 0, 0, 0.11), 0 2px 8px rgba(0, 0, 0, 0.05);\n  font-family: var(--dsw-font-family, -apple-system, BlinkMacSystemFont, \"PingFang SC\", \"Hiragino Sans GB\", \"Microsoft YaHei\", sans-serif);\n  font-size: 13px;\n  line-height: 1.5;\n  color: var(--sl-text-1);\n  box-sizing: border-box;\n  overflow-wrap: anywhere;\n  word-break: normal;\n}\n\nbody[data-ds-dark-theme] .sl-v3-pop,\nbody[data-ds-dark-theme] .sl-v3-recap-cap {\n  --sl-bg-surface: var(--dsw-alias-bg-layer-1, #1c1c1f);\n  --sl-bg-subtle: var(--dsw-alias-bg-layer-2, #242428);\n  --sl-bg-hover: var(--dsw-alias-bg-layer-3, #2b2b30);\n  --sl-bg-mask: var(--dsw-alias-bg-mask-1, rgba(0, 0, 0, 0.6));\n  --sl-text-1: var(--dsw-alias-label-primary, #ececf0);\n  --sl-text-2: var(--dsw-alias-label-secondary, #a1a1aa);\n  --sl-text-3: var(--dsw-alias-label-tertiary, #71717a);\n  --sl-line-1: var(--dsw-alias-border-l1, rgba(255, 255, 255, 0.07));\n  --sl-line-2: var(--dsw-alias-border-l2, rgba(255, 255, 255, 0.13));\n  --sl-pri-bg: var(--dsw-alias-label-primary, #ececf0);\n  --sl-pri-fg: var(--dsw-alias-bg-layer-1, #141416);\n  --sl-red: var(--dsw-alias-state-error-primary, #ef6b6b);\n  --sl-red-soft: rgba(239, 107, 107, 0.14);\n  --sl-shadow-sm: 0 1px 4px rgba(0, 0, 0, 0.25);\n  --sl-shadow-pop: 0 18px 48px rgba(0, 0, 0, 0.5), 0 2px 10px rgba(0, 0, 0, 0.25);\n}\n\n.sl-v3-pop *,\n.sl-v3-recap-cap * {\n  box-sizing: border-box;\n}\n\n.sl-v3-pop button,\n.sl-v3-pop input,\n.sl-v3-pop select,\n.sl-v3-recap-cap button {\n  font-family: inherit;\n}\n\n.sl-v3-pop :focus-visible,\n.sl-v3-recap-cap :focus-visible {\n  outline: 2px solid var(--dsw-alias-border-l3, #9a9a9a);\n  outline-offset: -2px;\n}\n\n.sl-v3-pop {\n  position: fixed;\n  z-index: 1120;\n  width: min(490px, calc(100vw - 24px));\n  max-height: min(525px, calc(100vh - 140px));\n  display: flex;\n  flex-direction: column;\n  background: var(--sl-bg-surface);\n  border: 1px solid var(--sl-line-2);\n  border-radius: 14px;\n  box-shadow: var(--sl-shadow-pop);\n  overflow: hidden;\n}\n\n.sl-v3-pop-top {\n  flex: none;\n  min-height: 44px;\n  padding: 4px 12px 4px 14px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  border-bottom: 1px solid var(--sl-line-1);\n}\n\n.sl-v3-proj-select {\n  appearance: none;\n  -webkit-appearance: none;\n  max-width: 260px;\n  min-width: 0;\n  border: 0;\n  background: transparent;\n  color: var(--sl-text-1);\n  font-size: 13.5px;\n  font-weight: 600;\n  padding: 4px 20px 4px 4px;\n  border-radius: 6px;\n  cursor: pointer;\n  outline: none;\n  text-overflow: ellipsis;\n  background-image: linear-gradient(45deg, transparent 50%, var(--sl-text-3) 50%),\n    linear-gradient(135deg, var(--sl-text-3) 50%, transparent 50%);\n  background-position: calc(100% - 10px) 52%, calc(100% - 5px) 52%;\n  background-size: 5px 5px, 5px 5px;\n  background-repeat: no-repeat;\n}\n\n.sl-v3-proj-select:hover,\n.sl-v3-proj-select:focus-visible {\n  background-color: var(--sl-bg-subtle);\n}\n\n.sl-v3-pop-top-right {\n  display: inline-flex;\n  align-items: center;\n  gap: 4px;\n  flex: none;\n}\n\n.sl-v3-ghost-btn {\n  border: 0;\n  background: transparent;\n  color: var(--sl-text-2);\n  font-size: 12px;\n  font-weight: 500;\n  padding: 4px 9px;\n  border-radius: 6px;\n  cursor: pointer;\n  white-space: nowrap;\n}\n\n.sl-v3-ghost-btn:hover {\n  background: var(--sl-bg-subtle);\n  color: var(--sl-text-1);\n}\n\n.sl-v3-close-x {\n  border: 0;\n  background: transparent;\n  color: var(--sl-text-3);\n  font-size: 16px;\n  line-height: 1;\n  width: 26px;\n  height: 26px;\n  border-radius: 6px;\n  cursor: pointer;\n  display: inline-grid;\n  place-items: center;\n}\n\n.sl-v3-close-x:hover {\n  background: var(--sl-bg-subtle);\n  color: var(--sl-text-1);\n}\n\n.sl-v3-jump-strip {\n  flex: none;\n  padding: 8px 14px;\n  background: var(--sl-bg-subtle);\n  border-bottom: 1px solid var(--sl-line-1);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  font-size: 12px;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-jump-left {\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  min-width: 0;\n}\n\n.sl-v3-jump-dot,\n.sl-v3-recap-dot {\n  width: 6px;\n  height: 6px;\n  border-radius: 50%;\n  background: var(--sl-pri-bg);\n  flex: none;\n}\n\n.sl-v3-mini-btn {\n  border: 1px solid var(--sl-line-2);\n  background: var(--sl-bg-surface);\n  color: var(--sl-text-1);\n  border-radius: 6px;\n  padding: 3px 9px;\n  font-size: 11.5px;\n  font-weight: 500;\n  cursor: pointer;\n  white-space: nowrap;\n}\n\n.sl-v3-mini-btn:hover {\n  background: var(--sl-bg-hover);\n}\n\n.sl-v3-mini-btn.is-pri {\n  background: var(--sl-pri-bg);\n  border-color: var(--sl-pri-bg);\n  color: var(--sl-pri-fg);\n}\n\n.sl-v3-mini-btn:disabled {\n  opacity: 0.55;\n  cursor: default;\n}\n\n.sl-v3-pop-body {\n  flex: 1;\n  min-height: 0;\n  overflow-y: auto;\n  padding: 11px 16px 12px;\n  display: flex;\n  flex-direction: column;\n  gap: 13px;\n}\n\n.sl-v3-sec {\n  display: flex;\n  flex-direction: column;\n}\n\n.sl-v3-sec-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-bottom: 5px;\n}\n\n.sl-v3-sec-title {\n  font-size: 11.5px;\n  font-weight: 600;\n  color: var(--sl-text-3);\n}\n\n.sl-v3-sec-action {\n  border: 0;\n  background: transparent;\n  padding: 0;\n  font-size: 11.5px;\n  color: var(--sl-text-2);\n  cursor: pointer;\n}\n\n.sl-v3-sec-action:hover {\n  color: var(--sl-text-1);\n  text-decoration: underline;\n}\n\n.sl-v3-recap-box {\n  padding: 8px 11px;\n  border-radius: 8px;\n  background: var(--sl-bg-subtle);\n  font-size: 12.5px;\n  line-height: 1.55;\n  color: var(--sl-text-1);\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.sl-v3-recap-muted {\n  font-size: 12px;\n  color: var(--sl-text-2);\n}\n\n.sl-v3-mem-row {\n  position: relative;\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 33px;\n  padding: 4px 4px 4px 6px;\n  border-bottom: 1px solid var(--sl-line-1);\n  border-radius: 5px;\n  transition: background 0.12s ease;\n}\n\n.sl-v3-mem-row:hover,\n.sl-v3-mem-row:focus-within {\n  background: var(--sl-bg-subtle);\n}\n\n.sl-v3-mem-dot {\n  width: 5px;\n  height: 5px;\n  border-radius: 50%;\n  flex: none;\n  background: transparent;\n}\n\n.sl-v3-mem-row.is-veto .sl-v3-mem-dot {\n  background: var(--sl-red);\n}\n\n.sl-v3-mem-text {\n  flex: 1;\n  min-width: 0;\n  font-size: 12.5px;\n  color: var(--sl-text-1);\n  white-space: nowrap;\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.sl-v3-mem-global-tag {\n  flex: none;\n  font-size: 11px;\n  color: var(--sl-text-3);\n  white-space: nowrap;\n}\n\n.sl-v3-mem-row:hover .sl-v3-mem-global-tag,\n.sl-v3-mem-row:focus-within .sl-v3-mem-global-tag {\n  display: none;\n}\n\n.sl-v3-mem-acts {\n  display: none;\n  align-items: center;\n  gap: 4px;\n  flex: none;\n}\n\n.sl-v3-mem-row:hover .sl-v3-mem-acts,\n.sl-v3-mem-row:focus-within .sl-v3-mem-acts {\n  display: inline-flex;\n}\n\n@media (hover: none) {\n  .sl-v3-mem-acts {\n    display: inline-flex;\n  }\n  .sl-v3-mem-global-tag {\n    display: none;\n  }\n}\n\n.sl-v3-row-act {\n  border: 0;\n  background: transparent;\n  padding: 2px 5px;\n  font-size: 11px;\n  color: var(--sl-text-2);\n  cursor: pointer;\n  border-radius: 4px;\n  white-space: nowrap;\n}\n\n.sl-v3-row-act:hover {\n  background: var(--sl-bg-surface);\n  color: var(--sl-text-1);\n}\n\n.sl-v3-row-del {\n  border: 0;\n  background: transparent;\n  padding: 0 5px;\n  font-size: 14px;\n  line-height: 1;\n  color: var(--sl-text-3);\n  cursor: pointer;\n  border-radius: 4px;\n}\n\n.sl-v3-row-del:hover {\n  color: var(--sl-red);\n  background: var(--sl-red-soft);\n}\n\n.sl-v3-add-form {\n  margin-top: 6px;\n}\n\n.sl-v3-add-input {\n  width: 100%;\n  border: 0;\n  background: var(--sl-bg-subtle);\n  color: var(--sl-text-1);\n  border-radius: 7px;\n  padding: 6px 10px;\n  font-size: 12px;\n  outline: none;\n}\n\n.sl-v3-add-input::placeholder {\n  color: var(--sl-text-3);\n}\n\n.sl-v3-add-input:focus {\n  background: var(--sl-bg-surface);\n  box-shadow: 0 0 0 1px var(--sl-line-2);\n}\n\n.sl-v3-todo-row {\n  display: flex;\n  align-items: center;\n  gap: 8px;\n  min-height: 30px;\n  padding: 3px 4px;\n  border-bottom: 1px solid var(--sl-line-1);\n  cursor: pointer;\n  font-size: 12.5px;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-todo-row input[type=\"checkbox\"] {\n  margin: 0;\n  accent-color: var(--sl-text-1);\n  cursor: pointer;\n  flex: none;\n}\n\n.sl-v3-todo-row.is-done .sl-v3-todo-text {\n  color: var(--sl-text-3);\n  text-decoration: line-through;\n}\n\n.sl-v3-todo-text {\n  flex: 1 1 auto;\n  min-width: 0;\n}\n\n/* ④ 边聊边记: quiet tags on auto-updated rows, footer switch */\n.sl-v3-auto-tag {\n  flex: none;\n  font-size: 10.5px;\n  line-height: 16px;\n  padding: 0 5px;\n  border-radius: 4px;\n  color: var(--sl-text-2);\n  background: var(--sl-bg-subtle);\n  white-space: nowrap;\n}\n\n.sl-v3-todo-row .sl-v3-row-act {\n  flex: none;\n}\n\n.sl-v3-switch-inline {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  flex: none;\n  font-size: 11.5px;\n  color: var(--sl-text-2);\n  white-space: nowrap;\n}\n\n.sl-v3-pop-foot-text {\n  flex: 1 1 auto;\n  min-width: 0;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-v3-toggle-pill:disabled {\n  opacity: 0.55;\n  cursor: default;\n}\n\n.sl-v3-todo-add-trigger {\n  align-self: flex-start;\n  border: 0;\n  background: transparent;\n  padding: 5px 4px 1px;\n  font-size: 12px;\n  color: var(--sl-text-3);\n  cursor: pointer;\n}\n\n.sl-v3-todo-add-trigger:hover {\n  color: var(--sl-text-1);\n}\n\n.sl-v3-empty-hint {\n  font-size: 12px;\n  color: var(--sl-text-3);\n  padding: 2px 4px;\n}\n\n.sl-v3-undo-strip {\n  flex: none;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  padding: 7px 14px;\n  background: var(--sl-pri-bg);\n  color: var(--sl-pri-fg);\n  font-size: 11.5px;\n}\n\n.sl-v3-undo-btn {\n  border: 0;\n  background: transparent;\n  color: inherit;\n  font-size: 11.5px;\n  font-weight: 600;\n  text-decoration: underline;\n  text-underline-offset: 2px;\n  cursor: pointer;\n  flex: none;\n}\n\n.sl-v3-pop-foot {\n  flex: none;\n  min-height: 26px;\n  padding: 2px 14px;\n  border-top: 1px solid var(--sl-line-1);\n  display: flex;\n  align-items: center;\n  justify-content: flex-end;\n  gap: 10px;\n  font-size: 11px;\n  color: var(--sl-text-3);\n}\n\n/* ---- Recap Capsule (Claude Code style above composer) ---- */\n\n.sl-v3-recap-cap {\n  position: fixed;\n  z-index: 1110;\n  width: min(680px, calc(100vw - 24px));\n  padding: 9px 14px;\n  border-radius: 11px;\n  background: var(--sl-bg-surface);\n  border: 1px solid var(--sl-line-2);\n  box-shadow: var(--sl-shadow-sm);\n  display: flex;\n  align-items: flex-start;\n  justify-content: space-between;\n  gap: 12px;\n  cursor: pointer;\n}\n\n.sl-v3-recap-cap:hover {\n  border-color: var(--sl-text-3);\n}\n\n.sl-v3-recap-main {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 2px;\n}\n\n.sl-v3-recap-head {\n  display: inline-flex;\n  align-items: center;\n  gap: 6px;\n  font-size: 11.5px;\n  font-weight: 600;\n  color: var(--sl-text-2);\n}\n\n.sl-v3-recap-text {\n  font-size: 12.5px;\n  color: var(--sl-text-1);\n  line-height: 1.5;\n}\n\n.sl-v3-recap-detail {\n  margin-top: 4px;\n  padding-top: 6px;\n  border-top: 1px solid var(--sl-line-1);\n  font-size: 12px;\n  color: var(--sl-text-2);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n\n/* ---- Inline Strata Fold Detail View ---- */\n\n.sl-v3-back-btn {\n  border: 0;\n  background: transparent;\n  padding: 4px 8px;\n  border-radius: 6px;\n  font-size: 12.5px;\n  font-weight: 600;\n  color: var(--sl-text-1);\n  cursor: pointer;\n}\n\n.sl-v3-back-btn:hover {\n  background: var(--sl-bg-subtle);\n}\n\n.sl-v3-empty-guide {\n  padding: 8px 10px;\n  border-radius: 8px;\n  background: var(--sl-bg-subtle);\n  font-size: 12px;\n  line-height: 1.5;\n  color: var(--sl-text-2);\n}\n\n.sl-v3-fold-layer {\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n}\n\n.sl-v3-fold-topic {\n  font-size: 13px;\n  font-weight: 600;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-fold-raw {\n  max-height: 165px;\n  overflow-y: auto;\n}\n\n.sl-v3-fold-foot {\n  flex: none;\n  padding: 9px 14px;\n  border-top: 1px solid var(--sl-line-1);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  font-size: 11px;\n  color: var(--sl-text-3);\n}\n\n.sl-v3-fold-foot > span:first-child {\n  flex: 1;\n  min-width: 0;\n}\n\n.sl-v3-strata-meta {\n  font-size: 11.5px;\n  color: var(--sl-text-3);\n}\n\n.sl-v3-strata-card {\n  padding: 11px 13px;\n  border-radius: 9px;\n  background: var(--sl-bg-subtle);\n  display: flex;\n  flex-direction: column;\n  gap: 7px;\n  font-size: 12.5px;\n  line-height: 1.55;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-strata-card-title {\n  font-size: 11.5px;\n  font-weight: 600;\n  color: var(--sl-text-2);\n}\n\n.sl-v3-strata-bullets {\n  margin: 0;\n  padding-left: 16px;\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n\n.sl-v3-raw-pre {\n  margin: 0;\n  padding: 10px 12px;\n  border-radius: 8px;\n  border: 1px solid var(--sl-line-1);\n  background: var(--sl-bg-subtle);\n  font-family: ui-monospace, \"SF Mono\", Menlo, Monaco, Consolas, monospace;\n  font-size: 11.5px;\n  line-height: 1.5;\n  white-space: pre-wrap;\n  overflow-wrap: anywhere;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-toggle-pill {\n  position: relative;\n  flex: none;\n  width: 34px;\n  height: 20px;\n  border-radius: 999px;\n  border: 0;\n  background: var(--sl-line-2);\n  padding: 0;\n  cursor: pointer;\n}\n\n.sl-v3-toggle-pill span {\n  position: absolute;\n  top: 3px;\n  left: 3px;\n  width: 14px;\n  height: 14px;\n  border-radius: 50%;\n  background: var(--sl-bg-surface);\n  transition: left 0.14s ease;\n}\n\n.sl-v3-toggle-pill[aria-checked=\"true\"] {\n  background: var(--sl-pri-bg);\n}\n\n.sl-v3-toggle-pill[aria-checked=\"true\"] span {\n  left: 17px;\n  background: var(--sl-pri-fg);\n}\n\n/* ---- 0.3.2 ③ Search this project's history ---- */\n\n.sl-v3-icon-btn {\n  border: 0;\n  background: transparent;\n  font-size: 13px;\n  line-height: 1;\n  width: 26px;\n  height: 26px;\n  border-radius: 6px;\n  cursor: pointer;\n  display: inline-grid;\n  place-items: center;\n}\n\n.sl-v3-icon-btn:hover:not(:disabled) {\n  background: var(--sl-bg-subtle);\n}\n\n.sl-v3-icon-btn:disabled {\n  opacity: 0.4;\n  cursor: default;\n}\n\n.sl-v3-search-input {\n  flex: 1;\n  min-width: 0;\n  border: 1px solid var(--sl-line-1);\n  border-radius: 7px;\n  background: var(--sl-bg-subtle);\n  color: var(--sl-text-1);\n  font: inherit;\n  font-size: 12.5px;\n  padding: 5px 9px;\n  outline: none;\n}\n\n.sl-v3-search-input:focus {\n  border-color: var(--sl-text-3);\n}\n\n.sl-v3-search-esc {\n  font-size: 11px;\n  color: var(--sl-text-3);\n  white-space: nowrap;\n  padding: 0 4px;\n}\n\n.sl-v3-search-list {\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n}\n\n.sl-v3-search-row {\n  display: flex;\n  flex-direction: column;\n  gap: 3px;\n  text-align: left;\n  border: 0;\n  border-radius: 8px;\n  background: transparent;\n  padding: 7px 9px;\n  cursor: pointer;\n  color: var(--sl-text-1);\n  font: inherit;\n}\n\n.sl-v3-search-row:hover,\n.sl-v3-search-row:focus-visible {\n  background: var(--sl-bg-subtle);\n}\n\n.sl-v3-search-row-meta {\n  display: flex;\n  justify-content: space-between;\n  gap: 8px;\n  font-size: 11px;\n  color: var(--sl-text-3);\n}\n\n.sl-v3-search-type {\n  font-weight: 600;\n}\n\n.sl-v3-search-row-text {\n  font-size: 12.5px;\n  line-height: 1.5;\n}\n\n.sl-v3-search-row.is-stopped .sl-v3-search-row-text,\n.sl-v3-search-row.is-done .sl-v3-search-row-text {\n  color: var(--sl-text-3);\n  text-decoration: line-through;\n}\n\n.sl-v3-search-row-sub {\n  font-size: 11.5px;\n  color: var(--sl-text-2);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.sl-v3-search-detail-text {\n  font-size: 13px;\n}\n\n.sl-v3-search-detail-lines {\n  margin: 0;\n  padding-left: 16px;\n  display: flex;\n  flex-direction: column;\n  gap: 4px;\n  font-size: 12px;\n  color: var(--sl-text-2);\n}\n\n/* ---- 0.3.2 ① New chat with progress ---- */\n\n.sl-v3-relay-row {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 8px;\n  margin-top: 6px;\n}\n\n.sl-v3-relay-hint {\n  flex: 1;\n  min-width: 0;\n  font-size: 11.5px;\n  color: var(--sl-text-3);\n}\n\n.sl-v3-relay-hint.is-accent {\n  color: var(--dsw-alias-state-warn-primary);\n}\n\n.sl-v3-relay-card {\n  flex: none;\n  margin: 10px 14px 0;\n  padding: 9px 11px;\n  border-radius: 9px;\n  background: var(--sl-bg-subtle);\n  display: flex;\n  flex-direction: column;\n  gap: 5px;\n  font-size: 12px;\n  color: var(--sl-text-1);\n}\n\n.sl-v3-relay-card-head {\n  display: flex;\n  align-items: center;\n  gap: 7px;\n  font-weight: 600;\n}\n\n.sl-v3-relay-card-sub {\n  font-size: 11.5px;\n  color: var(--sl-text-2);\n  line-height: 1.5;\n}\n\n.sl-v3-relay-card-acts {\n  display: flex;\n  gap: 6px;\n}\n\n/* ---- 0.3.2 ② Synced from a parallel chat (light strip) ---- */\n\n.sl-v3-jump-dot.is-quiet {\n  background: var(--sl-text-3);\n}\n";
     const ICON_DARK_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAACdElEQVR4nOyYO2/TUBTHz7Fj8sAJcRQVOy1DKhClW6WiMrAwMPAYGfgIbMx8A0Y+AisjLIydQBVYYkACFSEBgobWJTiJ82pt34MtwdBHrtM8fBvk32LL95x7z98+554rSzDjSDDjJAJEkwgQTSJANIkA0aSiDL4TZam5V1F8NwMx4spK37fTW9Uq9nl2XAGmaSqpZu8O832ZQbzIvguKxlZMoueriO4gO24KVRYXjTB4EES4dsW2DZ5NZAqJxmcZnzfO/QKGptUYSg4IgiFrXSjntng2CENgWZbaYtkcxIh6Xu3oiJ0ou6EEnGaSRiaa/78TxwURSdt291Zwc4UB+y3LyrpezH6J8oss4lqrVUaP1ghkDcYAwbezUuF1sYj24bFGg7SO77xEwLV/z4hgTwJ8YJTVp/x5OdSIclh3nhGiAhMAiVz0uvd1XT+wPdbqzpPg8vAYF1c6Awt6Pm8NmpNbA9hoX51U8CHhXJQ+u3rkOdC1AS4KebAMHGKvAcbIPYk9MeSegrlfgHrO2+D1/IJJgbTzqZR/c3QhNAd4MDkN74A3JUSwTpRaarSvE+ECjAX7uqnlN24geodHthu9KvO8jSCauQMDhI8rZfURb9ZTc5QIttH0jt29GVyXwm0UFHg1XyhsRvklZyHRJAJEM1QfsJr9iz5zx9yFjkeWlB9z5zKfYUS4RWwRqW7dMRHxMkyXD0ZJXQnW2YcTwk0h127fjSH4kOWfdec2jMDM1wA3hXZ3Kb8vtT8GRvMwVeibUcpfQs4PrEFENrKgMyo1u3MvuJlKKgUBvA/y/8Uowf/1n22SRiaaRIBoEgGiSQSIZuYF/AEAAP//4OwUfAAAAAZJREFUAwC8O9jNZcxhJwAAAABJRU5ErkJggg==";
     const ICON_LIGHT_DATA_URL = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAwCAYAAABXAvmHAAACaklEQVR4nOyYz28SQRTH38zuUIpKQmJN3GxBAQW5mWjqwasHfxw9+Cd48+x/4NE/watHTRqPnjSNNvFg0gBxKWwpCcZIrCXCwu5z1oMaCrNbfuyUZj4JyWbem+F9Yd68t0NhyaGw5CgBslECZKMEyEYJkI0e5GCa5iohcYOsxOIQIdh3epo23K/X6z2RX5AARtmZ+5RSDRAhUmIMPE+7zp9e8c9gkptwCxnZ7MU/wUvC/24/BpFP4BaSDXV0V2gXGVu1WgvR/QmSQHAPms3qvsiHQAjW1kpnabKfgCg5POy22+1ukFsoAScZVchkc/orcYTQTPbKXUDtmkfwO3XhbaNR2Q2aFJjEhnH1PIvjBiJNwQwQ4nVw2H9v23Zn1JZOp1NET7zh0Wz8G8W+B+TxnlV+IVxXZDQMI6HHky+5F4N5gDDodzuPRo/HdLbwnBDyZMyMQQ8GZtuyvk5aUpgDNJa8ObfgffhabDV14+gwuTVhBmMuK4GAyHPAw8mN2XhQ2AUL/wHPOfjIu9BvMC88aLca5Q9jLNvj3BHRc4jzCQSEqcS6eal4mxI0YRYI1u1adYs/DUdNmUzhMmiwxTP9wv/jvIN/ZtfKT4XLwkkhn19Je/odglD0j1EX4V1rt1IJmqZ6IdkoAbIJVQfMXC4PLpvtFJqENmg2LesLTIkwif03scQ5d5sfbwVYIPy+Y8e2KL+B2HHgmAi3UDw5fLDo4H34r1hazw3vwRSc7iT+9YNsIqDwVmAuIDT2rOomTEGYQsbWs8WH3HEhW4mv+7lRK78GOG6T93f+cqMKmWyUANkoAbJRAmSz9AJ+AwAA//9pCEz8AAAABklEQVQDAPstshb1t1YQAAAAAElFTkSuQmCC";
     const SLATE_I18N = (() => {
-      const zh = {"app.title":"项目","app.description":"本机各工作区的会话状态，按项目归并","shell.loading":"正在加载…","shell.empty":"暂时没有会话","shell.unavailable":"状态不可用","error.requestFailedHttp":"请求失败 ({endpoint}): HTTP {status}","error.requestFailed":"请求失败 ({endpoint})","dock.short.error.one":"{n} 报错","dock.short.error.other":"{n} 报错","dock.short.approval":"{n} 待审批","dock.short.question":"{n} 待回答","dock.short.failing":"{n} 未通过","dock.short.interrupted":"{n} 中断","dock.short.running":"{n} 运行","dock.short.ready":"待命","dock.short.unavailable":"状态不可用","dock.full.error":"Slate · {title} 报错了","dock.full.approval":"Slate · {title} 等你审批","dock.full.question":"Slate · {title} 等你回答","dock.full.failing":"Slate · {title} 测试未通过","dock.full.interrupted":"Slate · {title} 中断了","dock.full.done":"Slate · {title} 已完成","dock.full.multi":"Slate · {n} 个会话需要你","dock.full.running.one":"Slate · {n} 个会话运行中","dock.full.running.other":"Slate · {n} 个会话运行中","dock.full.ready":"Slate · 没有需要你处理的会话","dock.full.unavailable":"Slate · 状态不可用","dock.unavailableHint":"暂时读不到会话状态，稍后会自动重试。","dock.state.error":"报错","dock.state.approval":"待审批","dock.state.question":"待回答","dock.state.failing":"未通过","dock.state.interrupted":"中断","dock.card.title":"Slate · 会话","dock.card.summary":"运行中 {running} · 近期完成 {done}","dock.card.openPanel":"打开面板","dock.card.settings":"设置","dock.short.unanswered":"{n} 要你看","dock.full.unanswered":"Slate · {title} 要你看","dock.state.unanswered":"要你看","dock.short.m1Pending":"{n} 待确认","dock.full.m1Pending":"Slate · 有 {n} 项文档或交接需要确认","settings.title":"Slate","settings.subtitle":"监控本机各工作区的会话状态与验证记录，按项目归并；发现问题时提醒正在工作的模型。","settings.card.refresh":"刷新","settings.refreshSeconds":"刷新频率","settings.refresh.10":"10 秒","settings.refresh.30":"30 秒","settings.refresh.60":"60 秒","settings.refresh.300":"5 分钟","settings.refresh.0":"手动","settings.refreshHint":"审批、报错、轮次结束会立即更新；这里只决定多久核对一次全部会话。窗口不在前台时暂停。监控本身不调用模型，不占对话 Token；只有触发提醒时才往那个会话追加一条短提醒。","settings.recentDoneHours":"近期完成保留","settings.recent.2":"2 小时","settings.recent.24":"24 小时","settings.recent.72":"3 天","settings.card.dock":"底部栏","settings.dockEnabled":"在底部栏显示","settings.dockDetails":"底部栏显示详情","settings.dockDetailsHint":"打开后底部栏一直显示完整详情；关闭时只显示简短状态，新提示会先停留 8 秒，再收进悬停时的浮窗。只影响显示。立即生效。","settings.card.interop":"联动","settings.family.state.linked":"已联动","settings.family.state.installed":"已安装","settings.family.state.absent":"未安装","settings.family.strata.linked":"看板显示每个会话的上下文用量","settings.family.strata.installed":"上下文用量等 Strata 更新后自动显示","settings.family.strata.absent":"安装后显示每个会话的上下文用量","settings.family.strata.linkedV2":"看板显示每个会话的上下文用量，快到折叠线时提醒写交接","settings.family.strata.installedNew":"这版 Slate 读不了新版 Strata，更新 Slate 后自动显示","settings.family.strata.installedError":"暂时读不到 Strata，下次刷新再试","settings.family.mem0.linked":"看板显示项目背景","settings.family.mem0.installed":"项目背景等 Mem0 更新后自动显示","settings.family.mem0.absent":"安装后显示项目背景","settings.family.mem0.installedOff":"Mem0 关着或不是按项目分区的本地存储，不显示项目背景","settings.family.mem0.installedNew":"这版 Slate 读不了新版 Mem0，更新 Slate 后自动显示","settings.family.mem0.installedError":"暂时读不到 Mem0，下次刷新再试","settings.save":"保存设置","settings.saving":"正在保存…","settings.unsaved":"有未保存的修改","settings.discard":"放弃","settings.saved":"已保存","settings.reset":"恢复默认","settings.resetConfirm":"确定恢复全部默认设置？","settings.resetDone":"已恢复默认","settings.saveFailed":"保存设置失败。","settings.restartHint":"重启 DSH 后生效","settings.readOnly":"这个配置在这里是只读的。","settings.loading":"正在加载…","settings.card.remind":"提醒模型","settings.remindLevel":"提醒强度","settings.level.off":"关闭","settings.level.restrained":"克制","settings.level.standard":"标准","settings.level.active":"积极","settings.level.default":"默认","settings.levelDesc.sep":"：","settings.levelDesc.off":"不提醒模型，问题只在项目板显示。","settings.levelDesc.restrained":"遇到这几种情况会提醒模型：改了代码没测；测了没通过；测过之后又改了；反复失败、一直重试；和别的会话改了同一个文件；原来测过的东西又失败了。模型说「完成」之前如果发现还没测，会先拦下来提醒一次。不会打扰已经停下的会话。同一件事最多提醒 2 次。","settings.levelDesc.standard":"包括克制的全部。另外，做完时会提醒把 PROGRESS.md 这类清单里的项勾掉；上下文快满时会提醒先写交接（需要装 Strata）。会话运行中发现问题，马上提醒。同一件事最多提醒 2 次。","settings.levelDesc.active":"包括标准的全部。另外，会话停下以后才发现的问题，会叫醒它来处理。反复重试 2 次就提醒。同一件事最多提醒 3 次。","settings.levelDesc.custom":"自定义","settings.levelDesc.customBase":"（基于{level}）","settings.levelDesc.customBody":"{types} · 反复重试 {n} 次 · 最多 {m} 次。","settings.levelDesc.customNone":"不提醒模型","settings.typesJoin":"、","settings.remindHint":"Slate 发现问题时，往出问题的会话末尾追加一条短提醒，并写明不是你发的。同一问题提醒到上限仍没回应，就转给你：会话出现在项目板「需要确认」里，带 ↑。没有问题时什么都不加。","settings.wake.warn":"⚠ 积极档会在你不在时叫醒会话处理问题。会话会多跑很多轮，消耗明显更多的 token。","settings.wake.spacing":"叫醒间隔","settings.wake.first":"第一次后隔","settings.wake.then":"分钟，之后每次多隔","settings.wake.upTo":"分钟，最长","settings.wake.hours":"小时","settings.wake.max":"同一会话最多叫醒","settings.wake.maxUnit":"次，你给它发消息后重新计","settings.custom":"自定义","settings.customOffHint":"「关闭」档不提醒模型；选一个档后才能逐项调整。","settings.kind.failing":"测试未通过","settings.kind.stale":"改后没重测","settings.kind.gap":"没跑测试","settings.kind.loop":"反复重试","settings.kind.conflict":"多个会话改同一文件","settings.kind.regress":"测试又失败","settings.kind.relay":"该写交接了","settings.kind.recon":"该勾清单了","settings.kindList.failing":"测试未通过","settings.kindList.stale":"改后没重测","settings.kindList.gap":"没跑测试","settings.kindList.loop":"反复重试","settings.kindList.conflict":"多个会话改同一文件","settings.kindList.regress":"测试又失败","settings.kindList.relay":"该写交接了","settings.kindList.recon":"该勾清单了","settings.kindHint.failing":"验证失败了还没再通过，就要结束","settings.kindHint.stale":"验证通过后又改了代码，还在用改动前的结果","settings.kindHint.gap":"改了代码，没跑验证就要结束","settings.kindHint.loop":"同一条验证换了参数仍失败，或连续几轮都失败；同一处一直失败着收尾的情况由「测试未通过」处理","settings.kindHint.conflict":"另一个会话也在改同一个文件","settings.kindHint.regress":"别的会话里通过的验证，这里失败了","settings.kindHint.relay":"上下文快到 Strata 的折叠线时，提醒写交接","settings.kindHint.recon":"验证通过收尾时，提醒勾选清单","settings.loopThreshold":"反复重试：同一处失败几次算","settings.maxRepeats":"同一问题提醒几次后，转给你","settings.times":"{n} 次","settings.timesOne":"{n} 次","settings.backToPreset":"回到「{level}」预设","settings.otherSessionAction":"其他会话出问题时","settings.other.board":"只标在项目板","settings.other.send":"发给那个会话","settings.other.spawn":"开新会话接手","settings.defaultSuffix":"（默认）","settings.otherDesc.board":"不打扰那个会话，只在项目板和提醒记录里标出来。","settings.otherDesc.send":"排队发给出问题的会话，随它下一轮送到；只有「积极」档会唤醒空闲会话。","settings.otherDesc.spawn":"新开一个会话，带上问题和交接接手。","settings.otherScope":"三项都只对本窗口里的活跃会话生效，其他会话只标在项目板。","settings.card.board":"项目板","settings.awaySummary":"回来时显示摘要","settings.checklist":"进度清单","settings.checklistRow":"{project} · {file} › {section}","settings.checklistRowFile":"{project} · {file}","settings.checklistClear":"清除","settings.checklistHint":"进度清单只认复选框 - [ ] / - [x]，按「手动指定 → MAINTENANCE.md → PROGRESS.md → SPEC.md」查找项目根目录和 docs/。","settings.checklistRestoreHints":"恢复所有清单提示","settings.checklistHintsRestored":"已恢复清单提示","settings.checklistFailed":"没有成功，请稍后重试","sidebar.view.current":"当前项目","sidebar.view.all":"全部","sidebar.view.label":"视图","sidebar.updated":"更新于 {time}","sidebar.updatedFailed":"刷新失败","sidebar.refresh":"刷新","sidebar.time.justNow":"刚刚","sidebar.time.minutesAgo":"{n} 分钟前","sidebar.state.error":"报错","sidebar.state.approval":"待审批","sidebar.state.question":"待回答","sidebar.state.failing":"未通过","sidebar.state.interrupted":"中断","sidebar.state.running":"运行中","sidebar.state.done":"已完成","sidebar.state.idle":"空闲","sidebar.line2.approval":"待审批：{text}","sidebar.line2.question":"待回答：{text}","sidebar.line2.questionBare":"等待回答","sidebar.line2.error":"报错：{text}","sidebar.line2.interrupted":"上次运行未结束","sidebar.line2.milestone":"阶段：{text}","sidebar.section.attention":"需介入 ({n})","sidebar.section.running":"运行中 ({n})","sidebar.section.recentDone":"近期完成 ({n})","sidebar.background.source":"来自 DSH-Mem0","sidebar.empty.all":"没有进行中的会话","sidebar.empty.noProject":"当前会话还没有可显示的状态","sidebar.ratio.title":"上下文已用 {n}%（{time}读取）","sidebar.ratio.titleNoTime":"上下文已用 {n}%","sidebar.more":"更多操作","sidebar.menu.open":"打开会话","sidebar.menu.saveMemory":"存入记忆","sidebar.menu.savedMemory":"已存入","sidebar.detail.loading":"正在加载…","sidebar.detail.failed":"详情加载失败","sidebar.detail.retry":"重试","sidebar.detail.checks":"验证记录","sidebar.detail.viewOutput":"查看输出","sidebar.detail.outputLoading":"正在读取输出…","sidebar.detail.outputUnavailable":"输出已不可用","sidebar.detail.outputTruncated":"输出较长，只显示前 64 KiB","sidebar.detail.copy":"复制","sidebar.detail.copied":"已复制","sidebar.detail.collapse":"收起","sidebar.detail.changes.one":"改动 {n} 个文件 +{added} −{removed}","sidebar.detail.changes.other":"改动 {n} 个文件 +{added} −{removed}","sidebar.detail.todo":"待办","sidebar.detail.todo.completed":"已完成","sidebar.detail.todo.inProgress":"进行中","sidebar.detail.todo.pending":"未开始","sidebar.detail.folds":"阶段","sidebar.detail.empty":"暂时没有更多细节","sidebar.action.open":"打开会话","sidebar.action.fix":"新建会话修复","sidebar.action.dispatch":"派发到此会话…","sidebar.action.dispatchPlaceholder":"写一句要做的事","sidebar.action.dispatchSend":"派发","sidebar.action.dispatchCancel":"取消","sidebar.action.working":"正在发送…","sidebar.action.failed":"没有发出去：{message}","sidebar.nav.archived":"这个会话已归档，无法打开","sidebar.nav.missing":"这个会话已删除或不可用","sidebar.nav.failed":"没能打开这个会话","sidebar.project.unassigned":"未归属项目","sidebar.error.generic":"请稍后再试","sidebar.error.stateUnreadable":"这个项目的数据文件读不出来，为避免覆盖，改动没有保存","sidebar.error.stateNewer":"这个项目的数据由更新版本的插件写入，请先升级插件，改动没有保存","sidebar.error.rulesUnreadable":"规则文件有误，修好文件前不会改动规则","sidebar.error.historyIncomplete":"规则历史已不完整，无法回到这个版本","session.untitled":"会话 {id}","sidebar.background.label":"背景","project.sessions.one":"{n} 个会话","project.sessions.other":"{n} 个会话","board.need":"需要确认 ({n})","board.remindLog":"Slate 提醒记录 ({n})","board.remindLog.sub":"{e} 件要你看 · {u} 件在等模型","board.remindLog.done":"已处理 {n}","board.remindLog.ack":"知道了","board.remindLog.expand":"展开","board.remindLog.collapse":"收起","board.remindLog.nth":"第 {n} 次","board.remindLog.off":"模型提醒已关闭，问题只在项目板显示（设置 › 提醒强度）。","board.remindLog.away":"你离开后（{time}）","board.remindLog.earlier":"更早","board.done":"近期完成 {n}","remind.kind.failing":"测试未通过","remind.kind.stale":"改后没重测","remind.kind.gap":"没跑测试","remind.kind.loop":"反复重试","remind.kind.conflict":"多个会话改同一文件","remind.kind.regress":"测试又失败","remind.kind.relay":"该写交接了","remind.kind.recon":"该勾清单了","remind.rowPrefix":"Slate · ","remind.escalated":"提醒没回应，转给你了","remind.off":"模型提醒已关闭","remind.takenOverBy":"已由「{title}」接手","remind.delivery.queued":"排队中","remind.delivery.delivered":"已送达","remind.delivery.board":"只标在项目板","remind.delivery.sent":"已发给「{title}」","remind.delivery.spawned":"已开新会话「{title}」","remind.delivery.expired":"已失效","remind.response.pending":"等待回应","remind.response.none":"模型未回应","remind.response.escalated":"提醒 {n} 次没回应 → 转给你了","remind.response.replied":"你已在会话里回应","remind.response.acknowledged":"你已确认","remind.tag.handed":"要你看","remind.tag.waiting":"在等模型","remind.tag.handled":"已处理","remind.tag.acked":"你已确认 · {time}","remind.tag.replied":"你已在会话里回应 · {time}","remind.lookPlease":"请你看一下","remind.otherSession":"另一个会话","remind.wait.stale":"已提醒模型，等它重跑","remind.wait.staleBare":"已提醒模型，等它重跑测试","remind.wait.gap":"已提醒模型，等它补跑测试或构建","remind.wait.loop":"已提醒模型，等它停下来换个做法","remind.wait.conflict":"已提醒模型，等它先看「{other}」的改动","remind.wait.regress":"已提醒模型，等它查 {runner} 为什么失败","remind.wait.failing":"已提醒模型，等它修好重跑","remind.wait.relay":"已提醒模型，等它写交接","remind.wait.recon":"已提醒模型，等它勾 {file} 里做完的项","remind.lead.stale":"提醒 {n} 次模型没重跑 →","remind.lead.gap":"提醒 {n} 次模型没补跑 →","remind.lead.loop":"提醒 {n} 次模型还在重试 {runner} →","remind.lead.conflict":"提醒 {n} 次模型还在改 {file} →","remind.lead.regress":"提醒 {n} 次模型没查 →","remind.lead.failing":"提醒 {n} 次没修好 →","remind.lead.relay":"提醒 {n} 次模型没写交接 →","remind.lead.recon":"提醒 {n} 次模型没勾 →","remind.ask.stale":"让它重跑 {cmd}","remind.ask.staleBare":"让它重跑测试","remind.ask.gap":"让它补跑测试或构建","remind.ask.loop":"让它停下来换个思路","remind.ask.conflict":"让它先看「{other}」的改动","remind.ask.regress":"让它确认是不是本会话改坏的","remind.ask.failing":"让它修好后重跑 {runner}","remind.ask.relay":"让它写一段交接","remind.ask.recon":"让它勾掉做完的项","remind.when.stale":"模型重跑这条命令","remind.when.staleBare":"模型重跑测试","remind.when.gap":"模型补跑测试或构建","remind.when.loop":"模型停止重试，或 {runner} 通过","remind.when.conflict":"模型不再改 {file}，或对方停手 30 分钟","remind.when.regress":"{runner} 在这里重新通过","remind.when.failing":"{runner} 在这里重新通过","remind.when.relay":"模型写了交接，或上下文已经折叠","remind.when.recon":"模型改了 {file}","remind.hint.waiting":"{when}后自动消失；你在那个会话里回复，或点「知道了」，也会消掉","remind.hint.handed":"{when}，或你在那个会话里回复，都会自动消失","remind.hint.inbox":"{when}，或你在会话里回复，都会自动消失","remind.response.rerun-pass":"已重跑，通过 ✓","remind.response.rerun-fail":"已重跑，未通过","remind.response.check-pass":"已补跑，通过 ✓","remind.response.check-fail":"已补跑，未通过","remind.response.fixed":"已修复，通过 ✓","remind.response.model-replied":"模型已回复，没重跑","remind.response.stopped":"已停手","remind.response.handoff":"已写交接 ✓","remind.response.ticked":"已勾选 ✓","remind.response.lapsed":"已失效","remind.envOverride":"已被环境变量 DSH_SLATE_REMINDERS 覆盖","remind.kind.other":"提醒","remind.delivery.sentBare":"已发给那个会话","remind.delivery.spawnedBare":"已开新会话","checklist.barLabel":"清单已完成 {a} / {b}","checklist.expandAll":"展开全部","checklist.collapse":"收起","checklist.truncated":"只显示前 2000 项","checklist.loadFailed":"清单加载失败","checklist.next":"下一项","checklist.dispatched":"已派发","checklist.item.done":"已完成","checklist.item.open":"未完成","checklist.gap.allDone":"全部 {n} 项已完成","checklist.gap.beforeDone":"前 {n} 项已完成","checklist.gap.before":"前面还有 {n} 项","checklist.gap.after":"后面还有 {n} 项","checklist.gap.afterOpen":"还有 {n} 项未完成","checklist.editHere":"在此会话中修改","checklist.editHere.text":"关于 {file} 里这一项：「{text}」——","checklist.editHere.busy":"输入框正在提交或刚被改动，稍后再试","checklist.dispatch.open":"派发新会话","checklist.dispatch.label":"新会话的第一句（可改）","checklist.dispatch.brief":"完成 {file} 第 {n} 项「{text}」。做完跑相关验证，再勾选这一项。","checklist.dispatch.send":"派发","checklist.dispatch.cancel":"取消","checklist.hint.nofile":"没有找到进度清单（找过项目根目录和 docs/ 下的 MAINTENANCE.md、PROGRESS.md、SPEC.md）","checklist.hint.nobox":"{file} 里没有复选框（只认 `- [ ]` / `- [x]`）","checklist.hint.nosection":"{file} › 「{section}」里没有复选框","checklist.hint.create":"让模型新建 PROGRESS.md","checklist.hint.organize":"让模型整理成清单","checklist.hint.specify":"指定文件","checklist.hint.respecify":"重新指定","checklist.hint.off":"不再提示","checklist.ask.prompted":"已发给当前会话","checklist.ask.queued":"当前会话在忙，已排队，等它停下后送到","checklist.ask.board":"当前会话在忙，等它停下再点","checklist.ask.spawned":"已开一个新会话来做","checklist.source.file":"文件（项目相对路径）","checklist.source.section":"小节标题（可选）","checklist.source.save":"保存","checklist.source.cancel":"取消","checklist.source.clear":"恢复默认查找","checklist.error.conflict":"已被其他窗口修改，请刷新后再试","checklist.error.invalidFile":"只接受项目根目录或 docs/ 下已存在的 .md 文件","checklist.error.changed":"清单已经变了，请刷新后再试","away.title":"你离开了 {time}","away.done":"完成 {n}","away.verified":"（{k} 个已验证）","away.failing":"✕ {n} 未通过","away.errors":"! {n} 报错","away.waiting":"{n} 等你处理","away.checklist":"清单","away.reminders":"提醒 {n} 条","away.unanswered":"（{u} 模型未回应）","away.close":"知道了","sidebar.empty.current":"这个项目暂时没有进行中的会话","settings.remindNotLoaded":"提醒功能未加载，修改会在重启 DSH 后生效","inbox.approval":"待审批：{tool}","inbox.allowOnce":"允许一次","inbox.reject":"拒绝","inbox.submit":"提交","inbox.skip":"跳过","inbox.openToAnswer":"打开会话回答","inbox.working":"处理中…","inbox.noEffect":"没有生效，请打开会话处理","inbox.more":"展开","inbox.resume":"续跑","inbox.resumed":"已让这个会话接着做","inbox.resumeElsewhere":"这个会话在另一个 DSH 窗口里运行","inbox.takeover":"开新会话接手","inbox.reminded.one":"提醒 {n} 次","inbox.reminded.other":"提醒 {n} 次","sidebar.action.fixHere":"在原会话修复","inbox.handleHere":"在原会话处理","sidebar.fix.ctxHigh":"上下文 {pct}%，建议新会话","sidebar.fix.running":"会话正在运行，停下后才能发到原会话","sidebar.fix.sent":"已发送","sidebar.fix.previewHead":"以你的身份发到{target}，然后打开它","sidebar.fix.previewTarget":"这个会话","sidebar.fix.previewLoading":"正在准备…","sidebar.row.openHint":"打开 ↗","inbox.failing.title":"未通过","inbox.failing.what":"最后一条验证命令失败，之后没再跑通过","inbox.error.title":"报错","inbox.error.what":"会话停在一次报错上，模型没有继续","inbox.failing.nth":"本轮第 {n} 次","inbox.failing.remindedShort":"已提醒模型 {n} 次，没修好","inbox.hint.failingHanded":"已提醒模型 {n} 次{times}，它没修好就收尾了，现在交给你。","inbox.hint.times":"（{times}）","inbox.hint.failingOff":"模型提醒已关闭，所以直接交给你。","inbox.hint.failingDirect":"Slate 没能先提醒模型，所以直接交给你。","inbox.hint.failingWhen":"命令再跑通过，或这个会话开始下一轮，会自动消失；判断是误报就点「知道了」","inbox.hint.error":"会话停在报错上，模型已经停了，Slate 没法先提醒它，所以直接交给你。这个会话开始下一轮会自动消失；不用处理就点「知道了」","inbox.hint.both":"命令再跑通过、{when}，或你在会话里回复，都会自动消失；点「知道了」两件一起消掉","inbox.detailRemind":"Slate 提醒","inbox.detailRemindFailing":"{kind} · 已提醒模型 {n} 次{times}，没修好 → 交给你","away.minutes.one":"{n} 分钟","away.minutes.other":"{n} 分钟","away.hours.one":"{n} 小时","away.hours.other":"{n} 小时","away.days.one":"{n} 天","away.days.other":"{n} 天","project.mode.label":"工作模式","project.mode.general":"通用任务","project.mode.code":"代码开发","project.mode.auto":"自动","project.mode.autoTag":"{mode}（自动）","project.mode.switchToGeneral":"切为通用任务","project.mode.switchToCode":"切为代码开发","project.mode.resetAuto":"恢复自动识别","project.mode.generalHint":"通用任务模式下，已自动关闭代码检查类提醒","remind.wrong":"这条不对","remind.wrong.title":"哪里不对？","remind.wrong.reason.notCode":"改的不是代码","remind.wrong.reason.isCheck":"这个命令就是验证","remind.wrong.reason.expectedFail":"这次失败在预期之内","remind.wrong.reason.notSame":"不该算同一件事","remind.wrong.reason.wrongMode":"本项目不是代码测试项目","remind.wrong.reason.other":"其他","remind.wrong.notePlaceholder":"补充一句说明（可选）","remind.wrong.submit":"提交反馈","remind.wrong.cancel":"取消","remind.wrong.quickTitle":"顺便加一条规则（立即生效）","remind.wrong.applied":"已记录并生效","remind.wrong.recorded":"已记录","project.rules.btn":"规则 ({n})","project.rules.suggestions":"{n} 条建议","project.rules.empty":"当前项目还没有自定义规则","project.rules.activeTitle":"已生效规则","project.rules.suggestionsTitle":"待采纳建议","project.rules.adopt":"采纳","project.rules.dismiss":"忽略","project.rules.undo":"撤销","project.rules.restore":"恢复","project.rules.disabled":"已撤销","project.rules.source.user":"手动","project.rules.source.learned":"学到","project.rules.source.repo":"仓库","project.rules.fileError":"项目规则文件有误，正在用上一版；修好文件前不会改动规则","project.rules.type.pathClass":"改 {glob} 按{cls}处理","project.rules.type.pathClass.ignore":"改 {glob} 不再提醒跑测试","project.rules.type.pathClass.doc":"改 {glob} 按文档处理（不提醒跑测试）","project.rules.type.pathClass.code":"改 {glob} 按代码处理（改动后需验证）","project.rules.type.verifyCommand":"运行 {cmd} 归为{tier}","project.rules.type.verifyCommand.A":"运行 {cmd} 算作正式验证","project.rules.type.verifyCommand.B":"运行 {cmd} 算作脚本验证","project.rules.type.verifyCommand.none":"运行 {cmd} 不算跑过测试","project.rules.type.probeCommand":"把 {cmd} 当作只读查看命令（失败不报错）","project.rules.type.runnerCoverage":"{runner} 只覆盖 {covers} 的改动","project.rules.type.fileDependency":"改 {from} 后需要重跑 {readBy}","project.rules.type.projectMode":"该项目按{mode}处理","project.rules.type.projectMode.general":"该项目按通用任务处理（不触发代码测试提醒）","project.rules.type.projectMode.code":"该项目按代码开发处理（开启代码测试提醒）","project.rules.class.code":"代码","project.rules.class.doc":"非代码","project.rules.class.ignore":"忽略","project.rules.tier.A":"正式验证","project.rules.tier.B":"脚本验证","project.rules.tier.none":"非验证","settings.learn.title":"规则学习","settings.learn.hint":"默认关闭；关闭时不调用模型。开启后在会话外使用 DSH 默认模型整理历史提醒与你的反馈，主要用于减少误报，不改会话内请求，也不会超出下方 token 上限。","settings.learn.enabled":"开启规则学习","settings.learn.model":"整理所用模型","settings.learn.modelDefault":"跟随 DSH 默认（{model}）","settings.learn.modelNone":"未选择默认模型","settings.learn.pill.decision":"当前：决策模型（推荐）","settings.learn.pill.default":"当前：DSH 默认模型（关思考）","settings.learn.pill.forced":"当前：DSH 默认模型（强制推理）","settings.learn.pill.custom":"当前：手动决策模型","settings.learn.recBanner":"已自动感知到可用决策模型 {model}（毫秒级分类、不触发长思考截断）","settings.learn.useRec":"切换为推荐模型","settings.learn.optDecision.title":"自动使用决策模型","settings.learn.optDecision.badge":"推荐","settings.learn.optDecision.desc":"闭合分类 + 把握度分流，极低开销","settings.learn.optDefault.title":"跟随 DSH 默认模型","settings.learn.optDefault.badge":"关思考","settings.learn.optDefault.sub":"DSH 默认模型（自动关闭思考）","settings.learn.optDefault.desc":"免额外配置，自动请求关闭深度思考","settings.learn.none.title":"跟随 DSH 默认模型","settings.learn.none.sub":"已默认请求关闭深度思考（减少耗时与输出截断）","settings.learn.none.badge":"默认关思考","settings.learn.none.hint":"未在 DSH 中自动检测到决策模型，当前免配置直接复用 DSH 默认模型。如果想获得更快、更省、零截断的分类效果，可让 DSH 帮你配或手动填写：","settings.learn.forced.title":"跟随 DSH 默认模型","settings.learn.forced.sub":"已优先请求最低/关闭思考档位","settings.learn.forced.badge":"模型不支持关闭思考","settings.learn.forced.warn":"当前 DSH 默认模型未开放「关闭思考」档位，整理时可能耗时较长。Slate 已启用 120 秒超时与分批预算保护；建议配置一个决策模型（或切到非推理默认模型）：","settings.learn.askDsh":"让 DSH 帮我配决策模型","settings.learn.askDshHint":"已在新会话中启动引导（不读写你的密钥原文）；配好回到本页将自动重新检测。","settings.learn.askDshUnavailable":"当前环境暂不支持自动打开引导会话，请复制下方提示词手动发起，或使用手动配置。","settings.learn.assist.title":"让 DSH 帮我配决策模型","settings.learn.assist.intro":"将在所选工作区用所选模型新建一个会话并发送下方引导提示词（全程不读写你的密钥原文）。配好切回本页后会自动重新检测。","settings.learn.assist.loading":"正在读取工作区与可用模型…","settings.learn.assist.workspace":"新建会话所在工作区","settings.learn.assist.workspaceDefault":"{name}（默认）","settings.learn.assist.workspaceFallback":"默认工作区","settings.learn.assist.model":"本次会话所用模型","settings.learn.assist.modelDefault":"{name}（当前默认）","settings.learn.assist.promptLabel":"将发送的配置提示词预览","settings.learn.assist.start":"新建会话并发送","settings.learn.assist.opening":"正在新建会话…","settings.learn.assist.close":"取消","settings.learn.assist.copy":"复制提示词","settings.learn.assist.copied":"已复制配置提示词，粘贴到任意 DSH 会话即可开始引导；配好切回本页将自动重新检测。","settings.learn.assist.copyFailed":"复制提示词失败，请手动选中上方预览文本复制。","settings.learn.assist.failed":"未能启动引导会话：{reason}。你可以点击「复制提示词」手动发起。","settings.learn.assist.unavailable":"当前环境不支持自动新建会话，请点击「复制提示词」后在任意 DSH 会话中粘贴发送。","settings.learn.manualOpen":"手动配置 ▸","settings.learn.manualClose":"收起手动配置 ▾","settings.learn.rescan":"重新检测","settings.learn.rescanning":"检测中…","settings.learn.rescanFound":"已检测到决策模型 {model}","settings.learn.rescanNone":"未检测到决策模型，继续跟随 DSH 默认模型","settings.learn.manual.title":"手动指定决策模型（OpenAI 兼容接口）","settings.learn.manual.hint":"留空则继续用 DSH 默认模型","settings.learn.manual.baseUrl":"Base URL","settings.learn.manual.model":"模型 ID","settings.learn.manual.apiKey":"API Key 或环境变量名（存放在本地配置，不入日志）","settings.learn.manual.apiKeyPlaceholder":"输入 API Key 或填写环境变量名，如 DECISION_API_KEY","settings.learn.manual.savedKeyPlaceholder":"已保存密钥（留空则保持不变）","settings.learn.manual.testHint":"启用前会先测试 1 次分类连通性","settings.learn.manual.test":"测试连接","settings.learn.manual.testing":"测试中…","settings.learn.manual.testOk":"✓ 连接成功（延迟 {ms}ms，支持闭合分类）","settings.learn.manual.testOkProb":"✓ 连接成功（延迟 {ms}ms，支持闭合分类与校准把握度）","settings.learn.manual.testFail":"连接测试失败：{message}","settings.learn.manual.saveEnable":"测试并启用","settings.learn.decisionModeLine":"模式：决策模型闭合分类（低耗时、无思考链截断）","settings.learn.lastRunDecision":"上次整理 {time} · 耗时 {sec} 秒 · {n} 次分类","settings.learn.fallbackNotice":"决策模型暂不可用，本次已自动回退到 DSH 默认模型（关思考）完成整理","settings.learn.confidence":"把握度 {pct}%","settings.learn.frequency":"整理频率","settings.learn.freq.daily":"每天","settings.learn.freq.3days":"每 3 天","settings.learn.freq.weekly":"每周","settings.learn.freq.manual":"仅手动","settings.learn.caps":"每次上限 {in} 输入 · {out} 输出 · 每月 {month} token","settings.learn.lastRun":"上次整理 {time} · 输入 {in} / 输出 {out} token","settings.learn.neverRun":"尚未整理","settings.learn.monthUsed":"本月已用 {used} / {month} token","settings.learn.runNow":"现在整理","settings.learn.running":"正在整理…","settings.learn.runDone":"整理完成：生效 {applied} · 建议 {suggestions} · 观察 {watching}","settings.learn.runPartial":"已整理部分内容（生效 {applied} · 建议 {suggestions} · 观察 {watching}），达到本次上限，剩余将在下次继续","settings.learn.runFailed":"整理未完成：{message}","settings.learn.err.MAX_TOKENS":"模型输出达到上限而被截断（若使用的是深度思考/推理模型，思考过程可能占满输出上限；可在 DSH 默认模型设置中切换非推理模型，或在插件配置文件中调高单次输出上限）","settings.learn.err.TIMEOUT":"模型请求超时，请稍后重试","settings.learn.err.BAD_JSON":"模型返回内容格式无效，未能解析为规则结果","settings.learn.err.ABORTED":"本次整理已取消","settings.learn.err.NO_MODEL":"未选择默认模型，请先在 DSH 中配置默认模型","settings.learn.err.NO_SERVICE":"模型服务当前不可用，请检查 DSH 模型配置","settings.learn.err.MONTHLY_CAP":"已达到本月整理上限","settings.learn.err.TOKEN_CAP":"已达到单次整理上限","settings.learn.err.INSECURE_URL":"决策模型地址必须以 https 开头（http 只允许本机地址）","settings.learn.err.LLM_FAILED":"模型调用失败，请检查模型配置或网络后重试","settings.learn.disableApplied":"先不用学到的规则（保留，不删除）","settings.learn.learnedHeader":"Slate 学到了什么","settings.learn.scopeGlobal":"全局","settings.learn.confirmTitle":"需要你点一下确认","settings.learn.activeTitle":"已记住的规则","settings.learn.remember":"好的，记住","settings.learn.skip":"不用","settings.learn.techDetails":"技术详情 ▸","settings.learn.hideDetails":"收起详情 ▾","settings.learn.detailLine":"作用域：{scope} · 规则：{expr}","settings.learn.target.files":"这些文件","settings.learn.target.folder":"{name} 文件夹","settings.learn.target.ext":"{ext} 文件","settings.learn.target.dirExt":"{dir} 里的 {ext} 文件","settings.learn.plain.pathClass.ignore.project":"在 {scope} 里改 {target}时，别再提醒我“没跑测试”","settings.learn.plain.pathClass.ignore.global":"在所有项目里改 {target}时，别再提醒我“没跑测试”","settings.learn.plain.pathClass.doc.project":"在 {scope} 里改 {target}时，不当成改代码","settings.learn.plain.pathClass.doc.global":"在所有项目里，改 {target}时不当成改代码","settings.learn.plain.pathClass.code.project":"在 {scope} 里改 {target}时，按改代码处理（改后提醒跑测试）","settings.learn.plain.pathClass.code.global":"在所有项目里改 {target}时，按改代码处理（改后提醒跑测试）","settings.learn.plain.verifyCommand.A.project":"在 {scope} 里运行 {cmd} 时，算作跑过正式测试","settings.learn.plain.verifyCommand.A.global":"在所有项目里运行 {cmd} 时，算作跑过正式测试","settings.learn.plain.verifyCommand.B.project":"在 {scope} 里运行 {cmd} 时，算作跑过脚本检查","settings.learn.plain.verifyCommand.B.global":"在所有项目里运行 {cmd} 时，算作跑过脚本检查","settings.learn.plain.verifyCommand.none.project":"在 {scope} 里运行 {cmd} 时，不算跑过测试","settings.learn.plain.verifyCommand.none.global":"在所有项目里运行 {cmd} 时，不算跑过测试","settings.learn.plain.probeCommand.project":"在 {scope} 里运行 {cmd} 只当查看信息，失败不报错","settings.learn.plain.probeCommand.global":"在所有项目里运行 {cmd} 只当查看信息，失败不报错","settings.learn.plain.runnerCoverage.project":"在 {scope} 里，{runner} 只负责检查 {target} 的改动","settings.learn.plain.runnerCoverage.global":"在所有项目里，{runner} 只负责检查 {target} 的改动","settings.learn.plain.fileDependency.project":"在 {scope} 里改了 {target} 后，需要重跑 {readBy}","settings.learn.plain.fileDependency.global":"在所有项目里改了 {target} 后，需要重跑 {readBy}","settings.learn.plain.projectMode.code":"把 {scope} 当作代码项目，开启“改代码后提醒跑测试”","settings.learn.plain.projectMode.general":"把 {scope} 当作通用任务项目，关闭“改代码后提醒跑测试”","settings.learn.summary":"已记住 {applied} · 待确认 {suggestions} · 观察中 {watching}","settings.learn.bugs":"给开发者 {n} 条","settings.learn.copyBugs":"复制","settings.learn.copied":"已复制","settings.learn.mem0Note":"提示：当前已装的 Mem0 未声明排除学习请求","settings.learn.empty":"还没有学到的规则","overlay.ariaLabel":"Slate 项目文档与交接浮窗","overlay.defaultProject":"当前项目","overlay.projectSelect":"切换项目","overlay.loadFailed":"读取项目文档状态失败","overlay.actionFailed":"操作失败","overlay.error.unavailable":"文档托管服务暂未就绪","overlay.error.invalidProject":"未找到对应的项目记录","overlay.error.invalidParams":"操作参数无效，请刷新后重试","overlay.mode.managed":"Slate 托管","overlay.mode.docsDetected":"已检测到 docs/","overlay.autonomy.auto":"全自动","overlay.autonomy.default":"默认","overlay.autonomy.confirm":"每次确认","overlay.headline.attention":"有 {n} 件事需要确认","overlay.headline.ready":"项目文档与交接都正常","overlay.headline.calm":"按计划推进中","overlay.tab.overview":"总览","overlay.tab.docs":"文档","overlay.tab.rules":"规则","overlay.tab.eco":"联动","overlay.handoff.toast":"已给 {project} 的新对话交接好了","overlay.handoff.backfillTitle":"交接时自动补齐了近期进展","overlay.handoff.backfillNote":"同步写回托管文档后，后续新对话可直接沿用。","overlay.handoff.recentSession":"新开会话","overlay.badge.pending":"待你确认","overlay.badge.conflict":"并行改动","overlay.badge.backfill":"待写回","overlay.badge.backfilled":"含自动补齐","overlay.badge.synced":"已同步","overlay.badge.delivered":"已交接","overlay.overview.attentionTitle":"需要确认","overlay.overview.attentionCount":"{n} 项待处理","overlay.overview.handoffTitle":"最近交接","overlay.overview.noneYet":"暂无记录","overlay.overview.handoffEmpty":"下次开新对话时，Slate 会把规范、约束和进展安静带过去。","overlay.overview.modulesTitle":"更多分栏","overlay.overview.modulesHint":"点一下切到对应页","overlay.overview.docsSub":"规范 {spec} · 上下文 {context} · 决策 {decision} · 进展 {progress}","overlay.overview.rulesSub":"{rules} 条规则生效 · {inj} 条注入记录","overlay.conflict.title":"{file} 正被多个会话同时改动","overlay.conflict.sessions":"涉及会话：{sessions}","overlay.conflict.keepGoing":"知道了，继续","overlay.conflict.ignore":"不再提醒","overlay.docs.storageTitle":"文档与自主度","overlay.docs.activeItems":"{n} 条有效内容","overlay.docs.managedDesc":"写操作通过 Slate 排队保存，不直接改动工作区文件，随时可按条撤销。","overlay.docs.detectedDesc":"工作区已有 docs/；当前自动记录先保存在 Slate 托管区，不直接覆盖仓库文件。","overlay.docs.autonomyLabel":"修改自主度","overlay.docs.editsTitle":"最近改动记录","overlay.docs.editsCount":"{n} 条记录","overlay.docs.noEdits":"还没有自动记录的文档改动。","overlay.docs.showDiff":"看改动与来源","overlay.docs.hideDiff":"收起","overlay.docs.undoConflictBanner":"这条改动后来又有新变化，已停下没有覆盖","overlay.docs.undoConflictDetail":"原内容校验为 {expected}，当前为 {current}。为避免误盖最新修改，请先查看完整文档后再决定。","overlay.editStatus.applied":"已保存","overlay.editStatus.pending":"待确认","overlay.editStatus.rejected":"已取消","overlay.editStatus.undone":"已撤销","overlay.editStatus.superseded":"已替换","overlay.editStatus.conflict":"冲突未写入","overlay.sourceLabel":"来源","overlay.rules.injectionsTitle":"最近提醒与交接记录","overlay.rules.injectionsCount":"{n} 条","overlay.rules.noInjections":"还没有交接或提醒记录。","overlay.rules.kindHandoff":"开场交接","overlay.rules.kindReminder":"过程提醒","overlay.rules.muted":"已静音","overlay.rules.promoted":"已存为规则","overlay.rules.showDetail":"展开详情","overlay.rules.sentText":"实际发给 AI 的内容","overlay.rules.activeTitle":"项目规则","overlay.rules.activeCount":"{n} 条生效","overlay.rules.noRules":"还没有固定规则，可在下方直接添加。","overlay.rules.sourceManual":"手动添加","overlay.rules.sourceAuto":"整理生成","overlay.rules.stateOn":"生效中","overlay.rules.stateOff":"已关闭","overlay.rules.addPlaceholder":"加一条项目规则（回车保存）…","overlay.eco.handoffKey":"折叠与交接","overlay.eco.syncKey":"记忆同步","overlay.eco.reserveKey":"协同分工","overlay.eco.strataDesc":"结合上下文水位与折叠节奏安排开场交接，不重复塞入旧提示。","overlay.eco.strataReserve":"只读检测 Strata 服务状态；后续可联动更细的阶段边界。","overlay.eco.mem0Desc":"项目决策变更后会通知 Mem0 核对旧记忆，避免与最新决定打架。","overlay.eco.mem0Reserve":"项目事实由 Slate 统一维护，Mem0 专注个人习惯与跨项目经验。","overlay.section.spec":"规范 (Spec)","overlay.section.context":"上下文 (Context)","overlay.section.decision":"决策 (Decision)","overlay.section.progress":"进展 (Progress)","overlay.modal.title":"完整项目文档（只读浏览）","overlay.modal.verifyCmd":"验证命令：","overlay.modal.expectedPass":"参考通过数：","overlay.modal.terms":"统一术语：","overlay.modal.notes":"补充说明：","overlay.modal.emptySection":"「{section}」里还没有内容。","overlay.doc.superseded":"已过期","overlay.action.approve":"同意保存","overlay.action.reject":"取消","overlay.action.undo":"撤销","overlay.action.syncBackfill":"同步写回","overlay.action.reinject":"再提醒一次","overlay.action.promoteRule":"存成规则","overlay.action.mute":"以后别拦这条","overlay.action.unmute":"恢复提醒","overlay.action.openArchive":"查看归档","overlay.action.promoteMem0":"设为 Mem0 全局偏好","overlay.action.promotedMem0":"已同步全局","overlay.action.queuedMem0":"排队待入库","overlay.action.resyncMem0":"重新同步","overlay.action.enable":"打开","overlay.action.disable":"关闭","overlay.action.deleteRule":"删除","overlay.action.addRule":"+ 添加","overlay.action.viewFullDocs":"查看完整文档 ›","overlay.action.fullDocsShort":"文档 ›","overlay.action.close":"关闭","overlay.action.retry":"重试","overlay.action.dismiss":"知道了","overlay.notice.approved":"已同意并保存到托管文档","overlay.notice.rejected":"已取消这条改动","overlay.notice.testRegression":"通过数量低于上次（上次 {expected}，当前 {observed}），已拦下保存","overlay.notice.evidenceMismatch":"填报的通过数（{observed}）与最近测试记录（{expected}）不一致，已拦下保存","overlay.notice.missingPassingEvidence":"缺少通过验证记录（需至少 {expected} 项通过），暂不能保存","overlay.notice.cannotLowerExpectedPass":"不能下调已有通过标准（当前要求至少 {expected} 项通过）","overlay.notice.quoteNotFound":"对话里未找到对应的用户原话，暂不能保存规范改动","overlay.notice.conflictBlocked":"内容版本冲突，未能直接写入，已刷新最新状态","overlay.notice.notPending":"这条待确认改动已处理或不存在，已刷新列表","overlay.notice.notApplied":"这条改动当前不是已保存状态，无法撤销","overlay.notice.nothingToUndo":"没有可撤销的改动记录","overlay.notice.duplicateTargetId":"存在重复的目标决策标识，已中止保存","overlay.notice.ruleNotFound":"没有找到对应的项目规则，已刷新列表","overlay.notice.injNotFound":"没有找到这条提醒或交接记录，已刷新列表","overlay.notice.handoffNotFound":"没有找到对应的补齐交接记录，已刷新列表","overlay.notice.emptyRuleText":"规则正文不能为空","overlay.notice.undone":"已撤销这条改动","overlay.notice.synced":"已把补齐的进展写回托管文档","overlay.notice.conflictResolved":"已记下这次确认","overlay.notice.conflictIgnored":"已忽略这条并行改动提醒","overlay.notice.autonomySaved":"已切换为「{level}」","overlay.notice.ruleEnabled":"已打开这条规则","overlay.notice.ruleDisabled":"已关闭这条规则","overlay.notice.ruleDeleted":"已删除这条规则","overlay.notice.ruleAdded":"新规则已添加并生效","overlay.notice.injMuted":"已将这条记录设为静音","overlay.notice.injUnmuted":"已取消这条记录的静音","overlay.notice.injPromoted":"已保存为项目规则","overlay.notice.reinjected":"已排队在下一步提醒当前会话","overlay.notice.reinjectBlocked":"当前会话暂时无法接收重复提醒","overlay.notice.noOpenSession":"当前会话暂不可用，或不属于所选项目","overlay.docs.unverifiedTitle":"未重新核对的外部修改","overlay.docs.unverifiedBadge":"未经核对","overlay.docs.unverifiedDesc":"以下仓库文档在 Slate 之外被修改过，重读或确认后可刷新校验状态：","overlay.docs.pathsLabel":"映射文件：","overlay.docs.openQuestionsLabel":"待确认问题：","overlay.action.ackExternalEdits":"已知悉，刷新校验","overlay.action.initRepoDocs":"帮它建一份 docs/","overlay.action.reinitRepoDocs":"查看 docs/ 初始化预览","overlay.notice.externalEditsAcked":"已确认外部改动并刷新校验","overlay.notice.missingRepoRoot":"未找到项目工作区目录，暂无法扫描或写入","overlay.notice.repoRootMismatch":"当前工作区目录与已绑定仓库不一致，已阻止写入","overlay.notice.initParamsMismatch":"初始化选项已变化，请先刷新预览后再确认写入","overlay.notice.extPartialMismatch":"部分文件在操作期间又有新改动，已保留在提醒列表中","overlay.notice.initTokenInvalid":"初始化确认凭证已失效或已使用，请重新预览","overlay.notice.initApplied":"已写入 {n} 个文件到仓库（未执行 git commit）","overlay.extKind.modified":"外部改过","overlay.extKind.added":"外部新增","overlay.extKind.deleted":"已被删除","overlay.extSection.spec":"规范","overlay.extSection.context":"上下文","overlay.extSection.decision":"决策","overlay.extSection.progress":"进展","overlay.extSection.rules":"规则","overlay.extSection.doc":"文档","overlay.eco.docsBridgeTitle":"仓库 docs/ 文档","overlay.eco.docsBridgeReady":"已关联","overlay.eco.docsBridgeNone":"未建立","overlay.eco.docsBridgeDesc":"可将项目规范、上下文、决策、进展与规则同步到仓库 docs/ 目录；需你在预览后人工确认才会写入。","overlay.eco.contractsTitle":"实时接口连接与统计","overlay.eco.contractLinked":"已连接 {v}","overlay.eco.contractOff":"未开启","overlay.eco.statsArchive":"已关联归档","overlay.eco.statsSuperseded":"决策失效通知","overlay.eco.statsPromoted":"升级全局偏好","overlay.rules.recurringTitle":"跨项目常出现规则","overlay.rules.recurringDesc":"仅在你点击确认后才写入 Mem0 全局偏好，不会自动修改其它项目：","overlay.rules.recurringProjects":"已在 {n} 个项目出现","overlay.rules.mutedTitle":"已屏蔽的提醒策略","overlay.rules.mutedCount":"{n} 条","overlay.rules.sourceLearned":"决策学习","overlay.notice.mem0PromotedAdd":"已写入 Mem0 全局偏好","overlay.notice.mem0PromotedDedup":"Mem0 已有相近全局偏好，已跳过重复写入","overlay.notice.mem0PromotedQueued":"已排队等待同步到 Mem0 全局偏好","overlay.notice.mem0Unavailable":"Mem0 同步服务当前未启用或不可用","overlay.notice.mem0Unconfirmed":"需要人工确认后才可写入 Mem0 全局偏好","overlay.notice.mem0Unsafe":"规则内容为空或含有本地路径，已停止写入全局偏好","overlay.notice.mem0LocalSaveFailed":"已写入 Mem0 全局偏好，但本地记录保存未成功，请刷新确认","overlay.notice.ruleInactive":"这条规则已停用，无法升级为全局偏好","overlay.notice.ruleTextMismatch":"规则内容在确认期间发生了变化，已刷新列表","overlay.notice.cannotMuteHandoff":"开场交接条不支持按提醒规则屏蔽","overlay.notice.mutePolicySaved":"已设为以后不再提醒同类内容","overlay.notice.mutePolicyRemoved":"已恢复该条提醒","overlay.archive.title":"Strata 对话归档（只读）","overlay.archive.loading":"正在读取归档…","overlay.archive.partial":"内容较长，仅展示前段摘录","overlay.archive.rotated":"这条归档已随 Strata 对话轮转清理，暂不可查看全文。","overlay.archive.missing":"暂未找到对应的 Strata 归档条目。","overlay.archive.unavailable":"Strata 归档服务当前未连接或已关闭。","overlay.archive.invalidRef":"归档引用格式无效，已跳过读取。","overlay.archive.forbidden":"这条归档不属于当前项目，已阻止读取。","overlay.archive.error":"读取 Strata 归档失败，请稍后重试。","overlay.initModal.title":"为项目建一份 docs/（五步预览与确认）","overlay.initModal.stepScan":"1. 扫描项目","overlay.initModal.stepConflicts":"2. 处理已有文件","overlay.initModal.stepEstimate":"3. 体量估算与待确认问题","overlay.initModal.stepPreview":"4. 分段文件预览","overlay.initModal.stepConfirm":"5. 确认写入（不运行 git commit）","overlay.initModal.detectedCmd":"识别到的验证命令：","overlay.initModal.noneFound":"无","overlay.initModal.agentsNote":"默认完全不改动 AGENTS.md / CLAUDE.md。","overlay.initModal.agentsUntouched":"保持 AGENTS.md / CLAUDE.md 原样（默认）","overlay.initModal.agentsAppend":"在末尾附一行指向 docs/.slate.json 的说明","overlay.initModal.progressKeep":"保留根目录现有的 PROGRESS.md","overlay.initModal.progressMigrate":"汇总迁移到 docs/PROGRESS.md","overlay.initModal.existingFound":"发现已有非空文件：","overlay.initModal.existingMerge":"保留并合并现有仓库文档（默认）","overlay.initModal.existingOverwrite":"用当前托管记录覆盖已有文件","overlay.initModal.estimatedChars":"预计生成 {files} 个文件，约 {chars} 字（约 {tokens} tokens）","overlay.initModal.migratedItems":"保留并转入已有条目 {n} 条","overlay.initModal.refreshPreview":"刷新预览","overlay.initModal.confirmWrite":"确认写入以上文件","overlay.initModal.writing":"正在写入…","ledger.dialogLabel":"Slate 项目面板","ledger.dock.count":"Slate · {n} 条","ledger.dock.pendingBadge":"{n} 条待确认","ledger.project.noSessionSuffix":"（未开对话）","ledger.action.exportConnect":"导出与接入","ledger.action.close":"收起","ledger.action.viewFoldSummary":"看折叠摘要","ledger.action.promoteGlobal":"写入全局记忆","ledger.action.delete":"删除","ledger.action.undo":"撤销","ledger.action.recall":"撤回","ledger.action.jumpToSession":"去查看","ledger.session.awaiting":"另一个对话「{title}」正在等你确认","ledger.session.awaitingAnon":"另一个对话正在等你确认","ledger.session.justDone":"另一个对话「{title}」刚刚完成","ledger.session.justDoneAnon":"另一个对话刚刚完成","ledger.section.recap":"进度回顾","ledger.section.memory":"项目记忆","ledger.section.todo":"待办事项","ledger.recap.emptyWithRules":"尚未开始对话，已自动读取项目内的既有约定。","ledger.recap.emptyNow":"暂无进度记录，直接输入问题即可继续。","ledger.recap.emptyNext":"下一步：确认当前待办或直接开启下一轮对话。","ledger.memory.vetoTitle":"约束边界","ledger.memory.globalTag":"已写入全局记忆","ledger.memory.empty":"暂无项目记忆","ledger.memory.placeholder":"补充一条项目记忆，回车记下…","ledger.todo.empty":"暂无待办","ledger.todo.addTrigger":"+ 新增待办","ledger.todo.placeholder":"写一条待办事项，回车添加…","ledger.undo.deletedTrio":"已删除，并同步将 Mem0 相关旧记忆标为过期","ledger.undo.deletedSolo":"已删除","ledger.undo.promoted":"已写入全局记忆（Mem0），跨项目可复用","ledger.footer.trio":"已联动 Strata 折叠摘要 · Mem0 全局记忆","ledger.recapCap.titleAway":"进度回顾 · 刚才离开 {m} 分钟","ledger.recapCap.titleManual":"进度回顾 · 当前项目","ledger.recapCap.sub":"由上次进度与近期操作整理，未插入正式对话","ledger.recapCap.openPanel":"展开项目面板","ledger.recapCap.close":"收起回顾","ledger.drawer.title":"Strata 折叠摘要","ledger.drawer.back":"← 返回","ledger.drawer.meta":"来自 {session} · {time}","ledger.drawer.metaDefault":"项目当前上下文摘要","ledger.drawer.anonSession":"历史会话","ledger.drawer.recentSession":"近期对话","ledger.drawer.topicLabel":"主题","ledger.drawer.cardTitle":"压缩后的阶段总结","ledger.drawer.rawLabel":"原始对话片段","ledger.drawer.emptyBullets":"暂无可展示的折叠摘要条目，可直接查看或继续当前进度。","ledger.drawer.expandRaw":"展开原文","ledger.drawer.collapseRaw":"收起原文","ledger.drawer.loadingRaw":"正在读取原文片段…","ledger.drawer.rawUnavailable":"当前未关联可展开的 Strata 对话原文。","ledger.drawer.footTrio":"来自 Strata 折叠摘要 · 按需展开原文","ledger.drawer.footSolo":"独立模式 · 安装 Strata 后可关联完整跨会话摘要","ledger.drawer.jumpSource":"去这场对话 ›","ledger.emptyGuide":"新项目可直接开始对话，或随时记下项目约束与待办；后续进度会自动汇总在这里。","ledger.export.title":"导出与接入","ledger.export.tabSummary":"复制摘要","ledger.export.tabMcp":"MCP 与单文件","ledger.export.summaryDesc":"干净纯文本摘要，可直接粘贴给协作者或其他网页端对话","ledger.export.copySummary":"复制摘要","ledger.export.copied":"已复制","ledger.export.copyConfig":"复制配置","ledger.export.briefToggle":"同步只读单文件 .slate/brief.md","ledger.export.briefOn":"已同步生成只读单文件 .slate/brief.md，进度与记忆更新时单向刷新，不覆盖外部改动。","ledger.export.briefOff":"默认关闭；需要外部工具直接读取仓库内文件时再开启。","ledger.export.briefNoRoot":"当前项目未关联工作区目录，暂无法写入 .slate/brief.md。","ledger.export.footSummary":"适合任何任务直接分享上下文","ledger.export.footMcp":"本地 stdio 直连，不依赖云端中转","ledger.export.done":"完成","ledger.export.projLine":"项目：{project}","ledger.export.recapHeading":"进度回顾：","ledger.export.memoryHeading":"项目记忆：","ledger.export.todoHeading":"待办事项：","ledger.export.globalSuffix":"（全局同步）"};
-      const en = {"app.title":"Projects","app.description":"Session status across your workspaces, grouped by project","shell.loading":"Loading…","shell.empty":"No sessions yet","shell.unavailable":"Status unavailable","error.requestFailedHttp":"Request failed ({endpoint}): HTTP {status}","error.requestFailed":"Request failed ({endpoint})","dock.short.error.one":"{n} error","dock.short.error.other":"{n} errors","dock.short.approval":"{n} to approve","dock.short.question":"{n} to answer","dock.short.failing":"{n} failing","dock.short.interrupted":"{n} stopped","dock.short.running":"{n} running","dock.short.ready":"Ready","dock.short.unavailable":"Unavailable","dock.full.error":"Slate · {title} hit an error","dock.full.approval":"Slate · {title} needs approval","dock.full.question":"Slate · {title} needs an answer","dock.full.failing":"Slate · {title} is failing","dock.full.interrupted":"Slate · {title} stopped","dock.full.done":"Slate · {title} is done","dock.full.multi":"Slate · {n} sessions need you","dock.full.running.one":"Slate · {n} session running","dock.full.running.other":"Slate · {n} sessions running","dock.full.ready":"Slate · Nothing needs you","dock.full.unavailable":"Slate · Status unavailable","dock.unavailableHint":"Session status could not be read just now; it retries on its own.","dock.state.error":"Error","dock.state.approval":"Needs approval","dock.state.question":"Needs answer","dock.state.failing":"Failing","dock.state.interrupted":"Stopped","dock.card.title":"Slate · Sessions","dock.card.summary":"Running {running} · Recently done {done}","dock.card.openPanel":"Open panel","dock.card.settings":"Settings","dock.short.unanswered":"{n} for you","dock.full.unanswered":"Slate · {title} needs a look from you","dock.state.unanswered":"For you","dock.short.m1Pending":"{n} pending","dock.full.m1Pending":"Slate · {n} doc or handoff items need a look","settings.title":"Slate","settings.subtitle":"Watches session status and checks across your workspaces, grouped by project, and reminds the working model when something is off.","settings.card.refresh":"Refresh","settings.refreshSeconds":"Refresh","settings.refresh.10":"10 s","settings.refresh.30":"30 s","settings.refresh.60":"60 s","settings.refresh.300":"5 min","settings.refresh.0":"Manual","settings.refreshHint":"Approvals, errors and turn ends update right away; this only sets how often all sessions are checked. Paused while the window is in the background. Watching makes no model calls and uses no conversation tokens; only a reminder adds one short note to that session.","settings.recentDoneHours":"Keep done for","settings.recent.2":"2 hours","settings.recent.24":"24 hours","settings.recent.72":"3 days","settings.card.dock":"Status bar","settings.dockEnabled":"Show in status bar","settings.dockDetails":"Show details in the status bar","settings.dockDetailsHint":"On: the status bar always shows the full details. Off: it shows a short status, and a new notice stays for 8 seconds before moving into the hover card. Display only. Applies immediately.","settings.card.interop":"Works with","settings.family.state.linked":"Linked","settings.family.state.installed":"Installed","settings.family.state.absent":"Not installed","settings.family.strata.linked":"the board shows each session's context usage","settings.family.strata.installed":"context usage appears once Strata is updated","settings.family.strata.absent":"install it to show each session's context usage","settings.family.mem0.linked":"the board shows the project background","settings.family.mem0.installed":"the project background appears once Mem0 is updated","settings.family.mem0.absent":"install it to show the project background","settings.family.strata.linkedV2":"the board shows each session's context usage, and sessions are reminded to write a hand-off before they fold","settings.family.strata.installedNew":"this Slate can't read the newer Strata; update Slate to show context usage","settings.family.strata.installedError":"Strata could not be read; it is checked again on the next refresh","settings.family.mem0.installedOff":"Mem0 is off or not on per-project local storage, so no project background","settings.family.mem0.installedNew":"this Slate can't read the newer Mem0; update Slate to show the project background","settings.family.mem0.installedError":"Mem0 could not be read; it is checked again on the next refresh","settings.save":"Save settings","settings.saving":"Saving…","settings.unsaved":"Unsaved changes","settings.discard":"Discard","settings.saved":"Saved","settings.reset":"Restore defaults","settings.resetConfirm":"Restore all defaults?","settings.resetDone":"Defaults restored","settings.saveFailed":"Could not save settings.","settings.restartHint":"Takes effect after restarting DSH","settings.readOnly":"This configuration is read-only here.","settings.loading":"Loading…","settings.card.remind":"Remind the model","settings.remindLevel":"Reminder level","settings.level.off":"Off","settings.level.restrained":"Light","settings.level.standard":"Standard","settings.level.active":"Active","settings.level.default":"Default","settings.levelDesc.sep":": ","settings.levelDesc.off":"no reminders; problems only show on the board.","settings.levelDesc.restrained":"Reminds the model in these cases: code changed but not tested; tested but not passing; changed again after testing; failing again and again, retrying over and over; the same file changed by another session; something that passed before fails again. If the model is about to say it's done without testing, it is stopped and reminded once first. Sessions that have already stopped are left alone. At most 2 reminders per problem.","settings.levelDesc.standard":"Everything in Light. Also, when the work is done, it reminds the model to tick finished items in a checklist such as PROGRESS.md; when the context is nearly full, it reminds it to write a hand-off first (needs Strata). Problems found while a session is running are reminded right away. At most 2 reminders per problem.","settings.levelDesc.active":"Everything in Standard. Also, a problem found after a session has stopped wakes it up to deal with it. Retrying over and over is flagged after 2 failures. At most 3 reminders per problem.","settings.levelDesc.custom":"Custom","settings.levelDesc.customBase":" (from {level})","settings.levelDesc.customBody":"{types} · retries after {n} · at most {m}.","settings.levelDesc.customNone":"no reminders","settings.typesJoin":"; ","settings.remindHint":"When Slate spots a problem, it appends one short reminder to that session, marked as not from you. If the same problem still has no response after the limit, it is handed to you: the session shows under \"Needs you\" on the board, marked ↑. Nothing is added when there is no problem.","settings.wake.warn":"⚠ Active wakes sessions to deal with problems while you are away. They run many more turns and use noticeably more tokens.","settings.wake.spacing":"Time between wakes","settings.wake.first":"After the first, wait","settings.wake.then":"minutes, then","settings.wake.upTo":"more minutes each time, up to","settings.wake.hours":"hours","settings.wake.max":"Wake the same session at most","settings.wake.maxUnit":"times; resets when you message it","settings.custom":"Custom","settings.customOffHint":"Off sends no reminders; pick a level to adjust each kind.","settings.kind.failing":"Tests not passing","settings.kind.stale":"Not retested after changes","settings.kind.gap":"No tests run","settings.kind.loop":"Retrying over and over","settings.kind.conflict":"Same file, several sessions","settings.kind.regress":"Tests failing again","settings.kind.relay":"Time to write a hand-off","settings.kind.recon":"Time to tick the checklist","settings.kindList.failing":"tests not passing","settings.kindList.stale":"not retested after changes","settings.kindList.gap":"no tests run","settings.kindList.loop":"retrying over and over","settings.kindList.conflict":"same file, several sessions","settings.kindList.regress":"tests failing again","settings.kindList.relay":"time to write a hand-off","settings.kindList.recon":"time to tick the checklist","settings.kindHint.failing":"A check failed and the turn is ending before it passes again","settings.kindHint.stale":"Code changed after a check passed, and the old result is still being relied on","settings.kindHint.gap":"Code changed and the turn is ending without a check","settings.kindHint.loop":"The same check keeps failing with new arguments, or across turns; a turn that keeps ending on the same failure is handled by \"Tests not passing\"","settings.kindHint.conflict":"Another session is editing the same file","settings.kindHint.regress":"A check that passed in another session fails here","settings.kindHint.relay":"Context is near Strata's fold line; ask for a hand-off","settings.kindHint.recon":"Checks passed at the end of a turn; ask to tick the checklist","settings.loopThreshold":"Retrying over and over: failures before it counts","settings.maxRepeats":"Hand a problem to you after reminding it","settings.times":"{n} times","settings.timesOne":"{n} time","settings.backToPreset":"Back to the \"{level}\" preset","settings.otherSessionAction":"When another session has a problem","settings.other.board":"Board only","settings.other.send":"Send to that session","settings.other.spawn":"Start a new session","settings.defaultSuffix":" (default)","settings.otherDesc.board":"Leaves that session alone; it is only marked on the board and in the reminder log.","settings.otherDesc.send":"Queued for that session and delivered with its next turn; only Active wakes an idle session.","settings.otherDesc.spawn":"Opens a new session that takes over with the problem and a hand-off.","settings.otherScope":"All three apply only to active sessions in this window; other sessions are only marked on the board.","settings.card.board":"Board","settings.awaySummary":"Show a summary when you come back","settings.checklist":"Checklist","settings.checklistRow":"{project} · {file} › {section}","settings.checklistRowFile":"{project} · {file}","settings.checklistClear":"Clear","settings.checklistHint":"Checklists only count checkboxes (- [ ] / - [x]) and are looked up in the project root and docs/ in this order: your choice → MAINTENANCE.md → PROGRESS.md → SPEC.md.","settings.checklistRestoreHints":"Restore all checklist hints","settings.checklistHintsRestored":"Checklist hints restored","settings.checklistFailed":"That did not work; try again later","sidebar.view.current":"This project","sidebar.view.all":"All","sidebar.view.label":"View","sidebar.updated":"Updated {time}","sidebar.updatedFailed":"Refresh failed","sidebar.refresh":"Refresh","sidebar.time.justNow":"just now","sidebar.time.minutesAgo":"{n} min ago","sidebar.state.error":"Error","sidebar.state.approval":"Needs approval","sidebar.state.question":"Needs answer","sidebar.state.failing":"Failing","sidebar.state.interrupted":"Stopped","sidebar.state.running":"Running","sidebar.state.done":"Done","sidebar.state.idle":"Idle","sidebar.line2.approval":"Needs approval: {text}","sidebar.line2.question":"Needs answer: {text}","sidebar.line2.questionBare":"Waiting for an answer","sidebar.line2.error":"Error: {text}","sidebar.line2.interrupted":"Last run did not finish","sidebar.line2.milestone":"Phase: {text}","sidebar.section.attention":"Needs attention ({n})","sidebar.section.running":"Running ({n})","sidebar.section.recentDone":"Recently done ({n})","sidebar.background.source":"From DSH-Mem0","sidebar.empty.all":"Nothing running","sidebar.empty.noProject":"Nothing to show for this session yet","sidebar.ratio.title":"Context {n}% (read {time})","sidebar.ratio.titleNoTime":"Context {n}%","sidebar.more":"More actions","sidebar.menu.open":"Open session","sidebar.menu.saveMemory":"Save to memory","sidebar.menu.savedMemory":"Saved","sidebar.detail.loading":"Loading…","sidebar.detail.failed":"Could not load details","sidebar.detail.retry":"Retry","sidebar.detail.checks":"Checks","sidebar.detail.viewOutput":"View output","sidebar.detail.outputLoading":"Reading output…","sidebar.detail.outputUnavailable":"Output is no longer available","sidebar.detail.outputTruncated":"Long output, showing the first 64 KiB","sidebar.detail.copy":"Copy","sidebar.detail.copied":"Copied","sidebar.detail.collapse":"Hide","sidebar.detail.changes.one":"{n} file changed +{added} −{removed}","sidebar.detail.changes.other":"{n} files changed +{added} −{removed}","sidebar.detail.todo":"To-dos","sidebar.detail.todo.completed":"Done","sidebar.detail.todo.inProgress":"In progress","sidebar.detail.todo.pending":"Not started","sidebar.detail.folds":"Phases","sidebar.detail.empty":"No more details yet","sidebar.action.open":"Open session","sidebar.action.fix":"Fix in new session","sidebar.action.dispatch":"Send to this session…","sidebar.action.dispatchPlaceholder":"Describe the task in one line","sidebar.action.dispatchSend":"Send","sidebar.action.dispatchCancel":"Cancel","sidebar.action.working":"Sending…","sidebar.action.failed":"Not sent: {message}","sidebar.nav.archived":"This session is archived and cannot be opened","sidebar.nav.missing":"This session was deleted or is unavailable","sidebar.nav.failed":"Could not open this session","sidebar.project.unassigned":"No project","sidebar.error.generic":"Try again later","sidebar.error.stateUnreadable":"This project's data file can't be read; nothing was saved so it isn't overwritten","sidebar.error.stateNewer":"This project's data was saved by a newer version of this plugin; update it first. Nothing was saved","sidebar.error.rulesUnreadable":"The rules file has an error; rules stay unchanged until it's fixed","sidebar.error.historyIncomplete":"The rules history no longer reaches that version, so it can't be restored","session.untitled":"Session {id}","sidebar.background.label":"Background","project.sessions.one":"{n} session","project.sessions.other":"{n} sessions","board.need":"Needs you ({n})","board.remindLog":"Slate reminders ({n})","board.remindLog.sub":"{e} for you · {u} waiting on the model","board.remindLog.done":"Handled {n}","board.remindLog.ack":"Got it","board.remindLog.expand":"Details","board.remindLog.collapse":"Hide","board.remindLog.nth":"Reminder {n}","board.remindLog.off":"Model reminders are off; problems show only on the board (Settings › Reminder level).","board.remindLog.away":"Since you left ({time})","board.remindLog.earlier":"Earlier","board.done":"Recently done {n}","remind.kind.failing":"Tests not passing","remind.kind.stale":"Not retested after changes","remind.kind.gap":"No tests run","remind.kind.loop":"Retrying over and over","remind.kind.conflict":"Same file, several sessions","remind.kind.regress":"Tests failing again","remind.kind.relay":"Time to write a hand-off","remind.kind.recon":"Time to tick the checklist","remind.rowPrefix":"Slate · ","remind.escalated":"No response, handed to you","remind.off":"Reminders are off","remind.takenOverBy":"Taken over by \"{title}\"","remind.delivery.queued":"Queued","remind.delivery.delivered":"Delivered","remind.delivery.board":"Board only","remind.delivery.sent":"Sent to \"{title}\"","remind.delivery.spawned":"New session \"{title}\"","remind.delivery.expired":"No longer applies","remind.response.pending":"Waiting","remind.response.none":"Model didn't respond","remind.response.escalated":"Reminded {n}×, no response → handed to you","remind.response.replied":"You replied in the session","remind.response.acknowledged":"Marked as seen","remind.tag.handed":"For you","remind.tag.waiting":"Waiting on model","remind.tag.handled":"Handled","remind.tag.acked":"Marked as seen · {time}","remind.tag.replied":"You replied in the session · {time}","remind.lookPlease":"take a look","remind.otherSession":"another session","remind.wait.stale":"Model reminded, waiting for it to rerun","remind.wait.staleBare":"Model reminded, waiting for it to rerun the tests","remind.wait.gap":"Model reminded, waiting for it to run a test or build","remind.wait.loop":"Model reminded, waiting for it to stop and try another way","remind.wait.conflict":"Model reminded, waiting for it to check the changes in \"{other}\"","remind.wait.regress":"Model reminded, waiting for it to find out why {runner} fails","remind.wait.failing":"Model reminded, waiting for it to fix and rerun","remind.wait.relay":"Model reminded, waiting for it to write a hand-off","remind.wait.recon":"Model reminded, waiting for it to tick finished items in {file}","remind.lead.stale":"Reminded {n}×, model didn't rerun →","remind.lead.gap":"Reminded {n}×, model didn't run a check →","remind.lead.loop":"Reminded {n}×, model still retrying {runner} →","remind.lead.conflict":"Reminded {n}×, model still editing {file} →","remind.lead.regress":"Reminded {n}×, model didn't look into it →","remind.lead.failing":"Reminded {n}×, still not fixed →","remind.lead.relay":"Reminded {n}×, no hand-off yet →","remind.lead.recon":"Reminded {n}×, nothing ticked →","remind.ask.stale":"ask it to rerun {cmd}","remind.ask.staleBare":"ask it to rerun the tests","remind.ask.gap":"ask it to run a test or build","remind.ask.loop":"ask it to stop and rethink","remind.ask.conflict":"ask it to check the changes in \"{other}\" first","remind.ask.regress":"ask it whether this session broke it","remind.ask.failing":"ask it to fix it and rerun {runner}","remind.ask.relay":"ask it to write a hand-off","remind.ask.recon":"ask it to tick finished items","remind.when.stale":"the model reruns this command","remind.when.staleBare":"the model reruns the tests","remind.when.gap":"the model runs a test or build","remind.when.loop":"the model stops retrying or {runner} passes","remind.when.conflict":"the model stops editing {file} or the other session leaves it for 30 min","remind.when.regress":"{runner} passes here again","remind.when.failing":"{runner} passes here again","remind.when.relay":"the model writes a hand-off or the context folds","remind.when.recon":"the model edits {file}","remind.hint.waiting":"Clears once {when}; a reply from you in that session, or Got it, also clears it","remind.hint.handed":"Clears once {when}, or when you reply in that session","remind.hint.inbox":"Clears once {when}, or when you reply in the session","remind.response.rerun-pass":"Rerun, passed ✓","remind.response.rerun-fail":"Rerun, failed","remind.response.check-pass":"Checked, passed ✓","remind.response.check-fail":"Checked, failed","remind.response.fixed":"Fixed, passed ✓","remind.response.model-replied":"Model replied without rerunning","remind.response.stopped":"Stopped","remind.response.handoff":"Hand-off written ✓","remind.response.ticked":"Ticked ✓","remind.response.lapsed":"No longer applies","remind.envOverride":"Overridden by the DSH_SLATE_REMINDERS environment variable","remind.kind.other":"Reminder","remind.delivery.sentBare":"Sent to that session","remind.delivery.spawnedBare":"New session started","checklist.barLabel":"Checklist {a} / {b} done","checklist.expandAll":"Show all","checklist.collapse":"Collapse","checklist.truncated":"Showing the first 2000 items","checklist.loadFailed":"Couldn't load the checklist","checklist.next":"Next","checklist.dispatched":"Dispatched","checklist.item.done":"done","checklist.item.open":"open","checklist.gap.allDone":"All {n} items done","checklist.gap.beforeDone":"First {n} items done","checklist.gap.before":"{n} more above","checklist.gap.after":"{n} more below","checklist.gap.afterOpen":"{n} more to do","checklist.editHere":"Edit in this session","checklist.editHere.text":"About this item in {file}: \"{text}\" — ","checklist.editHere.busy":"The message box is busy; try again in a moment.","checklist.dispatch.open":"New session","checklist.dispatch.label":"First message of the new session (editable)","checklist.dispatch.brief":"Finish item {n} in {file}: \"{text}\". Run the relevant checks when done, then check this item.","checklist.dispatch.send":"Dispatch","checklist.dispatch.cancel":"Cancel","checklist.hint.nofile":"No checklist found (looked for MAINTENANCE.md, PROGRESS.md and SPEC.md in the project root and docs/)","checklist.hint.nobox":"{file} has no checkboxes (only `- [ ]` / `- [x]` count)","checklist.hint.nosection":"{file} › \"{section}\" has no checkboxes","checklist.hint.create":"Ask the model to create PROGRESS.md","checklist.hint.organize":"Ask the model to make a checklist","checklist.hint.specify":"Choose file","checklist.hint.respecify":"Choose again","checklist.hint.off":"Don't show again","checklist.ask.prompted":"Sent to this session","checklist.ask.queued":"This session is busy; queued for when it stops","checklist.ask.board":"This session is busy. Try again when it stops","checklist.ask.spawned":"Started a new session for it","checklist.source.file":"File (path in the project)","checklist.source.section":"Section heading (optional)","checklist.source.save":"Save","checklist.source.cancel":"Cancel","checklist.source.clear":"Use the default lookup","checklist.error.conflict":"Changed in another window. Refresh and try again","checklist.error.invalidFile":"Only an existing .md file in the project root or docs/ works","checklist.error.changed":"The checklist changed. Refresh and try again","away.title":"You were away {time}","away.done":"{n} done","away.verified":" ({k} verified)","away.failing":"✕ {n} failing","away.errors":"! {n} errors","away.waiting":"{n} waiting for you","away.checklist":"Checklist","away.reminders":"{n} reminders","away.unanswered":" ({u} model didn't respond)","away.close":"Got it","sidebar.empty.current":"Nothing running in this project","settings.remindNotLoaded":"Reminders are not loaded; changes take effect after DSH restarts.","inbox.approval":"Waiting for approval: {tool}","inbox.allowOnce":"Allow once","inbox.reject":"Reject","inbox.submit":"Submit","inbox.skip":"Skip","inbox.openToAnswer":"Open session to answer","inbox.working":"Working…","inbox.noEffect":"That did not take effect. Open the session to handle it.","inbox.more":"Show more","inbox.resume":"Resume","inbox.resumed":"Sent. The session will pick up where it stopped.","inbox.resumeElsewhere":"This session is running in another DSH window","inbox.takeover":"Start a new session to take over","inbox.reminded.one":"reminded {n} time","inbox.reminded.other":"reminded {n} times","sidebar.action.fixHere":"Fix in this session","inbox.handleHere":"Handle in this session","sidebar.fix.ctxHigh":"Context {pct}%, a new session is better","sidebar.fix.running":"The session is running; it can take this once it stops","sidebar.fix.sent":"Sent","sidebar.fix.previewHead":"Sent as you to {target}, which then opens","sidebar.fix.previewTarget":"this session","sidebar.fix.previewLoading":"Preparing…","sidebar.row.openHint":"Open ↗","inbox.failing.title":"Failing","inbox.failing.what":"The last check failed and has not passed since","inbox.error.title":"Error","inbox.error.what":"The session stopped on an error and the model did not go on","inbox.failing.nth":"failure {n} this turn","inbox.failing.remindedShort":"Model reminded {n} times, not fixed","inbox.hint.failingHanded":"The model was reminded {n} times{times} and ended without fixing it, so it is yours now. ","inbox.hint.times":" ({times})","inbox.hint.failingOff":"Model reminders are off, so this comes straight to you. ","inbox.hint.failingDirect":"Slate could not remind the model first, so this comes straight to you. ","inbox.hint.failingWhen":"It goes away when the command passes, or when this session starts its next turn; if it is a false alarm, press Got it","inbox.hint.error":"The session stopped on an error and the model has stopped, so Slate could not remind it first and this comes straight to you. It goes away when this session starts its next turn; if nothing needs doing, press Got it","inbox.hint.both":"Both go away when the command passes, {when}, or you reply in the session; Got it clears both","inbox.detailRemind":"Slate reminders","inbox.detailRemindFailing":"{kind} · model reminded {n} times{times}, not fixed → yours now","away.minutes.one":"{n} minute","away.minutes.other":"{n} minutes","away.hours.one":"{n} hour","away.hours.other":"{n} hours","away.days.one":"{n} day","away.days.other":"{n} days","project.mode.label":"Project mode","project.mode.general":"General task","project.mode.code":"Code project","project.mode.auto":"Auto","project.mode.autoTag":"{mode} (auto)","project.mode.switchToGeneral":"Switch to general task","project.mode.switchToCode":"Switch to code project","project.mode.resetAuto":"Reset to auto","project.mode.generalHint":"Code-check reminders are off in general task mode","remind.wrong":"This is wrong","remind.wrong.title":"What was wrong?","remind.wrong.reason.notCode":"Not a code change","remind.wrong.reason.isCheck":"This command is a check","remind.wrong.reason.expectedFail":"Failure was expected","remind.wrong.reason.notSame":"Not the same issue","remind.wrong.reason.wrongMode":"Not a code-testing project","remind.wrong.reason.other":"Other","remind.wrong.notePlaceholder":"Add a short note (optional)","remind.wrong.submit":"Send feedback","remind.wrong.cancel":"Cancel","remind.wrong.quickTitle":"Also add a rule (applies right away)","remind.wrong.applied":"Recorded and applied","remind.wrong.recorded":"Recorded","project.rules.btn":"Rules ({n})","project.rules.suggestions":"{n} suggested","project.rules.empty":"No custom rules for this project yet","project.rules.activeTitle":"Active rules","project.rules.suggestionsTitle":"Suggested rules","project.rules.adopt":"Apply","project.rules.dismiss":"Dismiss","project.rules.undo":"Undo","project.rules.restore":"Restore","project.rules.disabled":"Disabled","project.rules.source.user":"Manual","project.rules.source.learned":"Learned","project.rules.source.repo":"Repo","project.rules.fileError":"The project rules file has an error; using the previous version. Rules stay unchanged until the file is fixed","project.rules.type.pathClass":"Treat {glob} as {cls}","project.rules.type.pathClass.ignore":"Edits to {glob} won't trigger test reminders","project.rules.type.pathClass.doc":"Treat {glob} as docs/non-code (no test reminders)","project.rules.type.pathClass.code":"Treat {glob} as code (require checks after edits)","project.rules.type.verifyCommand":"Treat {cmd} as {tier}","project.rules.type.verifyCommand.A":"Running {cmd} counts as a full check","project.rules.type.verifyCommand.B":"Running {cmd} counts as a script check","project.rules.type.verifyCommand.none":"Running {cmd} doesn't count as a test check","project.rules.type.probeCommand":"Treat {cmd} as a read-only probe (failures ignored)","project.rules.type.runnerCoverage":"{runner} only covers changes in {covers}","project.rules.type.fileDependency":"Changes to {from} require rerunning {readBy}","project.rules.type.projectMode":"Treat this project as {mode}","project.rules.type.projectMode.general":"Treat this project as general tasks (no code-test reminders)","project.rules.type.projectMode.code":"Treat this project as a code project (enable code-test reminders)","project.rules.class.code":"code","project.rules.class.doc":"non-code","project.rules.class.ignore":"ignore","project.rules.tier.A":"tier A","project.rules.tier.B":"tier B","project.rules.tier.none":"not a check","settings.learn.title":"Rule learning","settings.learn.hint":"Off by default; when off, no model calls are made. When enabled, uses the DSH default model outside sessions to organize past reminders and your feedback, mainly to cut false alarms without changing in-session requests or exceeding the token caps below.","settings.learn.enabled":"Enable rule learning","settings.learn.model":"Model","settings.learn.modelDefault":"Follow DSH default ({model})","settings.learn.modelNone":"No default model selected","settings.learn.pill.decision":"Active: Decision model (recommended)","settings.learn.pill.default":"Active: DSH default (thinking off)","settings.learn.pill.forced":"Active: DSH default (forced reasoning)","settings.learn.pill.custom":"Active: Custom decision model","settings.learn.recBanner":"Detected decision model {model} (millisecond classification, no long-thinking cutoff)","settings.learn.useRec":"Use recommended","settings.learn.optDecision.title":"Use decision model automatically","settings.learn.optDecision.badge":"Recommended","settings.learn.optDecision.desc":"Closed-set classification + confidence routing, minimal overhead","settings.learn.optDefault.title":"Follow DSH default model","settings.learn.optDefault.badge":"Thinking off","settings.learn.optDefault.sub":"DSH default model (thinking disabled automatically)","settings.learn.optDefault.desc":"Zero extra setup; requests thinking disabled automatically","settings.learn.none.title":"Follow DSH default model","settings.learn.none.sub":"Requests thinking disabled by default to reduce latency and cutoffs","settings.learn.none.badge":"Thinking off","settings.learn.none.hint":"No decision model was auto-detected in DSH; reusing the DSH default model with zero setup. For faster, cutoff-free classification, let DSH help configure one or enter it manually:","settings.learn.forced.title":"Follow DSH default model","settings.learn.forced.sub":"Requests the lowest available reasoning level","settings.learn.forced.badge":"Thinking cannot be disabled","settings.learn.forced.warn":"The current DSH default model does not offer a thinking-off level, so runs may take longer. Slate enables a 120s timeout and batch budget guard; configuring a decision model (or a non-reasoning default) is recommended:","settings.learn.askDsh":"Let DSH set up a decision model","settings.learn.askDshHint":"Opened a guided DSH session (never reads or writes your raw keys). Returning to this page will re-detect automatically.","settings.learn.askDshUnavailable":"Guided session dispatch is unavailable here. Copy the prompt below to start manually, or use Manual setup.","settings.learn.assist.title":"Let DSH set up a decision model","settings.learn.assist.intro":"Opens a new session in the chosen workspace using the chosen model and sends the setup prompt below (never reads or writes raw keys). Returning here re-detects automatically.","settings.learn.assist.loading":"Loading workspaces and available models…","settings.learn.assist.workspace":"Workspace for the new session","settings.learn.assist.workspaceDefault":"{name} (default)","settings.learn.assist.workspaceFallback":"Default workspace","settings.learn.assist.model":"Model for this session","settings.learn.assist.modelDefault":"{name} (current default)","settings.learn.assist.promptLabel":"Setup prompt preview","settings.learn.assist.start":"Start session & send","settings.learn.assist.opening":"Opening session…","settings.learn.assist.close":"Cancel","settings.learn.assist.copy":"Copy prompt","settings.learn.assist.copied":"Setup prompt copied. Paste it into any DSH session to start; returning here will re-detect automatically.","settings.learn.assist.copyFailed":"Could not copy prompt; select and copy the preview text above.","settings.learn.assist.failed":"Could not start guided session: {reason}. Click \"Copy prompt\" to start it manually.","settings.learn.assist.unavailable":"Automatic session creation is unavailable here. Click \"Copy prompt\" and paste it into any DSH session.","settings.learn.manualOpen":"Manual setup ▸","settings.learn.manualClose":"Hide manual setup ▾","settings.learn.rescan":"Re-detect","settings.learn.rescanning":"Detecting…","settings.learn.rescanFound":"Detected decision model {model}","settings.learn.rescanNone":"No decision model detected; continuing with DSH default model","settings.learn.manual.title":"Custom decision model (OpenAI-compatible)","settings.learn.manual.hint":"Leave blank to keep using DSH default model","settings.learn.manual.baseUrl":"Base URL","settings.learn.manual.model":"Model ID","settings.learn.manual.apiKey":"API Key or env var name (stored locally, never logged)","settings.learn.manual.apiKeyPlaceholder":"Enter API Key or env var name, e.g. DECISION_API_KEY","settings.learn.manual.savedKeyPlaceholder":"Key saved (leave blank to keep current)","settings.learn.manual.testHint":"Runs one classification check before enabling","settings.learn.manual.test":"Test connection","settings.learn.manual.testing":"Testing…","settings.learn.manual.testOk":"✓ Connected ({ms}ms, closed-set classification ready)","settings.learn.manual.testOkProb":"✓ Connected ({ms}ms, closed-set + calibrated confidence ready)","settings.learn.manual.testFail":"Connection test failed: {message}","settings.learn.manual.saveEnable":"Test & enable","settings.learn.decisionModeLine":"Mode: Decision model closed-set classification (fast, no thinking cutoff)","settings.learn.lastRunDecision":"Last run {time} · {sec}s · {n} classifications","settings.learn.fallbackNotice":"Decision model was unavailable; fell back to DSH default model (thinking off) for this run","settings.learn.confidence":"{pct}% confidence","settings.learn.frequency":"Frequency","settings.learn.freq.daily":"Daily","settings.learn.freq.3days":"Every 3 days","settings.learn.freq.weekly":"Weekly","settings.learn.freq.manual":"Manual only","settings.learn.caps":"Per run: {in} in · {out} out · {month} tokens/month","settings.learn.lastRun":"Last run {time} · {in} in / {out} out tokens","settings.learn.neverRun":"Not run yet","settings.learn.monthUsed":"This month: {used} / {month} tokens","settings.learn.runNow":"Run now","settings.learn.running":"Running…","settings.learn.runDone":"Done: {applied} applied · {suggestions} suggested · {watching} watching","settings.learn.runPartial":"Partially organized ({applied} applied · {suggestions} suggested · {watching} watching); reached the per-run limit, remaining items will continue next time","settings.learn.runFailed":"Run did not finish: {message}","settings.learn.err.MAX_TOKENS":"Model output was cut off at the output limit (a reasoning/thinking model may spend the limit on thinking; switch to a non-reasoning model in DSH default model settings, or raise the per-run output limit in the plugin config file)","settings.learn.err.TIMEOUT":"Model request timed out; please try again later","settings.learn.err.BAD_JSON":"Model response could not be parsed as valid rule output","settings.learn.err.ABORTED":"This run was cancelled","settings.learn.err.NO_MODEL":"No default model is selected; choose one in DSH first","settings.learn.err.NO_SERVICE":"Model service is unavailable; check your DSH model settings","settings.learn.err.MONTHLY_CAP":"Monthly learning limit reached","settings.learn.err.TOKEN_CAP":"Per-run learning limit reached","settings.learn.err.INSECURE_URL":"The decision model address must start with https (plain http only works for this computer)","settings.learn.err.LLM_FAILED":"Model call failed; check your model setup or network and try again","settings.learn.disableApplied":"Pause learned rules for now (kept)","settings.learn.learnedHeader":"What Slate learned","settings.learn.scopeGlobal":"Global","settings.learn.confirmTitle":"Needs your confirmation","settings.learn.activeTitle":"Remembered rules","settings.learn.remember":"Remember","settings.learn.skip":"Skip","settings.learn.techDetails":"Details ▸","settings.learn.hideDetails":"Hide details ▾","settings.learn.detailLine":"Scope: {scope} · Rule: {expr}","settings.learn.target.files":"these files","settings.learn.target.folder":"the {name} folder","settings.learn.target.ext":"{ext} files","settings.learn.target.dirExt":"{ext} files in {dir}","settings.learn.plain.pathClass.ignore.project":"Don't remind me to run tests when editing {target} in {scope}","settings.learn.plain.pathClass.ignore.global":"Don't remind me to run tests when editing {target} in any project","settings.learn.plain.pathClass.doc.project":"Don't treat edits to {target} in {scope} as code changes","settings.learn.plain.pathClass.doc.global":"Don't treat edits to {target} in any project as code changes","settings.learn.plain.pathClass.code.project":"Treat edits to {target} in {scope} as code (remind to run tests)","settings.learn.plain.pathClass.code.global":"Treat edits to {target} in any project as code (remind to run tests)","settings.learn.plain.verifyCommand.A.project":"Running {cmd} in {scope} counts as a full test check","settings.learn.plain.verifyCommand.A.global":"Running {cmd} in any project counts as a full test check","settings.learn.plain.verifyCommand.B.project":"Running {cmd} in {scope} counts as a script check","settings.learn.plain.verifyCommand.B.global":"Running {cmd} in any project counts as a script check","settings.learn.plain.verifyCommand.none.project":"Running {cmd} in {scope} doesn't count as running tests","settings.learn.plain.verifyCommand.none.global":"Running {cmd} in any project doesn't count as running tests","settings.learn.plain.probeCommand.project":"Treat {cmd} in {scope} as read-only (ignore failures)","settings.learn.plain.probeCommand.global":"Treat {cmd} in any project as read-only (ignore failures)","settings.learn.plain.runnerCoverage.project":"In {scope}, {runner} only checks changes in {target}","settings.learn.plain.runnerCoverage.global":"In any project, {runner} only checks changes in {target}","settings.learn.plain.fileDependency.project":"In {scope}, rerun {readBy} after editing {target}","settings.learn.plain.fileDependency.global":"In any project, rerun {readBy} after editing {target}","settings.learn.plain.projectMode.code":"Treat {scope} as a code project (remind to run tests after code edits)","settings.learn.plain.projectMode.general":"Treat {scope} as a general task project (no code-test reminders)","settings.learn.summary":"Remembered {applied} · to confirm {suggestions} · watching {watching}","settings.learn.bugs":"For developers: {n}","settings.learn.copyBugs":"Copy","settings.learn.copied":"Copied","settings.learn.mem0Note":"Note: installed Mem0 does not advertise excluding learning requests","settings.learn.empty":"No learned rules yet","overlay.ariaLabel":"Slate project docs and handoff overlay","overlay.defaultProject":"Current project","overlay.projectSelect":"Switch project","overlay.loadFailed":"Could not load project docs state","overlay.actionFailed":"Action failed","overlay.error.unavailable":"Managed doc service is unavailable right now","overlay.error.invalidProject":"Project record was not found","overlay.error.invalidParams":"Invalid request details; refresh and try again","overlay.mode.managed":"Slate managed","overlay.mode.docsDetected":"docs/ detected","overlay.autonomy.auto":"Auto","overlay.autonomy.default":"Default","overlay.autonomy.confirm":"Ask every time","overlay.headline.attention":"{n} items need a look","overlay.headline.ready":"Docs & handoffs are in order","overlay.headline.calm":"Everything on track","overlay.tab.overview":"Overview","overlay.tab.docs":"Docs","overlay.tab.rules":"Rules","overlay.tab.eco":"Links","overlay.handoff.toast":"Handoff ready for {project}","overlay.handoff.backfillTitle":"Handoff auto-filled recent project progress","overlay.handoff.backfillNote":"Sync it back to managed docs so future sessions can reuse it directly.","overlay.handoff.recentSession":"New session","overlay.badge.pending":"Needs confirm","overlay.badge.conflict":"Parallel edit","overlay.badge.backfill":"Unsynced","overlay.badge.backfilled":"Backfilled","overlay.badge.synced":"Synced","overlay.badge.delivered":"Handed off","overlay.overview.attentionTitle":"Needs your look","overlay.overview.attentionCount":"{n} waiting","overlay.overview.handoffTitle":"Recent handoff","overlay.overview.noneYet":"None yet","overlay.overview.handoffEmpty":"When a new session starts, Slate carries project constraints and progress forward.","overlay.overview.modulesTitle":"Jump to","overlay.overview.modulesHint":"Click to switch tab","overlay.overview.docsSub":"Spec {spec} · Context {context} · Decision {decision} · Progress {progress}","overlay.overview.rulesSub":"{rules} active rules · {inj} deliveries","overlay.conflict.title":"Multiple sessions edited {file}","overlay.conflict.sessions":"Sessions: {sessions}","overlay.conflict.keepGoing":"Got it, keep going","overlay.conflict.ignore":"Ignore","overlay.docs.storageTitle":"Docs & autonomy","overlay.docs.activeItems":"{n} active items","overlay.docs.managedDesc":"Edits queue through Slate storage without changing workspace files, and stay undoable per entry.","overlay.docs.detectedDesc":"Repo docs/ found; automatic entries stay in Slate storage without overwriting repo files.","overlay.docs.autonomyLabel":"Edit mode","overlay.docs.editsTitle":"Recent doc edits","overlay.docs.editsCount":"{n} records","overlay.docs.noEdits":"No automatic doc edits yet.","overlay.docs.showDiff":"Diff & source","overlay.docs.hideDiff":"Hide","overlay.docs.undoConflictBanner":"Newer edits were found after this change; stopped without overwriting","overlay.docs.undoConflictDetail":"Expected hash {expected}, current {current}. Review the full docs before replacing.","overlay.editStatus.applied":"Saved","overlay.editStatus.pending":"Pending","overlay.editStatus.rejected":"Rejected","overlay.editStatus.undone":"Undone","overlay.editStatus.superseded":"Replaced","overlay.editStatus.conflict":"Conflict","overlay.sourceLabel":"Source","overlay.rules.injectionsTitle":"Recent reminders & handoffs","overlay.rules.injectionsCount":"{n} entries","overlay.rules.noInjections":"No handoffs or reminders recorded yet.","overlay.rules.kindHandoff":"Handoff","overlay.rules.kindReminder":"Reminder","overlay.rules.muted":"Muted","overlay.rules.promoted":"Saved as rule","overlay.rules.showDetail":"Details","overlay.rules.sentText":"Sent to model","overlay.rules.activeTitle":"Project rules","overlay.rules.activeCount":"{n} active","overlay.rules.noRules":"No rules yet. Add one below.","overlay.rules.sourceManual":"Manual","overlay.rules.sourceAuto":"Auto","overlay.rules.stateOn":"On","overlay.rules.stateOff":"Off","overlay.rules.addPlaceholder":"Add a project rule (Enter to save)…","overlay.eco.handoffKey":"Handoffs","overlay.eco.syncKey":"Memory sync","overlay.eco.reserveKey":"Roles","overlay.eco.strataDesc":"Coordinates handoff timing with context compaction so notes do not pile up.","overlay.eco.strataReserve":"Reads Strata capability state cleanly; reserved for deeper compaction coordination.","overlay.eco.mem0Desc":"Notifies Mem0 when a decision is replaced so outdated memories do not conflict with project docs.","overlay.eco.mem0Reserve":"Project docs stay managed in Slate while Mem0 focuses on cross-project preferences.","overlay.section.spec":"Spec","overlay.section.context":"Context","overlay.section.decision":"Decision","overlay.section.progress":"Progress","overlay.modal.title":"Full project docs (read-only)","overlay.modal.verifyCmd":"Verify cmd:","overlay.modal.expectedPass":"Expected passes:","overlay.modal.terms":"Terms:","overlay.modal.notes":"Notes:","overlay.modal.emptySection":"No entries in {section} yet.","overlay.doc.superseded":"Superseded","overlay.action.approve":"Approve","overlay.action.reject":"Reject","overlay.action.undo":"Undo","overlay.action.syncBackfill":"Sync backfill","overlay.action.reinject":"Send again","overlay.action.promoteRule":"Save as rule","overlay.action.mute":"Do not remind again","overlay.action.unmute":"Resume reminder","overlay.action.openArchive":"View archive","overlay.action.promoteMem0":"Promote to Mem0 global","overlay.action.promotedMem0":"Synced to Mem0","overlay.action.queuedMem0":"Queued for sync","overlay.action.resyncMem0":"Resync","overlay.action.enable":"Enable","overlay.action.disable":"Disable","overlay.action.deleteRule":"Delete","overlay.action.addRule":"+ Add","overlay.action.viewFullDocs":"View full docs ›","overlay.action.fullDocsShort":"Docs ›","overlay.action.close":"Close","overlay.action.retry":"Retry","overlay.action.dismiss":"Dismiss","overlay.notice.approved":"Approved and saved to managed docs","overlay.notice.rejected":"Rejected pending edit","overlay.notice.testRegression":"Blocked: expected {expected} passing tests, saw {observed}","overlay.notice.evidenceMismatch":"Blocked: claimed {observed} passing tests differs from verified {expected}","overlay.notice.missingPassingEvidence":"Blocked: a passing check run is required (expected at least {expected})","overlay.notice.cannotLowerExpectedPass":"Blocked: cannot lower expected pass count below {expected}","overlay.notice.quoteNotFound":"Blocked: could not match a verified user quote in conversation","overlay.notice.conflictBlocked":"Version conflict; could not save directly, refreshed view","overlay.notice.notPending":"This pending edit is no longer pending; refreshed list","overlay.notice.notApplied":"This edit is not in saved state and cannot be undone","overlay.notice.nothingToUndo":"No saved edit found to undo","overlay.notice.duplicateTargetId":"Duplicate decision target ID found; save cancelled","overlay.notice.ruleNotFound":"Project rule was not found; refreshed list","overlay.notice.injNotFound":"Entry was not found; refreshed list","overlay.notice.handoffNotFound":"Backfill handoff entry was not found; refreshed list","overlay.notice.emptyRuleText":"Rule text cannot be empty","overlay.notice.undone":"Edit undone","overlay.notice.synced":"Synced backfilled progress to managed docs","overlay.notice.conflictResolved":"Recorded confirmation","overlay.notice.conflictIgnored":"Ignored parallel edit warning","overlay.notice.autonomySaved":"Switched to {level}","overlay.notice.ruleEnabled":"Rule enabled","overlay.notice.ruleDisabled":"Rule disabled","overlay.notice.ruleDeleted":"Rule deleted","overlay.notice.ruleAdded":"Rule added and active","overlay.notice.injMuted":"Muted this entry","overlay.notice.injUnmuted":"Unmuted this entry","overlay.notice.injPromoted":"Saved as a project rule","overlay.notice.reinjected":"Queued reminder for the active session","overlay.notice.reinjectBlocked":"Could not resend to this session right now","overlay.notice.noOpenSession":"Current session is unavailable or belongs to another project","overlay.docs.unverifiedTitle":"Unverified external edits","overlay.docs.unverifiedBadge":"Unverified","overlay.docs.unverifiedDesc":"These repo files were modified outside Slate. Re-read or acknowledge to refresh checks:","overlay.docs.pathsLabel":"Mapped files:","overlay.docs.openQuestionsLabel":"Open questions:","overlay.action.ackExternalEdits":"Acknowledge & refresh","overlay.action.initRepoDocs":"Initialize docs/","overlay.action.reinitRepoDocs":"Preview docs/ setup","overlay.notice.externalEditsAcked":"Synced external changes and refreshed checks","overlay.notice.missingRepoRoot":"Could not locate a workspace directory for this project","overlay.notice.repoRootMismatch":"Workspace root does not match the bound repository; write blocked","overlay.notice.initParamsMismatch":"Init options changed; refresh preview before confirming write","overlay.notice.extPartialMismatch":"Some files changed again during confirmation and stay unverified","overlay.notice.initTokenInvalid":"Init confirmation expired or already used; refresh preview first","overlay.notice.initApplied":"Wrote {n} files to repo (no git commit run)","overlay.extKind.modified":"Modified","overlay.extKind.added":"Added","overlay.extKind.deleted":"Deleted","overlay.extSection.spec":"Spec","overlay.extSection.context":"Context","overlay.extSection.decision":"Decision","overlay.extSection.progress":"Progress","overlay.extSection.rules":"Rules","overlay.extSection.doc":"Doc","overlay.eco.docsBridgeTitle":"Repository docs/","overlay.eco.docsBridgeReady":"Linked","overlay.eco.docsBridgeNone":"Not set up","overlay.eco.docsBridgeDesc":"Mirror spec, context, decisions, progress, and rules into repo docs/ files; writes only after your explicit confirmation.","overlay.eco.contractsTitle":"Live contracts & counts","overlay.eco.contractLinked":"Linked {v}","overlay.eco.contractOff":"Off","overlay.eco.statsArchive":"Linked archives","overlay.eco.statsSuperseded":"Superseded syncs","overlay.eco.statsPromoted":"Promoted globals","overlay.rules.recurringTitle":"Cross-project recurring rules","overlay.rules.recurringDesc":"Only written to Mem0 global preferences after you click confirm:","overlay.rules.recurringProjects":"Seen in {n} projects","overlay.rules.mutedTitle":"Muted reminder rules","overlay.rules.mutedCount":"{n} muted","overlay.rules.sourceLearned":"Learned","overlay.notice.mem0PromotedAdd":"Saved to Mem0 global preferences","overlay.notice.mem0PromotedDedup":"Matching global preference already exists in Mem0","overlay.notice.mem0PromotedQueued":"Queued for Mem0 global preference sync","overlay.notice.mem0Unavailable":"Mem0 sync service is unavailable or turned off","overlay.notice.mem0Unconfirmed":"Explicit user confirmation is required for Mem0 sync","overlay.notice.mem0Unsafe":"Rule text is empty or contains unsafe path content","overlay.notice.mem0LocalSaveFailed":"Saved in Mem0 global preferences, but local metadata failed to update","overlay.notice.ruleInactive":"This rule is disabled and cannot be promoted","overlay.notice.ruleTextMismatch":"Rule text changed before confirmation; refreshed list","overlay.notice.cannotMuteHandoff":"Handoff summaries cannot be muted as rule reminders","overlay.notice.mutePolicySaved":"Saved persistent rule mute policy","overlay.notice.mutePolicyRemoved":"Removed rule mute policy","overlay.archive.title":"Strata conversation archive (read-only)","overlay.archive.loading":"Loading archive…","overlay.archive.partial":"Truncated preview","overlay.archive.rotated":"This archive was rotated out by Strata and is no longer available.","overlay.archive.missing":"Requested Strata archive entry was not found.","overlay.archive.unavailable":"Strata archive service is unavailable or disabled.","overlay.archive.invalidRef":"Archive reference format is invalid.","overlay.archive.forbidden":"This archive does not belong to the active project.","overlay.archive.error":"Failed to read Strata archive.","overlay.initModal.title":"Initialize repo docs/ (5-step preview & confirm)","overlay.initModal.stepScan":"1. Scan repository","overlay.initModal.stepConflicts":"2. Handle existing files","overlay.initModal.stepEstimate":"3. Size estimate & open questions","overlay.initModal.stepPreview":"4. Section preview","overlay.initModal.stepConfirm":"5. Confirm write (never runs git commit)","overlay.initModal.detectedCmd":"Detected verify command:","overlay.initModal.noneFound":"None","overlay.initModal.agentsNote":"AGENTS.md and CLAUDE.md stay untouched by default.","overlay.initModal.agentsUntouched":"Keep AGENTS.md / CLAUDE.md untouched (default)","overlay.initModal.agentsAppend":"Append a one-line note pointing to docs/.slate.json","overlay.initModal.progressKeep":"Keep existing root PROGRESS.md","overlay.initModal.progressMigrate":"Import into docs/PROGRESS.md","overlay.initModal.existingFound":"Existing non-empty files:","overlay.initModal.existingMerge":"Merge with existing repo docs (default)","overlay.initModal.existingOverwrite":"Overwrite existing files with managed draft","overlay.initModal.estimatedChars":"Estimated output: {files} files, ~{chars} chars (~{tokens} tokens)","overlay.initModal.migratedItems":"Carrying over {n} existing items","overlay.initModal.refreshPreview":"Refresh preview","overlay.initModal.confirmWrite":"Write files to repo","overlay.initModal.writing":"Writing…","ledger.dialogLabel":"Slate project ledger","ledger.dock.count":"Slate · {n}","ledger.dock.pendingBadge":"{n} pending","ledger.project.noSessionSuffix":" (no active session)","ledger.action.exportConnect":"Export & Connect","ledger.action.close":"Close","ledger.action.viewFoldSummary":"Fold summary","ledger.action.promoteGlobal":"Save to global","ledger.action.delete":"Delete","ledger.action.undo":"Undo","ledger.action.recall":"Revert","ledger.action.jumpToSession":"Open","ledger.session.awaiting":"Another session \"{title}\" needs your input","ledger.session.awaitingAnon":"Another session needs your input","ledger.session.justDone":"Another session \"{title}\" just finished","ledger.session.justDoneAnon":"Another session just finished","ledger.section.recap":"Progress Recap","ledger.section.memory":"Project Memory","ledger.section.todo":"Todos","ledger.recap.emptyWithRules":"No session started yet; existing project notes are loaded.","ledger.recap.emptyNow":"No progress logged yet; send a message to continue.","ledger.recap.emptyNext":"Next: review open todos or start the next turn.","ledger.memory.vetoTitle":"Constraint","ledger.memory.globalTag":"Synced to global","ledger.memory.empty":"No project memory yet","ledger.memory.placeholder":"Add a project memory, press Enter…","ledger.todo.empty":"No todos yet","ledger.todo.addTrigger":"+ Add todo","ledger.todo.placeholder":"Write a todo item, press Enter…","ledger.undo.deletedTrio":"Deleted and marked related Mem0 entries as superseded","ledger.undo.deletedSolo":"Deleted","ledger.undo.promoted":"Saved to global memory (Mem0) across projects","ledger.footer.trio":"Linked with Strata fold summaries · Mem0 global memory","ledger.recapCap.titleAway":"Progress recap · Away {m} min","ledger.recapCap.titleManual":"Progress recap · Active project","ledger.recapCap.sub":"Summarized from recent progress; not added to the chat history","ledger.recapCap.openPanel":"Open ledger","ledger.recapCap.close":"Hide recap","ledger.drawer.title":"Strata fold summary","ledger.drawer.back":"← Back","ledger.drawer.meta":"From {session} · {time}","ledger.drawer.metaDefault":"Active project context summary","ledger.drawer.anonSession":"Previous session","ledger.drawer.recentSession":"Recent conversation","ledger.drawer.topicLabel":"Topic","ledger.drawer.cardTitle":"Compressed stage summary","ledger.drawer.rawLabel":"Source conversation excerpt","ledger.drawer.emptyBullets":"No fold summary items stored yet for this project.","ledger.drawer.expandRaw":"Show excerpt","ledger.drawer.collapseRaw":"Hide excerpt","ledger.drawer.loadingRaw":"Loading source excerpt…","ledger.drawer.rawUnavailable":"No expandable Strata conversation excerpt is linked yet.","ledger.drawer.footTrio":"Strata fold · Excerpt on demand","ledger.drawer.footSolo":"Standalone mode · Strata optional","ledger.drawer.jumpSource":"Open conversation ›","ledger.emptyGuide":"Start chatting or add project constraints and todos anytime; progress updates summarize here automatically.","ledger.export.title":"Export & Connect","ledger.export.tabSummary":"Copy Summary","ledger.export.tabMcp":"MCP & Single File","ledger.export.summaryDesc":"Clean plain-text summary ready to paste to teammates or web chats","ledger.export.copySummary":"Copy summary","ledger.export.copied":"Copied","ledger.export.copyConfig":"Copy config","ledger.export.briefToggle":"Sync read-only single file .slate/brief.md","ledger.export.briefOn":"Syncing read-only .slate/brief.md one-way when progress or memory updates.","ledger.export.briefOff":"Off by default; enable only if external tools need an in-repo file.","ledger.export.briefNoRoot":"No workspace directory is bound to this project for .slate/brief.md.","ledger.export.footSummary":"Share context cleanly across any workflow","ledger.export.footMcp":"Local stdio connection, no cloud relay","ledger.export.done":"Done","ledger.export.projLine":"Project: {project}","ledger.export.recapHeading":"Progress Recap:","ledger.export.memoryHeading":"Project Memory:","ledger.export.todoHeading":"Todos:","ledger.export.globalSuffix":" (global)"};
+      const zh = {"app.title":"项目","app.description":"本机各工作区的会话状态，按项目归并","shell.loading":"正在加载…","shell.empty":"暂时没有会话","error.requestFailedHttp":"请求失败 ({endpoint}): HTTP {status}","error.requestFailed":"请求失败 ({endpoint})","dock.short.error.one":"{n} 报错","dock.short.error.other":"{n} 报错","dock.short.approval":"{n} 待审批","dock.short.question":"{n} 待回答","dock.short.failing":"{n} 未通过","dock.short.interrupted":"{n} 中断","dock.short.running":"{n} 运行","dock.short.ready":"待命","dock.short.unavailable":"状态不可用","dock.full.error":"Slate · {title} 报错了","dock.full.approval":"Slate · {title} 等你审批","dock.full.question":"Slate · {title} 等你回答","dock.full.failing":"Slate · {title} 测试未通过","dock.full.interrupted":"Slate · {title} 中断了","dock.full.done":"Slate · {title} 已完成","dock.full.multi":"Slate · {n} 个会话需要你","dock.full.running.one":"Slate · {n} 个会话运行中","dock.full.running.other":"Slate · {n} 个会话运行中","dock.full.ready":"Slate · 没有需要你处理的会话","dock.full.unavailable":"Slate · 状态不可用","dock.unavailableHint":"暂时读不到会话状态，稍后会自动重试。","dock.state.error":"报错","dock.state.approval":"待审批","dock.state.question":"待回答","dock.state.failing":"未通过","dock.state.interrupted":"中断","dock.card.title":"Slate · 会话","dock.card.summary":"运行中 {running} · 近期完成 {done}","dock.card.openPanel":"打开面板","dock.card.settings":"设置","dock.short.m1Pending":"{n} 待确认","dock.full.m1Pending":"Slate · 有 {n} 项文档或交接需要确认","settings.title":"Slate","settings.subtitle":"在底部栏显示各会话的状态；边聊边记把约定和待办写进项目记忆，开新对话时带上进度。","settings.card.dock":"底部栏","settings.dockEnabled":"在底部栏显示","settings.dockDetails":"底部栏显示详情","settings.dockDetailsHint":"打开后底部栏一直显示完整详情；关闭时只显示简短状态，新提示会先停留 8 秒，再收进悬停时的浮窗。只影响显示。立即生效。","settings.card.interop":"联动","settings.family.state.linked":"已联动","settings.family.state.installed":"已安装","settings.family.state.absent":"未安装","settings.family.strata.linked":"上下文偏满时提醒开新对话，进度回顾里有折叠摘要","settings.family.strata.installed":"Strata 更新后提醒上下文偏满，并显示折叠摘要","settings.family.strata.absent":"安装后上下文偏满时会提醒，进度回顾里有折叠摘要","settings.family.strata.linkedV2":"上下文偏满时提醒开新对话，进度回顾里有折叠摘要","settings.family.strata.installedNew":"这版 Slate 读不了新版 Strata，更新 Slate 后自动联动","settings.family.strata.installedError":"暂时读不到 Strata，下次刷新再试","settings.family.mem0.linked":"项目记忆可写入全局记忆，决定改了会通知 Mem0 核对旧条目","settings.family.mem0.installed":"Mem0 更新后可把项目记忆写入全局记忆","settings.family.mem0.absent":"安装后可把项目记忆写入全局记忆","settings.family.mem0.installedOff":"Mem0 关着或不是按项目分区的本地存储，暂不联动","settings.family.mem0.installedNew":"这版 Slate 读不了新版 Mem0，更新 Slate 后自动联动","settings.family.mem0.installedError":"暂时读不到 Mem0，下次刷新再试","settings.save":"保存设置","settings.saving":"正在保存…","settings.unsaved":"有未保存的修改","settings.discard":"放弃","settings.saved":"已保存","settings.reset":"恢复默认","settings.resetConfirm":"确定恢复全部默认设置？","settings.resetDone":"已恢复默认","settings.saveFailed":"保存设置失败。","settings.restartHint":"重启 DSH 后生效","settings.readOnly":"这个配置在这里是只读的。","settings.loading":"正在加载…","settings.typesJoin":"、","sidebar.detail.retry":"重试","sidebar.project.unassigned":"未归属项目","sidebar.error.generic":"请稍后再试","session.untitled":"会话 {id}","away.minutes.one":"{n} 分钟","away.minutes.other":"{n} 分钟","away.hours.one":"{n} 小时","away.hours.other":"{n} 小时","away.days.one":"{n} 天","away.days.other":"{n} 天","project.mode.general":"通用任务","project.mode.code":"代码开发","project.mode.switchToGeneral":"切为通用任务","project.mode.switchToCode":"切为代码开发","project.mode.resetAuto":"恢复自动识别","settings.card.ledger":"边聊边记","settings.ledger.hint":"聊天里说到新的约定、改主意、新待办或做完的事，自动更新项目记忆和待办事项；闲聊、提问和贴代码不记，每条改动都能撤销。","settings.ledger.switchFailed":"开关没有切换成功，请稍后再试","settings.decision.title":"决策模型","settings.decision.desc":"边聊边记用哪个模型判断约定和待办；不填就用默认模型。","settings.decision.using.custom":"现在用：{model}（下面填的模型）","settings.decision.using.host":"现在用：{model}（DSH 的决策模型）","settings.decision.using.default":"现在用：{model}（默认模型）","settings.decision.using.none":"现在没有可用的模型，边聊边记只按关键词判断","settings.decision.rescan":"重新检测","settings.decision.rescanning":"正在检测…","settings.decision.baseUrl":"地址（OpenAI 兼容）","settings.decision.model":"模型 ID","settings.decision.apiKey":"API 密钥","settings.decision.test":"测试连接","settings.decision.testing":"正在测试…","settings.decision.testOk":"连接成功，用时 {ms} 毫秒","settings.decision.testFail":"连接失败：{message}","settings.decision.err.insecure":"地址要用 https；只有本机地址可以用 http","settings.decision.err.missing":"先填地址和模型 ID","settings.decision.err.failed":"没有拿到回复","overlay.ariaLabel":"Slate 项目文档与交接浮窗","overlay.defaultProject":"当前项目","overlay.projectSelect":"切换项目","overlay.loadFailed":"读取项目文档状态失败","overlay.actionFailed":"操作失败","overlay.error.unavailable":"文档托管服务暂未就绪","overlay.error.invalidProject":"未找到对应的项目记录","overlay.error.invalidParams":"操作参数无效，请刷新后重试","overlay.mode.managed":"Slate 托管","overlay.mode.docsDetected":"已检测到 docs/","overlay.autonomy.auto":"全自动","overlay.autonomy.default":"默认","overlay.autonomy.confirm":"每次确认","overlay.headline.attention":"有 {n} 件事需要确认","overlay.headline.ready":"项目文档与交接都正常","overlay.headline.calm":"按计划推进中","overlay.tab.overview":"总览","overlay.tab.docs":"文档","overlay.tab.rules":"规则","overlay.tab.eco":"联动","overlay.handoff.toast":"已给 {project} 的新对话交接好了","overlay.handoff.backfillTitle":"交接时自动补齐了近期进展","overlay.handoff.backfillNote":"同步写回托管文档后，后续新对话可直接沿用。","overlay.handoff.recentSession":"新开会话","overlay.badge.pending":"待你确认","overlay.badge.conflict":"并行改动","overlay.badge.backfill":"待写回","overlay.badge.backfilled":"含自动补齐","overlay.badge.synced":"已同步","overlay.badge.delivered":"已交接","overlay.overview.attentionTitle":"需要确认","overlay.overview.attentionCount":"{n} 项待处理","overlay.overview.handoffTitle":"最近交接","overlay.overview.noneYet":"暂无记录","overlay.overview.handoffEmpty":"下次开新对话时，Slate 会把规范、约束和进展安静带过去。","overlay.overview.modulesTitle":"更多分栏","overlay.overview.modulesHint":"点一下切到对应页","overlay.overview.docsSub":"规范 {spec} · 上下文 {context} · 决策 {decision} · 进展 {progress}","overlay.overview.rulesSub":"{rules} 条规则生效 · {inj} 条注入记录","overlay.conflict.title":"{file} 正被多个会话同时改动","overlay.conflict.sessions":"涉及会话：{sessions}","overlay.conflict.keepGoing":"知道了，继续","overlay.conflict.ignore":"不再提醒","overlay.docs.storageTitle":"文档与自主度","overlay.docs.activeItems":"{n} 条有效内容","overlay.docs.managedDesc":"写操作通过 Slate 排队保存，不直接改动工作区文件，随时可按条撤销。","overlay.docs.detectedDesc":"工作区已有 docs/；当前自动记录先保存在 Slate 托管区，不直接覆盖仓库文件。","overlay.docs.autonomyLabel":"修改自主度","overlay.docs.editsTitle":"最近改动记录","overlay.docs.editsCount":"{n} 条记录","overlay.docs.noEdits":"还没有自动记录的文档改动。","overlay.docs.showDiff":"看改动与来源","overlay.docs.hideDiff":"收起","overlay.docs.undoConflictBanner":"这条改动后来又有新变化，已停下没有覆盖","overlay.docs.undoConflictDetail":"原内容校验为 {expected}，当前为 {current}。为避免误盖最新修改，请先查看完整文档后再决定。","overlay.editStatus.applied":"已保存","overlay.editStatus.pending":"待确认","overlay.editStatus.rejected":"已取消","overlay.editStatus.undone":"已撤销","overlay.editStatus.superseded":"已替换","overlay.editStatus.conflict":"冲突未写入","overlay.sourceLabel":"来源","overlay.rules.injectionsTitle":"最近提醒与交接记录","overlay.rules.injectionsCount":"{n} 条","overlay.rules.noInjections":"还没有交接或提醒记录。","overlay.rules.kindHandoff":"开场交接","overlay.rules.kindReminder":"过程提醒","overlay.rules.muted":"已静音","overlay.rules.promoted":"已存为规则","overlay.rules.showDetail":"展开详情","overlay.rules.sentText":"实际发给 AI 的内容","overlay.rules.activeTitle":"项目规则","overlay.rules.activeCount":"{n} 条生效","overlay.rules.noRules":"还没有固定规则，可在下方直接添加。","overlay.rules.sourceManual":"手动添加","overlay.rules.sourceAuto":"整理生成","overlay.rules.stateOn":"生效中","overlay.rules.stateOff":"已关闭","overlay.rules.addPlaceholder":"加一条项目规则（回车保存）…","overlay.eco.handoffKey":"折叠与交接","overlay.eco.syncKey":"记忆同步","overlay.eco.reserveKey":"协同分工","overlay.eco.strataDesc":"结合上下文水位与折叠节奏安排开场交接，不重复塞入旧提示。","overlay.eco.strataReserve":"只读检测 Strata 服务状态；后续可联动更细的阶段边界。","overlay.eco.mem0Desc":"项目决策变更后会通知 Mem0 核对旧记忆，避免与最新决定打架。","overlay.eco.mem0Reserve":"项目事实由 Slate 统一维护，Mem0 专注个人习惯与跨项目经验。","overlay.section.spec":"规范 (Spec)","overlay.section.context":"上下文 (Context)","overlay.section.decision":"决策 (Decision)","overlay.section.progress":"进展 (Progress)","overlay.modal.title":"完整项目文档（只读浏览）","overlay.modal.verifyCmd":"验证命令：","overlay.modal.expectedPass":"参考通过数：","overlay.modal.terms":"统一术语：","overlay.modal.notes":"补充说明：","overlay.modal.emptySection":"「{section}」里还没有内容。","overlay.doc.superseded":"已过期","overlay.action.approve":"同意保存","overlay.action.reject":"取消","overlay.action.undo":"撤销","overlay.action.syncBackfill":"同步写回","overlay.action.reinject":"再提醒一次","overlay.action.promoteRule":"存成规则","overlay.action.mute":"以后别拦这条","overlay.action.unmute":"恢复提醒","overlay.action.openArchive":"查看归档","overlay.action.promoteMem0":"设为 Mem0 全局偏好","overlay.action.promotedMem0":"已同步全局","overlay.action.queuedMem0":"排队待入库","overlay.action.resyncMem0":"重新同步","overlay.action.enable":"打开","overlay.action.disable":"关闭","overlay.action.deleteRule":"删除","overlay.action.addRule":"+ 添加","overlay.action.viewFullDocs":"查看完整文档 ›","overlay.action.fullDocsShort":"文档 ›","overlay.action.close":"关闭","overlay.action.retry":"重试","overlay.action.dismiss":"知道了","overlay.notice.approved":"已同意并保存到托管文档","overlay.notice.rejected":"已取消这条改动","overlay.notice.testRegression":"通过数量低于上次（上次 {expected}，当前 {observed}），已拦下保存","overlay.notice.evidenceMismatch":"填报的通过数（{observed}）与最近测试记录（{expected}）不一致，已拦下保存","overlay.notice.missingPassingEvidence":"缺少通过验证记录（需至少 {expected} 项通过），暂不能保存","overlay.notice.cannotLowerExpectedPass":"不能下调已有通过标准（当前要求至少 {expected} 项通过）","overlay.notice.quoteNotFound":"对话里未找到对应的用户原话，暂不能保存规范改动","overlay.notice.conflictBlocked":"内容版本冲突，未能直接写入，已刷新最新状态","overlay.notice.notPending":"这条待确认改动已处理或不存在，已刷新列表","overlay.notice.notApplied":"这条改动当前不是已保存状态，无法撤销","overlay.notice.nothingToUndo":"没有可撤销的改动记录","overlay.notice.duplicateTargetId":"存在重复的目标决策标识，已中止保存","overlay.notice.ruleNotFound":"没有找到对应的项目规则，已刷新列表","overlay.notice.injNotFound":"没有找到这条提醒或交接记录，已刷新列表","overlay.notice.handoffNotFound":"没有找到对应的补齐交接记录，已刷新列表","overlay.notice.emptyRuleText":"规则正文不能为空","overlay.notice.undone":"已撤销这条改动","overlay.notice.synced":"已把补齐的进展写回托管文档","overlay.notice.conflictResolved":"已记下这次确认","overlay.notice.conflictIgnored":"已忽略这条并行改动提醒","overlay.notice.autonomySaved":"已切换为「{level}」","overlay.notice.ruleEnabled":"已打开这条规则","overlay.notice.ruleDisabled":"已关闭这条规则","overlay.notice.ruleDeleted":"已删除这条规则","overlay.notice.ruleAdded":"新规则已添加并生效","overlay.notice.injMuted":"已将这条记录设为静音","overlay.notice.injUnmuted":"已取消这条记录的静音","overlay.notice.injPromoted":"已保存为项目规则","overlay.notice.reinjected":"已排队在下一步提醒当前会话","overlay.notice.reinjectBlocked":"当前会话暂时无法接收重复提醒","overlay.notice.noOpenSession":"当前会话暂不可用，或不属于所选项目","overlay.docs.unverifiedTitle":"未重新核对的外部修改","overlay.docs.unverifiedBadge":"未经核对","overlay.docs.unverifiedDesc":"以下仓库文档在 Slate 之外被修改过，重读或确认后可刷新校验状态：","overlay.docs.pathsLabel":"映射文件：","overlay.docs.openQuestionsLabel":"待确认问题：","overlay.action.ackExternalEdits":"已知悉，刷新校验","overlay.action.initRepoDocs":"帮它建一份 docs/","overlay.action.reinitRepoDocs":"查看 docs/ 初始化预览","overlay.notice.externalEditsAcked":"已确认外部改动并刷新校验","overlay.notice.missingRepoRoot":"未找到项目工作区目录，暂无法扫描或写入","overlay.notice.repoRootMismatch":"当前工作区目录与已绑定仓库不一致，已阻止写入","overlay.notice.initParamsMismatch":"初始化选项已变化，请先刷新预览后再确认写入","overlay.notice.extPartialMismatch":"部分文件在操作期间又有新改动，已保留在提醒列表中","overlay.notice.initTokenInvalid":"初始化确认凭证已失效或已使用，请重新预览","overlay.notice.initApplied":"已写入 {n} 个文件到仓库（未执行 git commit）","overlay.extKind.modified":"外部改过","overlay.extKind.added":"外部新增","overlay.extKind.deleted":"已被删除","overlay.extSection.spec":"规范","overlay.extSection.context":"上下文","overlay.extSection.decision":"决策","overlay.extSection.progress":"进展","overlay.extSection.rules":"规则","overlay.extSection.doc":"文档","overlay.eco.docsBridgeTitle":"仓库 docs/ 文档","overlay.eco.docsBridgeReady":"已关联","overlay.eco.docsBridgeNone":"未建立","overlay.eco.docsBridgeDesc":"可将项目规范、上下文、决策、进展与规则同步到仓库 docs/ 目录；需你在预览后人工确认才会写入。","overlay.eco.contractsTitle":"实时接口连接与统计","overlay.eco.contractLinked":"已连接 {v}","overlay.eco.contractOff":"未开启","overlay.eco.statsArchive":"已关联归档","overlay.eco.statsSuperseded":"决策失效通知","overlay.eco.statsPromoted":"升级全局偏好","overlay.rules.recurringTitle":"跨项目常出现规则","overlay.rules.recurringDesc":"仅在你点击确认后才写入 Mem0 全局偏好，不会自动修改其它项目：","overlay.rules.recurringProjects":"已在 {n} 个项目出现","overlay.rules.mutedTitle":"已屏蔽的提醒策略","overlay.rules.mutedCount":"{n} 条","overlay.rules.sourceLearned":"决策学习","overlay.notice.mem0PromotedAdd":"已写入 Mem0 全局偏好","overlay.notice.mem0PromotedDedup":"Mem0 已有相近全局偏好，已跳过重复写入","overlay.notice.mem0PromotedQueued":"已排队等待同步到 Mem0 全局偏好","overlay.notice.mem0Unavailable":"Mem0 同步服务当前未启用或不可用","overlay.notice.mem0Unconfirmed":"需要人工确认后才可写入 Mem0 全局偏好","overlay.notice.mem0Unsafe":"规则内容为空或含有本地路径，已停止写入全局偏好","overlay.notice.mem0LocalSaveFailed":"已写入 Mem0 全局偏好，但本地记录保存未成功，请刷新确认","overlay.notice.ruleInactive":"这条规则已停用，无法升级为全局偏好","overlay.notice.ruleTextMismatch":"规则内容在确认期间发生了变化，已刷新列表","overlay.notice.cannotMuteHandoff":"开场交接条不支持按提醒规则屏蔽","overlay.notice.mutePolicySaved":"已设为以后不再提醒同类内容","overlay.notice.mutePolicyRemoved":"已恢复该条提醒","overlay.archive.title":"Strata 对话归档（只读）","overlay.archive.loading":"正在读取归档…","overlay.archive.partial":"内容较长，仅展示前段摘录","overlay.archive.rotated":"这条归档已随 Strata 对话轮转清理，暂不可查看全文。","overlay.archive.missing":"暂未找到对应的 Strata 归档条目。","overlay.archive.unavailable":"Strata 归档服务当前未连接或已关闭。","overlay.archive.invalidRef":"归档引用格式无效，已跳过读取。","overlay.archive.forbidden":"这条归档不属于当前项目，已阻止读取。","overlay.archive.error":"读取 Strata 归档失败，请稍后重试。","overlay.initModal.title":"为项目建一份 docs/（五步预览与确认）","overlay.initModal.stepScan":"1. 扫描项目","overlay.initModal.stepConflicts":"2. 处理已有文件","overlay.initModal.stepEstimate":"3. 体量估算与待确认问题","overlay.initModal.stepPreview":"4. 分段文件预览","overlay.initModal.stepConfirm":"5. 确认写入（不运行 git commit）","overlay.initModal.detectedCmd":"识别到的验证命令：","overlay.initModal.noneFound":"无","overlay.initModal.agentsNote":"默认完全不改动 AGENTS.md / CLAUDE.md。","overlay.initModal.agentsUntouched":"保持 AGENTS.md / CLAUDE.md 原样（默认）","overlay.initModal.agentsAppend":"在末尾附一行指向 docs/.slate.json 的说明","overlay.initModal.progressKeep":"保留根目录现有的 PROGRESS.md","overlay.initModal.progressMigrate":"汇总迁移到 docs/PROGRESS.md","overlay.initModal.existingFound":"发现已有非空文件：","overlay.initModal.existingMerge":"保留并合并现有仓库文档（默认）","overlay.initModal.existingOverwrite":"用当前托管记录覆盖已有文件","overlay.initModal.estimatedChars":"预计生成 {files} 个文件，约 {chars} 字（约 {tokens} tokens）","overlay.initModal.migratedItems":"保留并转入已有条目 {n} 条","overlay.initModal.refreshPreview":"刷新预览","overlay.initModal.confirmWrite":"确认写入以上文件","overlay.initModal.writing":"正在写入…","ledger.dialogLabel":"Slate 项目面板","ledger.dock.count":"Slate · {n} 条","ledger.dock.pendingBadge":"{n} 条待确认","ledger.project.noSessionSuffix":"（未开对话）","ledger.action.close":"收起","ledger.action.viewFoldSummary":"看折叠摘要","ledger.action.promoteGlobal":"写入全局记忆","ledger.action.delete":"删除","ledger.action.undo":"撤销","ledger.action.recall":"撤回","ledger.action.jumpToSession":"去查看","ledger.session.awaiting":"另一个对话「{title}」正在等你确认","ledger.session.awaitingAnon":"另一个对话正在等你确认","ledger.session.justDone":"另一个对话「{title}」刚刚完成","ledger.session.justDoneAnon":"另一个对话刚刚完成","ledger.section.recap":"进度回顾","ledger.section.memory":"项目记忆","ledger.section.todo":"待办事项","ledger.recap.emptyWithRules":"尚未开始对话，已自动读取项目内的既有约定。","ledger.recap.emptyNow":"暂无进度记录，直接输入问题即可继续。","ledger.recap.emptyNext":"下一步：确认当前待办或直接开启下一轮对话。","ledger.memory.vetoTitle":"约束边界","ledger.memory.globalTag":"已写入全局记忆","ledger.memory.empty":"还没有项目记忆。聊天里说「以后都按…」会自动记下，也可以手动补一条。","ledger.memory.placeholder":"补充一条项目记忆，回车记下…","ledger.todo.empty":"暂无待办","ledger.todo.addTrigger":"+ 新增待办","ledger.todo.placeholder":"写一条待办事项，回车添加…","ledger.undo.deletedTrio":"已删除「{text}」，全局记忆里的这条已标为过期","ledger.undo.deletedSolo":"已删除「{text}」","ledger.undo.promoted":"已写入全局记忆（Mem0），跨项目可复用","ledger.undo.promotedDedup":"这条已在全局记忆（Mem0）里，跨项目可复用","ledger.footer.trio":"已联动 Strata 折叠摘要 · Mem0 全局记忆","ledger.recapCap.titleAway":"进度回顾 · 刚才离开 {m} 分钟","ledger.recapCap.titleManual":"进度回顾 · 当前项目","ledger.recapCap.sub":"由上次进度与近期操作整理，未插入正式对话","ledger.recapCap.openPanel":"展开项目面板","ledger.recapCap.close":"收起回顾","ledger.drawer.autoTopic":"自动整理的 {n} 条消息","ledger.drawer.title":"Strata 折叠摘要","ledger.drawer.back":"← 返回","ledger.drawer.meta":"来自 {session} · {time}","ledger.drawer.metaDefault":"项目当前上下文摘要","ledger.drawer.anonSession":"历史会话","ledger.drawer.recentSession":"近期对话","ledger.drawer.topicLabel":"主题","ledger.drawer.cardTitle":"压缩后的阶段总结","ledger.drawer.rawLabel":"原始对话片段","ledger.drawer.emptyBullets":"暂无可展示的折叠摘要条目，可直接查看或继续当前进度。","ledger.drawer.expandRaw":"展开原文","ledger.drawer.collapseRaw":"收起原文","ledger.drawer.loadingRaw":"正在读取原文片段…","ledger.drawer.rawUnavailable":"当前未关联可展开的 Strata 对话原文。","ledger.drawer.footTrio":"本项目共 {n} 段折叠摘要 · 按需展开原文","ledger.drawer.footSolo":"独立模式 · 安装 Strata 后可关联完整跨会话摘要","ledger.drawer.jumpSource":"去这场对话 ›","ledger.emptyGuide":"新项目可直接开始对话，或随时记下项目约束与待办；后续进度会自动汇总在这里。","ledger.undo.restoredDelete":"已撤回删除","ledger.tag.autoAdded":"自动记下","ledger.tag.replaced":"刚替换","ledger.tag.autoDone":"自动勾选","ledger.tag.replacedTitle":"原为「{old}」","ledger.auto.addMemory":"已记下项目记忆「{text}」","ledger.auto.replaceTrio":"已把「{old}」换成新约定，全局记忆里的旧条已标为过期","ledger.auto.replace":"已把「{old}」换成新约定","ledger.auto.addTodo":"已加待办「{text}」","ledger.auto.doneTodo":"已勾掉待办「{text}」","ledger.undone.addMemory":"已撤回：{text}","ledger.undone.replaceTrio":"已撤回，恢复「{old}」，全局记忆里的过期标记已取消","ledger.undone.replace":"已撤回，恢复「{old}」","ledger.undone.addTodo":"已撤回待办：{text}","ledger.undone.doneTodo":"已撤回，「{text}」恢复为未完成","ledger.auto.switch":"边聊边记","ledger.auto.switchTitle":"聊天里出现新约定、改主意、新待办或确认完成时自动更新这里，闲聊不记；每条都能撤回","ledger.auto.switchOn":"边聊边记已开启","ledger.auto.switchOff":"边聊边记已关闭","ledger.footer.solo":"未装 Strata、Mem0：折叠摘要和全局记忆不显示","ledger.search.open":"搜索本项目历史","ledger.search.placeholder":"搜项目记忆、折叠摘要、待办…","ledger.search.placeholderSolo":"搜项目记忆、待办…","ledger.search.scopeTrio":"只在「{project}」内查找：项目记忆、折叠摘要、待办事项","ledger.search.scopeSolo":"只在「{project}」内查找：项目记忆、待办事项（未装 Strata，不含折叠摘要）","ledger.search.count":"{n} 条结果，按时间从新到旧","ledger.search.empty":"没找到和「{q}」相关的内容","ledger.search.hint":"输入关键词，查这个项目以往所有对话留下的记录","ledger.search.esc":"Esc 收起","ledger.search.loading":"正在查找…","ledger.search.typeMemoryActive":"项目记忆 · 在用","ledger.search.typeMemoryStopped":"项目记忆 · 已停用","ledger.search.typeFold":"折叠摘要","ledger.search.typeTodoDone":"待办事项 · 已完成","ledger.search.typeTodoOpen":"待办事项 · 未完成","ledger.search.notedIn":"在「{title}」里记下","ledger.search.notedInAuto":"在「{title}」里记下（自动）","ledger.search.notedAuto":"聊天中自动记下","ledger.search.stoppedFor":"停用：改为「{text}」","ledger.search.replacedFrom":"替换了「{text}」","ledger.search.globalExpired":"全局记忆里的这条已标为过期","ledger.search.at":"时间：{time}","dock.contextHigh":"当前对话上下文偏满，可以带着进度开新对话","ledger.relay.start":"带着进度开新对话","ledger.relay.hintHigh":"本对话已聊 {n} 轮，上下文偏满","ledger.relay.hintTrio":"换个干净对话继续，进度不丢","ledger.relay.hintSolo":"只装 Slate：接力内容不含折叠摘要","ledger.relay.failed":"没能开新对话，请稍后再试","ledger.relay.cardDone":"已带上进度，接着「{title}」","ledger.relay.cardPending":"发第一条消息时会带上「{title}」的进度","ledger.relay.cardSubFold":"折叠摘要 1 段 · 项目记忆 {m} 条 · 未完待办 {t} 条；原对话完整保留","ledger.relay.cardSubRecap":"最近进展 2 句 · 项目记忆 {m} 条 · 未完待办 {t} 条；原对话完整保留","ledger.relay.view":"看带了什么","ledger.relay.backToSource":"回原对话","ledger.relay.backToSourceLink":"回原对话 ›","ledger.relay.pageFrom":"接着「{title}」","ledger.relay.stageFold":"折叠摘要","ledger.relay.stageRecap":"最近进展（Slate 整理）","ledger.relay.memories":"项目记忆 {n} 条","ledger.relay.todos":"未完待办 {n} 条","ledger.relay.none":"无","ledger.relay.keep":"原对话完整保留","ledger.crossSync.strip":"已同步「{title}」的最新进展","ledger.crossSync.title":"同项目另一个对话有了新结论，已在你这一轮消息里静默附带给 AI","ledger.summary.copy":"复制摘要","ledger.summary.copied":"已复制","ledger.summary.projLine":"【{project}】","ledger.summary.recapHeading":"进度回顾","ledger.summary.memoryHeading":"项目记忆","ledger.summary.todoHeading":"未完待办","ledger.summary.none":"无","ledger.summary.globalSuffix":"（已写入全局记忆）"};
+      const en = {"app.title":"Projects","app.description":"Session status across your workspaces, grouped by project","shell.loading":"Loading…","shell.empty":"No sessions yet","error.requestFailedHttp":"Request failed ({endpoint}): HTTP {status}","error.requestFailed":"Request failed ({endpoint})","dock.short.error.one":"{n} error","dock.short.error.other":"{n} errors","dock.short.approval":"{n} to approve","dock.short.question":"{n} to answer","dock.short.failing":"{n} failing","dock.short.interrupted":"{n} stopped","dock.short.running":"{n} running","dock.short.ready":"Ready","dock.short.unavailable":"Unavailable","dock.full.error":"Slate · {title} hit an error","dock.full.approval":"Slate · {title} needs approval","dock.full.question":"Slate · {title} needs an answer","dock.full.failing":"Slate · {title} is failing","dock.full.interrupted":"Slate · {title} stopped","dock.full.done":"Slate · {title} is done","dock.full.multi":"Slate · {n} sessions need you","dock.full.running.one":"Slate · {n} session running","dock.full.running.other":"Slate · {n} sessions running","dock.full.ready":"Slate · Nothing needs you","dock.full.unavailable":"Slate · Status unavailable","dock.unavailableHint":"Session status could not be read just now; it retries on its own.","dock.state.error":"Error","dock.state.approval":"Needs approval","dock.state.question":"Needs answer","dock.state.failing":"Failing","dock.state.interrupted":"Stopped","dock.card.title":"Slate · Sessions","dock.card.summary":"Running {running} · Recently done {done}","dock.card.openPanel":"Open panel","dock.card.settings":"Settings","dock.short.m1Pending":"{n} pending","dock.full.m1Pending":"Slate · {n} doc or handoff items need a look","settings.title":"Slate","settings.subtitle":"Shows each session's status in the status bar. Note as you chat keeps agreements and todos as project memory and carries progress into a new chat.","settings.card.dock":"Status bar","settings.dockEnabled":"Show in status bar","settings.dockDetails":"Show details in the status bar","settings.dockDetailsHint":"On: the status bar always shows the full details. Off: it shows a short status, and a new notice stays for 8 seconds before moving into the hover card. Display only. Applies immediately.","settings.card.interop":"Works with","settings.family.state.linked":"Linked","settings.family.state.installed":"Installed","settings.family.state.absent":"Not installed","settings.family.strata.linked":"warns when the context is nearly full; fold summaries show in Progress Recap","settings.family.strata.installed":"context warnings and fold summaries start once Strata is updated","settings.family.strata.absent":"install it to get context warnings and fold summaries in Progress Recap","settings.family.mem0.linked":"project memory can go to global memory; changed decisions tell Mem0 to check old entries","settings.family.mem0.installed":"project memory can go to global memory once Mem0 is updated","settings.family.mem0.absent":"install it to send project memory to global memory","settings.family.strata.linkedV2":"warns when the context is nearly full; fold summaries show in Progress Recap","settings.family.strata.installedNew":"this Slate can't read the newer Strata; update Slate to link them","settings.family.strata.installedError":"Strata could not be read; it is checked again on the next refresh","settings.family.mem0.installedOff":"Mem0 is off or not on per-project local storage, so they are not linked","settings.family.mem0.installedNew":"this Slate can't read the newer Mem0; update Slate to link them","settings.family.mem0.installedError":"Mem0 could not be read; it is checked again on the next refresh","settings.save":"Save settings","settings.saving":"Saving…","settings.unsaved":"Unsaved changes","settings.discard":"Discard","settings.saved":"Saved","settings.reset":"Restore defaults","settings.resetConfirm":"Restore all defaults?","settings.resetDone":"Defaults restored","settings.saveFailed":"Could not save settings.","settings.restartHint":"Takes effect after restarting DSH","settings.readOnly":"This configuration is read-only here.","settings.loading":"Loading…","settings.typesJoin":"; ","sidebar.detail.retry":"Retry","sidebar.project.unassigned":"No project","sidebar.error.generic":"Try again later","session.untitled":"Session {id}","away.minutes.one":"{n} minute","away.minutes.other":"{n} minutes","away.hours.one":"{n} hour","away.hours.other":"{n} hours","away.days.one":"{n} day","away.days.other":"{n} days","project.mode.general":"General task","project.mode.code":"Code project","project.mode.switchToGeneral":"Switch to general task","project.mode.switchToCode":"Switch to code project","project.mode.resetAuto":"Reset to auto","settings.card.ledger":"Note as you chat","settings.ledger.hint":"When chat states a new agreement, a change of mind, a new todo or a finished one, project memory and todos update by themselves; small talk, questions and pasted code are skipped, and every change can be undone.","settings.ledger.switchFailed":"The switch did not change; try again in a moment","settings.decision.title":"Decision model","settings.decision.desc":"The model Note as you chat uses to judge agreements and todos; leave it empty to use the default model.","settings.decision.using.custom":"Using: {model} (the model below)","settings.decision.using.host":"Using: {model} (DSH's decision model)","settings.decision.using.default":"Using: {model} (default model)","settings.decision.using.none":"No model available; Note as you chat only goes by keywords","settings.decision.rescan":"Check again","settings.decision.rescanning":"Checking…","settings.decision.baseUrl":"Address (OpenAI-compatible)","settings.decision.model":"Model ID","settings.decision.apiKey":"API key","settings.decision.test":"Test connection","settings.decision.testing":"Testing…","settings.decision.testOk":"Connected in {ms} ms","settings.decision.testFail":"Connection failed: {message}","settings.decision.err.insecure":"The address must use https; only local addresses may use http","settings.decision.err.missing":"Fill in the address and model ID first","settings.decision.err.failed":"No reply came back","overlay.ariaLabel":"Slate project docs and handoff overlay","overlay.defaultProject":"Current project","overlay.projectSelect":"Switch project","overlay.loadFailed":"Could not load project docs state","overlay.actionFailed":"Action failed","overlay.error.unavailable":"Managed doc service is unavailable right now","overlay.error.invalidProject":"Project record was not found","overlay.error.invalidParams":"Invalid request details; refresh and try again","overlay.mode.managed":"Slate managed","overlay.mode.docsDetected":"docs/ detected","overlay.autonomy.auto":"Auto","overlay.autonomy.default":"Default","overlay.autonomy.confirm":"Ask every time","overlay.headline.attention":"{n} items need a look","overlay.headline.ready":"Docs & handoffs are in order","overlay.headline.calm":"Everything on track","overlay.tab.overview":"Overview","overlay.tab.docs":"Docs","overlay.tab.rules":"Rules","overlay.tab.eco":"Links","overlay.handoff.toast":"Handoff ready for {project}","overlay.handoff.backfillTitle":"Handoff auto-filled recent project progress","overlay.handoff.backfillNote":"Sync it back to managed docs so future sessions can reuse it directly.","overlay.handoff.recentSession":"New session","overlay.badge.pending":"Needs confirm","overlay.badge.conflict":"Parallel edit","overlay.badge.backfill":"Unsynced","overlay.badge.backfilled":"Backfilled","overlay.badge.synced":"Synced","overlay.badge.delivered":"Handed off","overlay.overview.attentionTitle":"Needs your look","overlay.overview.attentionCount":"{n} waiting","overlay.overview.handoffTitle":"Recent handoff","overlay.overview.noneYet":"None yet","overlay.overview.handoffEmpty":"When a new session starts, Slate carries project constraints and progress forward.","overlay.overview.modulesTitle":"Jump to","overlay.overview.modulesHint":"Click to switch tab","overlay.overview.docsSub":"Spec {spec} · Context {context} · Decision {decision} · Progress {progress}","overlay.overview.rulesSub":"{rules} active rules · {inj} deliveries","overlay.conflict.title":"Multiple sessions edited {file}","overlay.conflict.sessions":"Sessions: {sessions}","overlay.conflict.keepGoing":"Got it, keep going","overlay.conflict.ignore":"Ignore","overlay.docs.storageTitle":"Docs & autonomy","overlay.docs.activeItems":"{n} active items","overlay.docs.managedDesc":"Edits queue through Slate storage without changing workspace files, and stay undoable per entry.","overlay.docs.detectedDesc":"Repo docs/ found; automatic entries stay in Slate storage without overwriting repo files.","overlay.docs.autonomyLabel":"Edit mode","overlay.docs.editsTitle":"Recent doc edits","overlay.docs.editsCount":"{n} records","overlay.docs.noEdits":"No automatic doc edits yet.","overlay.docs.showDiff":"Diff & source","overlay.docs.hideDiff":"Hide","overlay.docs.undoConflictBanner":"Newer edits were found after this change; stopped without overwriting","overlay.docs.undoConflictDetail":"Expected hash {expected}, current {current}. Review the full docs before replacing.","overlay.editStatus.applied":"Saved","overlay.editStatus.pending":"Pending","overlay.editStatus.rejected":"Rejected","overlay.editStatus.undone":"Undone","overlay.editStatus.superseded":"Replaced","overlay.editStatus.conflict":"Conflict","overlay.sourceLabel":"Source","overlay.rules.injectionsTitle":"Recent reminders & handoffs","overlay.rules.injectionsCount":"{n} entries","overlay.rules.noInjections":"No handoffs or reminders recorded yet.","overlay.rules.kindHandoff":"Handoff","overlay.rules.kindReminder":"Reminder","overlay.rules.muted":"Muted","overlay.rules.promoted":"Saved as rule","overlay.rules.showDetail":"Details","overlay.rules.sentText":"Sent to model","overlay.rules.activeTitle":"Project rules","overlay.rules.activeCount":"{n} active","overlay.rules.noRules":"No rules yet. Add one below.","overlay.rules.sourceManual":"Manual","overlay.rules.sourceAuto":"Auto","overlay.rules.stateOn":"On","overlay.rules.stateOff":"Off","overlay.rules.addPlaceholder":"Add a project rule (Enter to save)…","overlay.eco.handoffKey":"Handoffs","overlay.eco.syncKey":"Memory sync","overlay.eco.reserveKey":"Roles","overlay.eco.strataDesc":"Coordinates handoff timing with context compaction so notes do not pile up.","overlay.eco.strataReserve":"Reads Strata capability state cleanly; reserved for deeper compaction coordination.","overlay.eco.mem0Desc":"Notifies Mem0 when a decision is replaced so outdated memories do not conflict with project docs.","overlay.eco.mem0Reserve":"Project docs stay managed in Slate while Mem0 focuses on cross-project preferences.","overlay.section.spec":"Spec","overlay.section.context":"Context","overlay.section.decision":"Decision","overlay.section.progress":"Progress","overlay.modal.title":"Full project docs (read-only)","overlay.modal.verifyCmd":"Verify cmd:","overlay.modal.expectedPass":"Expected passes:","overlay.modal.terms":"Terms:","overlay.modal.notes":"Notes:","overlay.modal.emptySection":"No entries in {section} yet.","overlay.doc.superseded":"Superseded","overlay.action.approve":"Approve","overlay.action.reject":"Reject","overlay.action.undo":"Undo","overlay.action.syncBackfill":"Sync backfill","overlay.action.reinject":"Send again","overlay.action.promoteRule":"Save as rule","overlay.action.mute":"Do not remind again","overlay.action.unmute":"Resume reminder","overlay.action.openArchive":"View archive","overlay.action.promoteMem0":"Promote to Mem0 global","overlay.action.promotedMem0":"Synced to Mem0","overlay.action.queuedMem0":"Queued for sync","overlay.action.resyncMem0":"Resync","overlay.action.enable":"Enable","overlay.action.disable":"Disable","overlay.action.deleteRule":"Delete","overlay.action.addRule":"+ Add","overlay.action.viewFullDocs":"View full docs ›","overlay.action.fullDocsShort":"Docs ›","overlay.action.close":"Close","overlay.action.retry":"Retry","overlay.action.dismiss":"Dismiss","overlay.notice.approved":"Approved and saved to managed docs","overlay.notice.rejected":"Rejected pending edit","overlay.notice.testRegression":"Blocked: expected {expected} passing tests, saw {observed}","overlay.notice.evidenceMismatch":"Blocked: claimed {observed} passing tests differs from verified {expected}","overlay.notice.missingPassingEvidence":"Blocked: a passing check run is required (expected at least {expected})","overlay.notice.cannotLowerExpectedPass":"Blocked: cannot lower expected pass count below {expected}","overlay.notice.quoteNotFound":"Blocked: could not match a verified user quote in conversation","overlay.notice.conflictBlocked":"Version conflict; could not save directly, refreshed view","overlay.notice.notPending":"This pending edit is no longer pending; refreshed list","overlay.notice.notApplied":"This edit is not in saved state and cannot be undone","overlay.notice.nothingToUndo":"No saved edit found to undo","overlay.notice.duplicateTargetId":"Duplicate decision target ID found; save cancelled","overlay.notice.ruleNotFound":"Project rule was not found; refreshed list","overlay.notice.injNotFound":"Entry was not found; refreshed list","overlay.notice.handoffNotFound":"Backfill handoff entry was not found; refreshed list","overlay.notice.emptyRuleText":"Rule text cannot be empty","overlay.notice.undone":"Edit undone","overlay.notice.synced":"Synced backfilled progress to managed docs","overlay.notice.conflictResolved":"Recorded confirmation","overlay.notice.conflictIgnored":"Ignored parallel edit warning","overlay.notice.autonomySaved":"Switched to {level}","overlay.notice.ruleEnabled":"Rule enabled","overlay.notice.ruleDisabled":"Rule disabled","overlay.notice.ruleDeleted":"Rule deleted","overlay.notice.ruleAdded":"Rule added and active","overlay.notice.injMuted":"Muted this entry","overlay.notice.injUnmuted":"Unmuted this entry","overlay.notice.injPromoted":"Saved as a project rule","overlay.notice.reinjected":"Queued reminder for the active session","overlay.notice.reinjectBlocked":"Could not resend to this session right now","overlay.notice.noOpenSession":"Current session is unavailable or belongs to another project","overlay.docs.unverifiedTitle":"Unverified external edits","overlay.docs.unverifiedBadge":"Unverified","overlay.docs.unverifiedDesc":"These repo files were modified outside Slate. Re-read or acknowledge to refresh checks:","overlay.docs.pathsLabel":"Mapped files:","overlay.docs.openQuestionsLabel":"Open questions:","overlay.action.ackExternalEdits":"Acknowledge & refresh","overlay.action.initRepoDocs":"Initialize docs/","overlay.action.reinitRepoDocs":"Preview docs/ setup","overlay.notice.externalEditsAcked":"Synced external changes and refreshed checks","overlay.notice.missingRepoRoot":"Could not locate a workspace directory for this project","overlay.notice.repoRootMismatch":"Workspace root does not match the bound repository; write blocked","overlay.notice.initParamsMismatch":"Init options changed; refresh preview before confirming write","overlay.notice.extPartialMismatch":"Some files changed again during confirmation and stay unverified","overlay.notice.initTokenInvalid":"Init confirmation expired or already used; refresh preview first","overlay.notice.initApplied":"Wrote {n} files to repo (no git commit run)","overlay.extKind.modified":"Modified","overlay.extKind.added":"Added","overlay.extKind.deleted":"Deleted","overlay.extSection.spec":"Spec","overlay.extSection.context":"Context","overlay.extSection.decision":"Decision","overlay.extSection.progress":"Progress","overlay.extSection.rules":"Rules","overlay.extSection.doc":"Doc","overlay.eco.docsBridgeTitle":"Repository docs/","overlay.eco.docsBridgeReady":"Linked","overlay.eco.docsBridgeNone":"Not set up","overlay.eco.docsBridgeDesc":"Mirror spec, context, decisions, progress, and rules into repo docs/ files; writes only after your explicit confirmation.","overlay.eco.contractsTitle":"Live contracts & counts","overlay.eco.contractLinked":"Linked {v}","overlay.eco.contractOff":"Off","overlay.eco.statsArchive":"Linked archives","overlay.eco.statsSuperseded":"Superseded syncs","overlay.eco.statsPromoted":"Promoted globals","overlay.rules.recurringTitle":"Cross-project recurring rules","overlay.rules.recurringDesc":"Only written to Mem0 global preferences after you click confirm:","overlay.rules.recurringProjects":"Seen in {n} projects","overlay.rules.mutedTitle":"Muted reminder rules","overlay.rules.mutedCount":"{n} muted","overlay.rules.sourceLearned":"Learned","overlay.notice.mem0PromotedAdd":"Saved to Mem0 global preferences","overlay.notice.mem0PromotedDedup":"Matching global preference already exists in Mem0","overlay.notice.mem0PromotedQueued":"Queued for Mem0 global preference sync","overlay.notice.mem0Unavailable":"Mem0 sync service is unavailable or turned off","overlay.notice.mem0Unconfirmed":"Explicit user confirmation is required for Mem0 sync","overlay.notice.mem0Unsafe":"Rule text is empty or contains unsafe path content","overlay.notice.mem0LocalSaveFailed":"Saved in Mem0 global preferences, but local metadata failed to update","overlay.notice.ruleInactive":"This rule is disabled and cannot be promoted","overlay.notice.ruleTextMismatch":"Rule text changed before confirmation; refreshed list","overlay.notice.cannotMuteHandoff":"Handoff summaries cannot be muted as rule reminders","overlay.notice.mutePolicySaved":"Saved persistent rule mute policy","overlay.notice.mutePolicyRemoved":"Removed rule mute policy","overlay.archive.title":"Strata conversation archive (read-only)","overlay.archive.loading":"Loading archive…","overlay.archive.partial":"Truncated preview","overlay.archive.rotated":"This archive was rotated out by Strata and is no longer available.","overlay.archive.missing":"Requested Strata archive entry was not found.","overlay.archive.unavailable":"Strata archive service is unavailable or disabled.","overlay.archive.invalidRef":"Archive reference format is invalid.","overlay.archive.forbidden":"This archive does not belong to the active project.","overlay.archive.error":"Failed to read Strata archive.","overlay.initModal.title":"Initialize repo docs/ (5-step preview & confirm)","overlay.initModal.stepScan":"1. Scan repository","overlay.initModal.stepConflicts":"2. Handle existing files","overlay.initModal.stepEstimate":"3. Size estimate & open questions","overlay.initModal.stepPreview":"4. Section preview","overlay.initModal.stepConfirm":"5. Confirm write (never runs git commit)","overlay.initModal.detectedCmd":"Detected verify command:","overlay.initModal.noneFound":"None","overlay.initModal.agentsNote":"AGENTS.md and CLAUDE.md stay untouched by default.","overlay.initModal.agentsUntouched":"Keep AGENTS.md / CLAUDE.md untouched (default)","overlay.initModal.agentsAppend":"Append a one-line note pointing to docs/.slate.json","overlay.initModal.progressKeep":"Keep existing root PROGRESS.md","overlay.initModal.progressMigrate":"Import into docs/PROGRESS.md","overlay.initModal.existingFound":"Existing non-empty files:","overlay.initModal.existingMerge":"Merge with existing repo docs (default)","overlay.initModal.existingOverwrite":"Overwrite existing files with managed draft","overlay.initModal.estimatedChars":"Estimated output: {files} files, ~{chars} chars (~{tokens} tokens)","overlay.initModal.migratedItems":"Carrying over {n} existing items","overlay.initModal.refreshPreview":"Refresh preview","overlay.initModal.confirmWrite":"Write files to repo","overlay.initModal.writing":"Writing…","ledger.dialogLabel":"Slate project ledger","ledger.dock.count":"Slate · {n}","ledger.dock.pendingBadge":"{n} pending","ledger.project.noSessionSuffix":" (no active session)","ledger.action.close":"Close","ledger.action.viewFoldSummary":"Fold summary","ledger.action.promoteGlobal":"Save to global","ledger.action.delete":"Delete","ledger.action.undo":"Undo","ledger.action.recall":"Revert","ledger.action.jumpToSession":"Open","ledger.session.awaiting":"Another session \"{title}\" needs your input","ledger.session.awaitingAnon":"Another session needs your input","ledger.session.justDone":"Another session \"{title}\" just finished","ledger.session.justDoneAnon":"Another session just finished","ledger.section.recap":"Progress Recap","ledger.section.memory":"Project Memory","ledger.section.todo":"Todos","ledger.recap.emptyWithRules":"No session started yet; existing project notes are loaded.","ledger.recap.emptyNow":"No progress logged yet; send a message to continue.","ledger.recap.emptyNext":"Next: review open todos or start the next turn.","ledger.memory.vetoTitle":"Constraint","ledger.memory.globalTag":"Synced to global","ledger.memory.empty":"No project memory yet. Say \"from now on…\" in chat and it is noted automatically, or add one by hand.","ledger.memory.placeholder":"Add a project memory, press Enter…","ledger.todo.empty":"No todos yet","ledger.todo.addTrigger":"+ Add todo","ledger.todo.placeholder":"Write a todo item, press Enter…","ledger.undo.deletedTrio":"Deleted \"{text}\"; the global memory entry is marked as outdated","ledger.undo.deletedSolo":"Deleted \"{text}\"","ledger.undo.promoted":"Saved to global memory (Mem0) across projects","ledger.undo.promotedDedup":"Already in global memory (Mem0) across projects","ledger.footer.trio":"Linked with Strata fold summaries · Mem0 global memory","ledger.recapCap.titleAway":"Progress recap · Away {m} min","ledger.recapCap.titleManual":"Progress recap · Active project","ledger.recapCap.sub":"Summarized from recent progress; not added to the chat history","ledger.recapCap.openPanel":"Open ledger","ledger.recapCap.close":"Hide recap","ledger.drawer.autoTopic":"Automatic digest of {n} messages","ledger.drawer.title":"Strata fold summary","ledger.drawer.back":"← Back","ledger.drawer.meta":"From {session} · {time}","ledger.drawer.metaDefault":"Active project context summary","ledger.drawer.anonSession":"Previous session","ledger.drawer.recentSession":"Recent conversation","ledger.drawer.topicLabel":"Topic","ledger.drawer.cardTitle":"Compressed stage summary","ledger.drawer.rawLabel":"Source conversation excerpt","ledger.drawer.emptyBullets":"No fold summary items stored yet for this project.","ledger.drawer.expandRaw":"Show excerpt","ledger.drawer.collapseRaw":"Hide excerpt","ledger.drawer.loadingRaw":"Loading source excerpt…","ledger.drawer.rawUnavailable":"No expandable Strata conversation excerpt is linked yet.","ledger.drawer.footTrio":"Fold summaries in this project: {n} · expand the original on demand","ledger.drawer.footSolo":"Standalone mode · Strata optional","ledger.drawer.jumpSource":"Open conversation ›","ledger.emptyGuide":"Start chatting or add project constraints and todos anytime; progress updates summarize here automatically.","ledger.undo.restoredDelete":"Delete reverted","ledger.tag.autoAdded":"Auto-noted","ledger.tag.replaced":"Just replaced","ledger.tag.autoDone":"Auto-checked","ledger.tag.replacedTitle":"Was \"{old}\"","ledger.auto.addMemory":"Noted project memory \"{text}\"","ledger.auto.replaceTrio":"Replaced \"{old}\" with the new agreement; the old global memory entry is marked as outdated","ledger.auto.replace":"Replaced \"{old}\" with the new agreement","ledger.auto.addTodo":"Added todo \"{text}\"","ledger.auto.doneTodo":"Checked off todo \"{text}\"","ledger.undone.addMemory":"Reverted: {text}","ledger.undone.replaceTrio":"Reverted; \"{old}\" is back and its global memory entry is no longer outdated","ledger.undone.replace":"Reverted; \"{old}\" is back","ledger.undone.addTodo":"Todo reverted: {text}","ledger.undone.doneTodo":"Reverted; \"{text}\" is open again","ledger.auto.switch":"Note as you chat","ledger.auto.switchTitle":"Updates this panel when chat states a new agreement, a change of mind, a new todo or a finished one; small talk is ignored and every entry can be reverted","ledger.auto.switchOn":"Note as you chat is on","ledger.auto.switchOff":"Note as you chat is off","ledger.footer.solo":"Strata and Mem0 not installed: fold summaries and global memory are hidden","ledger.search.open":"Search this project's history","ledger.search.placeholder":"Search project memory, fold summaries, todos…","ledger.search.placeholderSolo":"Search project memory, todos…","ledger.search.scopeTrio":"Only within \"{project}\": project memory, fold summaries, todos","ledger.search.scopeSolo":"Only within \"{project}\": project memory, todos (Strata not installed, so no fold summaries)","ledger.search.count":"Results: {n}, newest first","ledger.search.empty":"Nothing found for \"{q}\"","ledger.search.hint":"Type a keyword to search what earlier chats in this project left behind","ledger.search.esc":"Esc to close","ledger.search.loading":"Searching…","ledger.search.typeMemoryActive":"Project memory · in use","ledger.search.typeMemoryStopped":"Project memory · stopped","ledger.search.typeFold":"Fold summary","ledger.search.typeTodoDone":"Todo · done","ledger.search.typeTodoOpen":"Todo · open","ledger.search.notedIn":"Noted in \"{title}\"","ledger.search.notedInAuto":"Noted in \"{title}\" (automatically)","ledger.search.notedAuto":"Noted automatically from chat","ledger.search.stoppedFor":"Stopped: changed to \"{text}\"","ledger.search.replacedFrom":"Replaced \"{text}\"","ledger.search.globalExpired":"The global memory entry for this is marked as outdated","ledger.search.at":"Time: {time}","dock.contextHigh":"This chat's context is getting full. You can start a new chat with your progress","ledger.relay.start":"New chat with progress","ledger.relay.hintHigh":"This chat has run {n} turns and its context is getting full","ledger.relay.hintTrio":"Continue in a clean chat without losing progress","ledger.relay.hintSolo":"Slate only: what carries over has no fold summary","ledger.relay.failed":"Could not start a new chat. Try again in a moment","ledger.relay.cardDone":"Progress carried over, continuing \"{title}\"","ledger.relay.cardPending":"Your first message will carry the progress of \"{title}\"","ledger.relay.cardSubFold":"Fold summary · project memory: {m} · open todos: {t}; the original chat stays as it is","ledger.relay.cardSubRecap":"2-line progress recap · project memory: {m} · open todos: {t}; the original chat stays as it is","ledger.relay.view":"What was carried","ledger.relay.backToSource":"Back to original chat","ledger.relay.backToSourceLink":"Back to original chat ›","ledger.relay.pageFrom":"Continuing \"{title}\"","ledger.relay.stageFold":"Fold summary","ledger.relay.stageRecap":"Recent progress (by Slate)","ledger.relay.memories":"Project memory: {n}","ledger.relay.todos":"Open todos: {n}","ledger.relay.none":"None","ledger.relay.keep":"The original chat stays as it is","ledger.crossSync.strip":"Synced the latest from \"{title}\"","ledger.crossSync.title":"Another chat in this project reached something new; it was quietly included with your message this turn","ledger.summary.copy":"Copy summary","ledger.summary.copied":"Copied","ledger.summary.projLine":"[{project}]","ledger.summary.recapHeading":"Progress recap","ledger.summary.memoryHeading":"Project memory","ledger.summary.todoHeading":"Open todos","ledger.summary.none":"None","ledger.summary.globalSuffix":" (saved to global memory)"};
       const DICTIONARIES = { zh, en };
 
       /**
@@ -235,8 +235,6 @@ function randomClientId() {
 function createSnapshotFeed({ callRpc, isLiveHttp }) {
   const clientId = randomClientId();
   const listeners = new Set();
-  // Passive watchers see the same updates but never open or keep the stream (away tracker).
-  const watchers = new Set();
   let state = { snapshot: null, status: 'idle', failures: 0 };
   let source = null;
   let sseHealthy = false;
@@ -250,7 +248,7 @@ function createSnapshotFeed({ callRpc, isLiveHttp }) {
 
   const emit = (patch) => {
     state = { ...state, ...patch };
-    for (const fn of [...listeners, ...watchers]) {
+    for (const fn of [...listeners]) {
       try {
         fn();
       } catch {
@@ -422,11 +420,6 @@ function createSnapshotFeed({ callRpc, isLiveHttp }) {
         if (listeners.size === 0) stop();
       };
     },
-    /** Watch state changes without opening the stream (only while someone else subscribes). */
-    watch(listener) {
-      watchers.add(listener);
-      return () => watchers.delete(listener);
-    },
     /** One-off fetch (e.g. refresh button) without touching SSE. */
     refreshNow: () => pollOnce(),
   };
@@ -461,113 +454,6 @@ function createUiSessionHolder() {
   };
 }
 
-/**
- * M11 (§2.13): tracks this window's visibility in `localStorage('dsh-slate:away')` (helpers in
- * src/away.js) and publishes the last absence. One per window; the sidebar reads it.
- */
-function createAwayTracker({ clientId, getSnapshot, subscribeSnapshot }) {
-  const listeners = new Set();
-  let started = false;
-  let heartbeat = null;
-  const read = () => {
-    try {
-      return awayParse(typeof localStorage !== 'undefined' ? localStorage.getItem(AWAY_STORAGE_KEY) : null);
-    } catch {
-      return awayParse(null);
-    }
-  };
-  let state = read();
-  const notify = () => {
-    for (const fn of [...listeners]) {
-      try {
-        fn();
-      } catch {
-        // Isolate subscriber errors.
-      }
-    }
-  };
-  const write = (next) => {
-    const before = JSON.stringify(state.last);
-    state = next;
-    try {
-      if (typeof localStorage !== 'undefined') localStorage.setItem(AWAY_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Storage may be unavailable; the summary simply does not show.
-    }
-    if (JSON.stringify(next.last) !== before) notify();
-  };
-  const hidden = () => typeof document !== 'undefined' && Boolean(document.hidden);
-  const onHidden = () => write(awayOnHidden(read(), { clientId, now: Date.now(), checklist: awayChecklistCounts(getSnapshot()) }));
-  // The snapshot this window held when it came back is stale; later ones give each project's
-  // checklist count after coming back, as each checklist loads.
-  let backFrom;
-  const onVisible = () => {
-    const { state: next, returned } = awayOnVisible(read(), { clientId, now: Date.now() });
-    if (returned) backFrom = getSnapshot();
-    write(next);
-  };
-  // user 2026-12-01: the user's first action after coming back hides the banner, like ✕.
-  const onSnapshot = () => {
-    const snap = getSnapshot();
-    if (!snap) return;
-    const current = read();
-    if (awayUserActed(current.last, snap)) {
-      write(awayDismiss(current));
-      return;
-    }
-    // Per project, until every project counted when you left is known (a fresh Host start
-    // sends snapshots before the checklists load).
-    if (snap === backFrom || !current.last || current.last.dismissed || !awayPendingBack(current.last).length) return;
-    const next = awayOnBackSnapshot(current, snap);
-    if (next !== current) write(next);
-  };
-  let offSnapshot = null;
-  const onVisibility = () => (hidden() ? onHidden() : onVisible());
-  const onStorage = (e) => {
-    if (e && e.key !== AWAY_STORAGE_KEY) return;
-    const before = JSON.stringify(state.last);
-    state = read();
-    if (JSON.stringify(state.last) !== before) notify();
-  };
-  const start = () => {
-    if (started || typeof document === 'undefined') return;
-    started = true;
-    document.addEventListener('visibilitychange', onVisibility);
-    if (typeof window !== 'undefined') {
-      window.addEventListener('pagehide', onHidden);
-      window.addEventListener('storage', onStorage);
-    }
-    if (typeof subscribeSnapshot === 'function') offSnapshot = subscribeSnapshot(onSnapshot);
-    heartbeat = setInterval(() => {
-      if (!hidden()) write(awayHeartbeat(read(), { clientId, now: Date.now() }));
-    }, AWAY_HEARTBEAT_MS);
-    onVisibility();
-  };
-  const stop = () => {
-    if (!started) return;
-    started = false;
-    document.removeEventListener('visibilitychange', onVisibility);
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('pagehide', onHidden);
-      window.removeEventListener('storage', onStorage);
-    }
-    if (heartbeat !== null) clearInterval(heartbeat);
-    heartbeat = null;
-    if (offSnapshot) offSnapshot();
-    offSnapshot = null;
-  };
-  return {
-    start,
-    stop,
-    getLast: () => state.last,
-    dismiss: () => write(awayDismiss(read())),
-    subscribe(fn) {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-  };
-}
-
 function useFeedState(feed) {
   const [state, setState] = useState(() => feed.getState());
   useEffect(() => {
@@ -582,21 +468,12 @@ function useFeedState(feed) {
 function createSlateApi(callRpc) {
   return {
     setProjectMode: (payload) => callRpc('setProjectMode', payload),
-    reportWrongReminder: (payload) => callRpc('reportWrongReminder', payload),
-    getQuickRules: (payload) => callRpc('getQuickRules', payload),
-    applyQuickRule: (payload) => callRpc('applyQuickRule', payload),
     getRules: (payload) => callRpc('getRules', payload || {}),
     revokeRule: (payload) => callRpc('revokeRule', payload),
     restoreRule: (payload) => callRpc('restoreRule', payload),
     revertRules: (payload) => callRpc('revertRules', payload),
-    acceptSuggestion: (payload) => callRpc('acceptSuggestion', payload),
-    dismissSuggestion: (payload) => callRpc('dismissSuggestion', payload),
-    learnNow: (payload) => callRpc('learnNow', payload || {}),
-    getLearnState: (payload) => callRpc('getLearnState', payload || {}),
-    detectLearnModels: (payload) => callRpc('detectLearnModels', payload || {}),
+    detectDecisionModels: (payload) => callRpc('detectDecisionModels', payload || {}),
     testDecisionModel: (payload) => callRpc('testDecisionModel', payload || {}),
-    prepareDecisionAssist: (payload) => callRpc('prepareDecisionAssist', payload || {}),
-    assistDecisionModelSetup: (payload) => callRpc('assistDecisionModelSetup', payload || {}),
     getOverlayState: (payload) => callRpc('getOverlayState', payload || {}),
     undoDocEdit: (payload) => callRpc('undoDocEdit', payload),
     approvePendingEdit: (payload) => callRpc('approvePendingEdit', payload),
@@ -625,8 +502,10 @@ function createSlateApi(callRpc) {
     toggleLedgerTodo: (payload) => callRpc('toggleLedgerTodo', payload),
     deleteLedgerTodo: (payload) => callRpc('deleteLedgerTodo', payload),
     readStrataFoldDetail: (payload) => callRpc('readStrataFoldDetail', payload),
-    setBriefSync: (payload) => callRpc('setBriefSync', payload),
-    getMcpSetup: (payload) => callRpc('getMcpSetup', payload),
+    undoLedgerActivity: (payload) => callRpc('undoLedgerActivity', payload),
+    searchLedger: (payload) => callRpc('searchLedger', payload),
+    startRelaySession: (payload) => callRpc('startRelaySession', payload),
+    setAutoLedger: (payload) => callRpc('setAutoLedger', payload),
   };
 }
 
@@ -797,6 +676,48 @@ function apply(ctx) {
 }
 
 module.exports = { name, inject, apply, renderInBodyPortal };
+
+// ---- src/plain-text.js
+/**
+ * Plain text for everything Slate shows or copies (summaries, the progress recap, the recap
+ * capsule, relay notes): Markdown is removed before any truncation, so a cut never lands inside
+ * a backtick, a `**` pair or a link. Pure; shared by the server and the Client bundle.
+ */
+function stripInlineMarkdown(text) {
+  let s = String(text ?? '');
+  if (!/[`*_~#>\[\]]|^\s*(?:[-+]|\d+[.)])\s/m.test(s)) return s;
+  s = s
+    // Fenced code: keep the words inside, drop the fences and the language tag.
+    .replace(/```[^\n`]*\n?([\s\S]*?)(?:```|$)/g, ' $1 ')
+    // Images and links: keep the label.
+    .replace(/!\[([^\]\n]*)\]\([^)\n]*\)/g, '$1')
+    .replace(/\[([^\]\n]+)\]\((?:[^()\s]|\([^()\s]*\))+(?:\s+"[^"\n]*")?\)/g, '$1')
+    // Line starts: headings, quotes, list markers, task boxes.
+    .replace(/^[ \t]{0,3}(?:#{1,6}[ \t]+|>[ \t]?)/gm, '')
+    .replace(/^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?(?=\S)/gm, '')
+    // Emphasis pairs.
+    .replace(/(\*\*|__)(?=\S)([\s\S]*?\S)\1/g, '$2')
+    .replace(/~~(?=\S)([\s\S]*?\S)~~/g, '$1')
+    .replace(/(^|[^\w*])\*(?=[^\s*])([^*\n]*?[^\s*])\*(?![\w*])/g, '$1$2')
+    .replace(/(^|[^\w])_(?=[^\s_])([^_\n]*?[^\s_])_(?![\w])/g, '$1$2')
+    // What is left of code spans and unpaired markers.
+    .replace(/`+/g, '')
+    .replace(/\*{2,}|~{2,}/g, '');
+  return s.replace(/[ \t]{2,}/g, ' ').trim();
+}
+
+/** Remove a placeholder or marker cut in half at the end of a truncated line (`[pa…`, `{{ACC…`). */
+function trimCutMarker(text) {
+  return String(text ?? '').replace(/\s*(?:\[[^\]\n]{0,24}|\{\{[^}\s]{0,40}|\{[^}\s]{0,8}|<[a-z/][^>\s]{0,16})$/i, '').trimEnd();
+}
+
+/** Plain text clipped to `max` characters with `…`, never inside Markdown or a marker. */
+function plainClip(text, max) {
+  const s = stripInlineMarkdown(text).replace(/\s+/g, ' ').trim();
+  const chars = Array.from(s);
+  if (!max || chars.length <= max) return s;
+  return `${trimCutMarker(chars.slice(0, Math.max(1, max - 1)).join('').trimEnd())}…`;
+}
 
 // ---- src/ui/overlay-model.js
 /**
@@ -1154,7 +1075,9 @@ function ovSortedEdits(overlayState) {
 }
 function ovUnsyncedBackfills(overlayState) {
   const handoffs = Array.isArray(overlayState?.handoffs) ? overlayState.handoffs : [];
-  return handoffs.filter((h) => h && h.backfilled && !h.synced);
+  // 0.3.2: relay pre-saves (`relayPrepared`) are an internal step of 带着进度开新对话, not a
+  // decision for the user, so they never count as 待确认.
+  return handoffs.filter((h) => h && h.backfilled && !h.synced && !h.relayPrepared);
 }
 function ovLatestHandoff(overlayState) {
   const handoffs = Array.isArray(overlayState?.handoffs) ? overlayState.handoffs : [];
@@ -1234,7 +1157,7 @@ function ovFamilyRowInfo(caps, name) {
 }
 
 /**
- * Pure helpers for the v3 invisible project ledger, Recap capsule, Strata drawer & Export/MCP modal (0.3.2).
+ * Pure helpers for the v3 invisible project ledger, Recap capsule, Strata drawer & copy summary (0.3.2).
  */
 const V3_RECAP_AWAY_MINUTES_MIN = 3;
 function ovSessionHasSubstantiveConversation(snapshot, currentSessionId) {
@@ -1277,60 +1200,60 @@ function ovDeterministicPendingSession({ snapshot = null, overlayState = null, c
   }
   return doneCandidate;
 }
-function ovFormatMcpConfigs({ command = 'node', scriptPath = '', projectId = '' } = {}) {
-  const cmd = command || 'node';
-  const args = [];
-  if (scriptPath) args.push(scriptPath);
-  if (projectId) args.push('--project', projectId);
-  const claudeObj = {
-    mcpServers: {
-      slate: {
-        command: cmd,
-        args,
-      },
-    },
-  };
-  const escapeToml = (v) => String(v ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  const tomlArgs = args.map((a) => `"${escapeToml(a)}"`).join(', ');
-  const codexToml = `[mcp_servers.slate]\ncommand = "${escapeToml(cmd)}"\nargs = [${tomlArgs}]`;
-  const jsonText = JSON.stringify(claudeObj, null, 2);
-  return {
-    claude: jsonText,
-    codex: codexToml,
-    cursor: jsonText,
-  };
-}
 function ovBuildPlainSummaryText(t, { projectName = '', ledger = null } = {}) {
   if (!ledger) return '';
-  if (typeof ledger.summaryPlainText === 'string' && ledger.summaryPlainText.trim() && projectName === ledger.projectName) {
-    // Also support localized formatting cleanly below when locale copy is requested.
-  }
   const nowLine = ledger.progressRecap?.now || t('ledger.recap.emptyNow');
   const nextLine = ledger.progressRecap?.next || t('ledger.recap.emptyNext');
   const memories = Array.isArray(ledger.memories) ? ledger.memories : [];
   const openTodos = Array.isArray(ledger.todos) ? ledger.todos.filter((td) => td && !td.done) : [];
+  const none = `- ${t('ledger.summary.none')}`;
+  const md = (x) => stripInlineMarkdown(x).replace(/\s+/g, ' ').trim();
   const lines = [
-    t('ledger.export.projLine', { project: projectName || ledger.projectName || '' }),
+    t('ledger.summary.projLine', { project: projectName || ledger.projectName || '' }),
     '',
-    t('ledger.export.recapHeading'),
-    `- ${nowLine}`,
-    `- ${nextLine}`,
+    t('ledger.summary.recapHeading'),
+    `- ${md(nowLine)}`,
+    `- ${md(nextLine)}`,
     '',
-    t('ledger.export.memoryHeading'),
+    t('ledger.summary.memoryHeading'),
     ...(memories.length
-      ? memories.map((m) => `- ${m.text}${m.global && ledger.trioActive ? t('ledger.export.globalSuffix') : ''}`)
-      : [`- ${t('ledger.memory.empty')}`]),
+      ? memories.map((m) => `- ${md(m.text)}${m.global && ledger.trioActive ? t('ledger.summary.globalSuffix') : ''}`)
+      : [none]),
     '',
-    t('ledger.export.todoHeading'),
-    ...(openTodos.length
-      ? openTodos.map((td) => `- [ ] ${td.text}`)
-      : [`- ${t('ledger.todo.empty')}`]),
+    t('ledger.summary.todoHeading'),
+    ...(openTodos.length ? openTodos.map((td) => `- ${md(td.text)}`) : [none]),
   ];
   return lines.join('\n');
 }
 
+/** ④ 边聊边记: text for the latest auto-ledger operation strip. */
+function ovAutoActivityText(t, activity, trioActive = false) {
+  const a = activity || {};
+  if (a.kind === 'replace_memory') {
+    return a.mem0Superseded && trioActive
+      ? t('ledger.auto.replaceTrio', { old: a.oldText || '' })
+      : t('ledger.auto.replace', { old: a.oldText || '' });
+  }
+  if (a.kind === 'add_todo') return t('ledger.auto.addTodo', { text: a.text || '' });
+  if (a.kind === 'done_todo') return t('ledger.auto.doneTodo', { text: a.text || '' });
+  return t('ledger.auto.addMemory', { text: a.text || '' });
+}
+
+/** ④ 边聊边记: text after an auto-ledger operation was reverted. */
+function ovAutoUndoneText(t, res, trioActive = false) {
+  const r = res || {};
+  if (r.kind === 'replace_memory') {
+    return r.mem0Restored && trioActive
+      ? t('ledger.undone.replaceTrio', { old: r.oldText || '' })
+      : t('ledger.undone.replace', { old: r.oldText || '' });
+  }
+  if (r.kind === 'add_todo') return t('ledger.undone.addTodo', { text: r.text || '' });
+  if (r.kind === 'done_todo') return t('ledger.undone.doneTodo', { text: r.text || '' });
+  return t('ledger.undone.addMemory', { text: r.text || '' });
+}
+
 // ---- src/ui/overlay.js
-/* Slate v3 Invisible Project Ledger, Recap Capsule, Strata Drawer & Export/MCP Modal (0.3.2).
+/* Slate v3 Invisible Project Ledger, Recap Capsule, Strata Drawer & Copy Summary (0.3.2).
  *
  * Client-only script fragment bundled by scripts/build.mjs inside the closure
  * after src/client.js and src/ui/overlay-model.js, sharing `React`, `h`, and
@@ -1471,7 +1394,7 @@ function SlateRecapCapsule({
   const title = awayMinutes >= 3
     ? t('ledger.recapCap.titleAway', { m: awayMinutes })
     : t('ledger.recapCap.titleManual');
-  const summaryText = [recapNow || t('ledger.recap.emptyNow'), recapNext || ''].filter(Boolean).join(' ');
+  const summaryText = [recapNow || t('ledger.recap.emptyNow'), recapNext || ''].filter(Boolean).map((x) => stripInlineMarkdown(x)).join(' ');
 
   return renderInBodyPortal(
     h(
@@ -1550,222 +1473,6 @@ function ovIsImeEvent(e, composingRef, compEndedAtRef) {
   );
 }
 
-function SlateExportModal({
-  open,
-  projectId,
-  projectName,
-  ledger,
-  api,
-  onBriefToggled,
-  onClose,
-  locale,
-  t,
-}) {
-  const cardRef = React.useRef(null);
-  const closeBtnRef = React.useRef(null);
-  const [tab, setTab] = React.useState('summary');
-  const [mcpTool, setMcpTool] = React.useState('claude');
-  const [mcpSetup, setMcpSetup] = React.useState(null);
-  const [copiedFlag, setCopiedFlag] = React.useState('');
-  const [briefBusy, setBriefBusy] = React.useState(false);
-
-  useFocusTrap(open, cardRef, closeBtnRef, onClose);
-
-  React.useEffect(() => {
-    if (!open || !api?.getMcpSetup) return undefined;
-    let cancelled = false;
-    setCopiedFlag('');
-    api.getMcpSetup({ projectId: projectId || undefined }).then((res) => {
-      if (!cancelled) setMcpSetup(res || null);
-    }).catch(() => {
-      if (!cancelled) setMcpSetup(null);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, projectId, api]);
-
-  if (!open) return null;
-
-  const summaryText = ovBuildPlainSummaryText(t, { projectName, ledger });
-  const cfgs = ovFormatMcpConfigs({
-    command: mcpSetup?.command || 'node',
-    scriptPath: mcpSetup?.scriptPath || 'dsh-slate-mcp',
-    projectId: projectId || '',
-  });
-  const briefEnabled = ledger?.briefEnabled === true;
-
-  const copyText = (kind, val) => {
-    try {
-      if (navigator?.clipboard?.writeText) navigator.clipboard.writeText(val).catch(() => {});
-    } catch {}
-    setCopiedFlag(kind);
-    setTimeout(() => setCopiedFlag((prev) => (prev === kind ? '' : prev)), 1400);
-  };
-
-  const toggleBrief = async () => {
-    if (!projectId || !api?.setBriefSync || briefBusy) return;
-    setBriefBusy(true);
-    try {
-      const res = await api.setBriefSync({ projectId, enabled: !briefEnabled });
-      onBriefToggled?.(res);
-    } finally {
-      setBriefBusy(false);
-    }
-  };
-
-  return renderInBodyPortal(
-    h(
-      'div',
-      {
-        className: 'sl-v3-modal-backdrop',
-        'data-slate-export-modal': 'true',
-        lang: locale,
-        onClick: (e) => {
-          if (e.target === e.currentTarget) onClose();
-        },
-      },
-      h(
-        'div',
-        {
-          ref: cardRef,
-          className: 'sl-v3-modal-card',
-          role: 'dialog',
-          'aria-modal': 'true',
-          'aria-labelledby': 'sl-v3-export-title',
-          tabIndex: -1,
-        },
-        h(
-          'div',
-          { className: 'sl-v3-modal-head' },
-          h('h3', { id: 'sl-v3-export-title', className: 'sl-v3-modal-title' }, t('ledger.export.title')),
-          h('button', { ref: closeBtnRef, type: 'button', className: 'sl-v3-close-x', 'data-slate-export-close': 'true', 'aria-label': t('ledger.action.close'), onClick: onClose }, '×')
-        ),
-        h(
-          'div',
-          { className: 'sl-v3-modal-tabs-row' },
-          h(
-            'div',
-            { className: 'sl-v3-seg', role: 'tablist' },
-            h(
-              'button',
-              {
-                type: 'button',
-                role: 'tab',
-                'aria-selected': tab === 'summary' ? 'true' : 'false',
-                className: `sl-v3-seg-btn ${tab === 'summary' ? 'is-active' : ''}`,
-                'data-slate-export-tab': 'summary',
-                onClick: () => setTab('summary'),
-              },
-              t('ledger.export.tabSummary')
-            ),
-            h(
-              'button',
-              {
-                type: 'button',
-                role: 'tab',
-                'aria-selected': tab === 'mcp' ? 'true' : 'false',
-                className: `sl-v3-seg-btn ${tab === 'mcp' ? 'is-active' : ''}`,
-                'data-slate-export-tab': 'mcp',
-                onClick: () => setTab('mcp'),
-              },
-              t('ledger.export.tabMcp')
-            )
-          ),
-          h('span', { style: { fontSize: '11.5px', color: 'var(--sl-text-3)' } }, projectName || '')
-        ),
-        h(
-          'div',
-          { className: 'sl-v3-modal-body' },
-          tab === 'summary'
-            ? [
-                h(
-                  'div',
-                  { key: 'hdr', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' } },
-                  h('span', { style: { fontSize: '12px', color: 'var(--sl-text-2)' } }, t('ledger.export.summaryDesc')),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'sl-v3-mini-btn is-pri',
-                      'data-slate-copy-summary': 'true',
-                      onClick: () => copyText('summary', summaryText),
-                    },
-                    copiedFlag === 'summary' ? t('ledger.export.copied') : t('ledger.export.copySummary')
-                  )
-                ),
-                h('div', { key: 'txt', className: 'sl-v3-modal-plain', 'data-slate-export-summary-text': 'true' }, summaryText),
-              ]
-            : [
-                h(
-                  'div',
-                  { key: 'mbar', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' } },
-                  h(
-                    'div',
-                    { className: 'sl-v3-seg' },
-                    ['claude', 'codex', 'cursor'].map((toolKey) =>
-                      h(
-                        'button',
-                        {
-                          key: toolKey,
-                          type: 'button',
-                          className: `sl-v3-seg-btn ${mcpTool === toolKey ? 'is-active' : ''}`,
-                          'data-slate-mcp-tool': toolKey,
-                          onClick: () => setMcpTool(toolKey),
-                        },
-                        toolKey === 'claude' ? 'Claude Code' : (toolKey === 'codex' ? 'Codex' : 'Cursor')
-                      )
-                    )
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'sl-v3-mini-btn',
-                      'data-slate-copy-mcp': 'true',
-                      onClick: () => copyText('mcp', cfgs[mcpTool]),
-                    },
-                    copiedFlag === 'mcp' ? t('ledger.export.copied') : t('ledger.export.copyConfig')
-                  )
-                ),
-                h('pre', { key: 'mpre', className: 'sl-v3-modal-pre', 'data-slate-mcp-pre': 'true' }, cfgs[mcpTool]),
-                h(
-                  'div',
-                  { key: 'sw', className: 'sl-v3-switch-row' },
-                  h('span', null, t('ledger.export.briefToggle')),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      role: 'switch',
-                      'aria-checked': briefEnabled ? 'true' : 'false',
-                      'aria-label': t('ledger.export.briefToggle'),
-                      disabled: briefBusy || !projectId,
-                      className: 'sl-v3-toggle-pill',
-                      'data-slate-brief-toggle': 'true',
-                      onClick: toggleBrief,
-                    },
-                    h('span', null)
-                  )
-                ),
-                h(
-                  'div',
-                  { key: 'shint', style: { fontSize: '12px', color: briefEnabled ? 'var(--sl-text-2)' : 'var(--sl-text-3)' } },
-                  briefEnabled ? t('ledger.export.briefOn') : t('ledger.export.briefOff')
-                ),
-              ]
-        ),
-        h(
-          'div',
-          { className: 'sl-v3-modal-foot' },
-          h('span', null, tab === 'summary' ? t('ledger.export.footSummary') : t('ledger.export.footMcp')),
-          h('button', { type: 'button', className: 'sl-v3-mini-btn is-pri', onClick: onClose }, t('ledger.export.done'))
-        )
-      )
-    )
-  );
-}
-
 function SlateStatusOverlay({
   open,
   initialProjectId = null,
@@ -1792,7 +1499,15 @@ function SlateStatusOverlay({
   const [foldShowRaw, setFoldShowRaw] = React.useState(false);
   const [foldRawLoading, setFoldRawLoading] = React.useState(false);
   const [foldRawResult, setFoldRawResult] = React.useState(null);
-  const [exportOpen, setExportOpen] = React.useState(false);
+  const [summaryCopied, setSummaryCopied] = React.useState(false);
+  const [searchOpen, setSearchOpen] = React.useState(false);
+  const [searchQuery, setSearchQuery] = React.useState('');
+  const [searchTerm, setSearchTerm] = React.useState('');
+  const [searchRes, setSearchRes] = React.useState(null);
+  const [searchLoading, setSearchLoading] = React.useState(false);
+  const [searchDetail, setSearchDetail] = React.useState(null);
+  const [relayView, setRelayView] = React.useState(false);
+  const [dismissedSyncAt, setDismissedSyncAt] = React.useState(0);
   const [busy, setBusy] = React.useState(false);
   const [loadErrorKey, setLoadErrorKey] = React.useState('');
   const [boxStyle, setBoxStyle] = React.useState(null);
@@ -1800,7 +1515,6 @@ function SlateStatusOverlay({
   const cardRef = React.useRef(null);
   const todoInputRef = React.useRef(null);
   const foldOpenRef = React.useRef(false);
-  const exportOpenRef = React.useRef(false);
   const memComposingRef = React.useRef(false);
   const memCompEndedAtRef = React.useRef(0);
   const todoComposingRef = React.useRef(false);
@@ -1808,10 +1522,16 @@ function SlateStatusOverlay({
   const reqSeqRef = React.useRef(0);
   const projectEpochRef = React.useRef(0);
   const wasOpenRef = React.useRef(false);
+  const autoSeqRef = React.useRef(null);
+  const infoTimerRef = React.useRef(null);
+  const searchInputRef = React.useRef(null);
+  const searchComposingRef = React.useRef(false);
+  const searchSeqRef = React.useRef(0);
+  const searchStateRef = React.useRef({ open: false, detail: false });
   const snapshot = feedState?.snapshot || null;
 
   foldOpenRef.current = Boolean(foldViewRef);
-  exportOpenRef.current = exportOpen;
+  searchStateRef.current = { open: searchOpen, detail: Boolean(searchDetail), relay: relayView };
 
   const fetchState = React.useCallback(async (explicitPid) => {
     if (!api?.getOverlayState) return;
@@ -1842,8 +1562,15 @@ function SlateStatusOverlay({
     if (!open) {
       wasOpenRef.current = false;
       setFoldViewRef(null);
-      setExportOpen(false);
+      setSummaryCopied(false);
       setAddingTodo(false);
+      setSearchOpen(false);
+      setSearchQuery('');
+      setSearchTerm('');
+      setSearchRes(null);
+      setSearchDetail(null);
+      setRelayView(false);
+      searchComposingRef.current = false;
       memComposingRef.current = false;
       todoComposingRef.current = false;
       return;
@@ -1926,17 +1653,30 @@ function SlateStatusOverlay({
     if (!open || typeof document === 'undefined') return undefined;
     const onKeyDown = (e) => {
       if (e.key !== 'Escape') return;
-      if (exportOpenRef.current) return;
+      if (e.isComposing || e.keyCode === 229 || searchComposingRef.current) return;
       if (foldOpenRef.current) {
         setFoldViewRef(null);
+        return;
+      }
+      if (searchStateRef.current.relay) {
+        setRelayView(false);
+        return;
+      }
+      if (searchStateRef.current.detail) {
+        setSearchDetail(null);
+        return;
+      }
+      if (searchStateRef.current.open) {
+        setSearchOpen(false);
+        setSearchQuery('');
+        setSearchTerm('');
+        setSearchRes(null);
         return;
       }
       onClose();
     };
     const onPointerDown = (e) => {
-      if (exportOpenRef.current) return;
       const target = e.target;
-      if (target?.closest?.('.sl-v3-modal-backdrop')) return;
       if (target && !document.contains(target)) return;
       if (cardRef.current?.contains(target)) return;
       if (anchorRef?.current?.contains(target)) return;
@@ -1949,6 +1689,65 @@ function SlateStatusOverlay({
       document.removeEventListener('mousedown', onPointerDown);
     };
   }, [open, onClose, anchorRef]);
+
+  // ④ 边聊边记: a new auto-ledger activity shows the latest-operation revert strip (no popup).
+  const autoInfo = overlayState?.v3Ledger?.autoLedger || null;
+  React.useEffect(() => {
+    if (!open || !autoInfo) return;
+    const seq = Number(autoInfo.seq) || 0;
+    const prevSeq = autoSeqRef.current;
+    autoSeqRef.current = seq;
+    const latest = autoInfo.latest;
+    if (!latest || !latest.id) return;
+    const isNew = prevSeq === null
+      ? Date.now() - (Number(latest.at) || 0) < 10 * 60_000
+      : seq > prevSeq;
+    if (!isNew) return;
+    setUndoBar((cur) => (cur && cur.type !== 'auto' && cur.type !== 'info' ? cur : {
+      type: 'auto',
+      activityId: latest.id,
+      // Text is rendered at paint time (see undoBarText) so a language switch updates it.
+      render: (tt, trio) => ovAutoActivityText(tt, latest, trio),
+      btnKey: 'ledger.action.recall',
+    }));
+  }, [open, autoInfo?.seq, overlayState?.projectId]);
+
+  React.useEffect(() => () => {
+    if (infoTimerRef.current) clearTimeout(infoTimerRef.current);
+  }, []);
+
+  // ③ 跨会话历史秒查: debounced search over this project's memory (incl. stopped), folds and todos.
+  React.useEffect(() => {
+    if (!open || !searchOpen) return undefined;
+    const q = searchTerm.trim();
+    const activePid = selectedProjectId || overlayState?.projectId || null;
+    const seq = ++searchSeqRef.current;
+    if (!q || !activePid || !api?.searchLedger) {
+      setSearchRes(null);
+      setSearchLoading(false);
+      return undefined;
+    }
+    setSearchLoading(true);
+    const timer = setTimeout(() => {
+      api.searchLedger({ projectId: activePid, query: q }).then((res) => {
+        if (seq === searchSeqRef.current) setSearchRes(res && res.ok ? res : { ok: false, results: [], total: 0 });
+      }).catch(() => {
+        if (seq === searchSeqRef.current) setSearchRes({ ok: false, results: [], total: 0 });
+      }).finally(() => {
+        if (seq === searchSeqRef.current) setSearchLoading(false);
+      });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [open, searchOpen, searchTerm, selectedProjectId, overlayState?.projectId, api]);
+
+  // The expanded original carries server-localized speaker labels: a language switch folds it
+  // back so the next expand loads it in the new language.
+  React.useEffect(() => {
+    if (foldRawResult && foldRawResult.locale && foldRawResult.locale !== locale) {
+      setFoldRawResult(null);
+      setFoldShowRaw(false);
+    }
+  }, [locale]);
 
   if (!open) return null;
 
@@ -1978,12 +1777,71 @@ function SlateStatusOverlay({
     || (memories.length > 0 && !ledger?.hasActiveSession ? t('ledger.recap.emptyWithRules') : t('ledger.recap.emptyNow'));
   const recapNext = ledger?.progressRecap?.next || t('ledger.recap.emptyNext');
 
+  /** @param {(tt: Function, trio: boolean) => string} render translated at paint time */
+  const showInfo = (render) => {
+    if (infoTimerRef.current) clearTimeout(infoTimerRef.current);
+    setUndoBar({ type: 'info', render });
+    infoTimerRef.current = setTimeout(() => {
+      setUndoBar((cur) => (cur && cur.type === 'info' ? null : cur));
+    }, 3000);
+  };
+
+  const handleUndoActivity = async (activityId) => {
+    if (!activePid || !activityId || !api?.undoLedgerActivity || busy) return;
+    setBusy(true);
+    try {
+      const res = await api.undoLedgerActivity({ projectId: activePid, activityId, ...(sessionId ? { sessionId } : {}) });
+      if (res?.overlayState) {
+        autoSeqRef.current = Number(res.overlayState?.v3Ledger?.autoLedger?.seq) || autoSeqRef.current;
+        setOverlayState(res.overlayState);
+      }
+      if (res?.ok) {
+        setLoadErrorKey('');
+        showInfo((tt, trio) => ovAutoUndoneText(tt, res, trio));
+      } else {
+        setUndoBar(null);
+        setLoadErrorKey('overlay.actionFailed');
+      }
+    } catch {
+      setUndoBar(null);
+      setLoadErrorKey('overlay.actionFailed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleAutoLedger = async () => {
+    if (!api?.setAutoLedger || busy) return;
+    const next = !(ledger?.autoLedger?.enabled !== false);
+    setBusy(true);
+    try {
+      const res = await api.setAutoLedger({ enabled: next });
+      if (res?.ok) {
+        setOverlayState((cur) => (cur?.v3Ledger ? {
+          ...cur,
+          v3Ledger: { ...cur.v3Ledger, autoLedger: { ...(cur.v3Ledger.autoLedger || {}), enabled: res.enabled } },
+        } : cur));
+        showInfo((tt) => tt(res.enabled ? 'ledger.auto.switchOn' : 'ledger.auto.switchOff'));
+      } else {
+        setLoadErrorKey('overlay.actionFailed');
+      }
+    } catch {
+      setLoadErrorKey('overlay.actionFailed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleProjectChange = (nextPid) => {
+    autoSeqRef.current = null;
     projectEpochRef.current += 1;
     setSelectedProjectId(nextPid);
     setFoldViewRef(null);
     setUndoBar(null);
     setAddingTodo(false);
+    setSearchRes(null);
+    setSearchDetail(null);
+    setRelayView(false);
     setMemInput('');
     setTodoInput('');
     fetchState(nextPid);
@@ -2020,8 +1878,8 @@ function SlateStatusOverlay({
         setLoadErrorKey('');
         setUndoBar({
           type: 'delete',
-          text: res?.mem0Superseded === true ? t('ledger.undo.deletedTrio') : t('ledger.undo.deletedSolo'),
-          btnLabel: t('ledger.action.undo'),
+          render: (tt) => tt(res?.mem0Superseded === true ? 'ledger.undo.deletedTrio' : 'ledger.undo.deletedSolo', { text: m.text }),
+          btnKey: 'ledger.action.undo',
           payload: res.undo,
         });
       } else {
@@ -2049,10 +1907,13 @@ function SlateStatusOverlay({
         if (res.event !== 'DEDUP') {
           setUndoBar({
             type: 'promote',
-            text: t('ledger.undo.promoted'),
-            btnLabel: t('ledger.action.recall'),
+            render: (tt) => tt('ledger.undo.promoted'),
+            btnKey: 'ledger.action.recall',
             payload: { projectId: activePid, memoryId: res.memoryId || m.id },
           });
+        } else {
+          // Already in global memory: still say so, nothing to take back.
+          showInfo((tt) => tt('ledger.undo.promotedDedup'));
         }
       } else {
         setLoadErrorKey(ovActionFailureSpec(res)?.key || 'overlay.actionFailed');
@@ -2064,6 +1925,10 @@ function SlateStatusOverlay({
 
   const handleUndo = async () => {
     if (!undoBar || busy) return;
+    if (undoBar.type === 'auto') {
+      handleUndoActivity(undoBar.activityId);
+      return;
+    }
     setBusy(true);
     try {
       let res = null;
@@ -2073,7 +1938,8 @@ function SlateStatusOverlay({
         res = await api.unpromoteLedgerMemory({ ...undoBar.payload, ...(sessionId ? { sessionId } : {}) });
       }
       if (res?.overlayState) setOverlayState(res.overlayState);
-      setUndoBar(null);
+      if (undoBar.type === 'delete' && res?.ok) showInfo((tt) => tt('ledger.undo.restoredDelete'));
+      else setUndoBar(null);
     } finally {
       setBusy(false);
     }
@@ -2111,6 +1977,54 @@ function SlateStatusOverlay({
     }
   };
 
+  const handleStartRelay = async () => {
+    if (!sessionId || !api?.startRelaySession || busy) return;
+    setBusy(true);
+    try {
+      const res = await api.startRelaySession({ sessionId, locale });
+      if (res?.ok && res.sessionId) {
+        setLoadErrorKey('');
+        onClose();
+        onJumpSession?.(res.sessionId);
+      } else {
+        setLoadErrorKey('ledger.relay.failed');
+      }
+    } catch {
+      setLoadErrorKey('ledger.relay.failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openSearch = () => {
+    setSearchOpen(true);
+    setSearchDetail(null);
+    setTimeout(() => searchInputRef.current?.focus?.(), 0);
+  };
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchTerm('');
+    setSearchRes(null);
+    setSearchDetail(null);
+  };
+
+  const searchTypeLabel = (r) => {
+    if (r.type === 'fold') return t('ledger.search.typeFold');
+    if (r.type === 'todo') return r.done ? t('ledger.search.typeTodoDone') : t('ledger.search.typeTodoOpen');
+    return r.active === false ? t('ledger.search.typeMemoryStopped') : t('ledger.search.typeMemoryActive');
+  };
+
+  const openSearchResult = (r) => {
+    if (!r) return;
+    if (r.type === 'fold') {
+      openFoldDetail(r.foldId, r.archiveRef, r);
+      return;
+    }
+    setSearchDetail(r);
+  };
+
   const openFoldDetail = (foldId, archiveRef, fallbackFold = null) => {
     setFoldDetail(null);
     setFoldShowRaw(false);
@@ -2128,10 +2042,8 @@ function SlateStatusOverlay({
     : (activeFold?.summary ? [activeFold.summary] : []);
   const activeFoldArchiveRef = activeFold?.archiveRef || foldViewRef?.archiveRef || null;
 
-  const toggleFoldRaw = async () => {
-    const next = !foldShowRaw;
-    setFoldShowRaw(next);
-    if (!next || foldRawResult || !activeFoldArchiveRef || !activePid || !api?.readStrataFoldDetail) return;
+  const loadFoldRaw = async () => {
+    if (!activeFoldArchiveRef || !activePid || !api?.readStrataFoldDetail) return;
     setFoldRawLoading(true);
     try {
       const res = await api.readStrataFoldDetail({
@@ -2139,14 +2051,23 @@ function SlateStatusOverlay({
         ...(activeFold?.foldId ? { foldId: activeFold.foldId } : {}),
         archiveRef: activeFoldArchiveRef,
         includeRaw: true,
+        locale,
       });
-      setFoldRawResult(res?.rawArchive || { ok: false, status: 'unavailable' });
+      // Speaker labels are localized on the server: remember which language they are in.
+      setFoldRawResult({ ...(res?.rawArchive || { ok: false, status: 'unavailable' }), locale });
     } catch {
-      setFoldRawResult({ ok: false, status: 'error' });
+      setFoldRawResult({ ok: false, status: 'error', locale });
     } finally {
       setFoldRawLoading(false);
     }
   };
+  const toggleFoldRaw = async () => {
+    const next = !foldShowRaw;
+    setFoldShowRaw(next);
+    if (!next || (foldRawResult && foldRawResult.locale === locale)) return;
+    await loadFoldRaw();
+  };
+
 
   const renderFoldRawBody = () => {
     if (foldRawLoading) return h('div', { className: 'sl-v3-strata-meta' }, t('ledger.drawer.loadingRaw'));
@@ -2163,6 +2084,187 @@ function SlateStatusOverlay({
       return h('div', { className: 'sl-v3-strata-meta' }, t(map[foldRawResult.status] || 'overlay.archive.error'));
     }
     return h('pre', { className: 'sl-v3-raw-pre sl-v3-fold-raw', 'data-slate-fold-raw-text': 'true' }, foldRawResult.content || '');
+  };
+
+  const renderSearchList = () => {
+    const q = searchTerm.trim();
+    const results = Array.isArray(searchRes?.results) ? searchRes.results : [];
+    let status = null;
+    if (!q) status = h('div', { className: 'sl-v3-empty-guide', 'data-slate-search-hint': 'true' }, t('ledger.search.hint'));
+    else if (searchLoading && !searchRes) status = h('div', { className: 'sl-v3-strata-meta' }, t('ledger.search.loading'));
+    else if (searchRes && results.length === 0) status = h('div', { className: 'sl-v3-empty-guide', 'data-slate-search-empty': 'true' }, t('ledger.search.empty', { q }));
+    return [
+      h(
+        'div',
+        { key: 'search-body', className: 'sl-v3-pop-body', 'data-slate-search-view': 'true' },
+        h(
+          'div',
+          { className: 'sl-v3-strata-meta', 'data-slate-search-scope': isTrio ? 'trio' : 'solo' },
+          isTrio ? t('ledger.search.scopeTrio', { project: projectName }) : t('ledger.search.scopeSolo', { project: projectName })
+        ),
+        q && results.length > 0
+          ? h('div', { className: 'sl-v3-strata-meta', 'data-slate-search-count': String(searchRes?.total || results.length) }, t('ledger.search.count', { n: searchRes?.total || results.length }))
+          : null,
+        status,
+        q && results.length > 0
+          ? h(
+              'div',
+              { className: 'sl-v3-search-list' },
+              results.map((r, i) =>
+                h(
+                  'button',
+                  {
+                    key: `${r.type}:${r.id || r.foldId || i}`,
+                    type: 'button',
+                    className: `sl-v3-search-row${r.type === 'memory' && r.active === false ? ' is-stopped' : ''}${r.type === 'todo' && r.done ? ' is-done' : ''}`,
+                    'data-slate-search-result': r.type,
+                    onClick: () => openSearchResult(r),
+                  },
+                  h(
+                    'span',
+                    { className: 'sl-v3-search-row-meta' },
+                    h('span', { className: `sl-v3-search-type is-${r.type}` }, searchTypeLabel(r)),
+                    h('span', null, ovFormatTime(r.at || r.createdAt))
+                  ),
+                  h('span', { className: 'sl-v3-search-row-text' }, r.type === 'fold' ? (r.topic || r.summary || '') : r.text),
+                  r.type === 'fold' && r.topic && r.summary ? h('span', { className: 'sl-v3-search-row-sub' }, r.summary) : null
+                )
+              )
+            )
+          : null
+      ),
+    ];
+  };
+
+  const relayInfo = ledger?.relay || null;
+  const crossSync = ledger?.crossSync || null;
+  const relayIncoming = relayInfo?.incoming || null;
+
+  const renderRelayCard = () => {
+    if (!relayIncoming) return null;
+    const subKey = relayIncoming.stageKind === 'fold' ? 'ledger.relay.cardSubFold' : 'ledger.relay.cardSubRecap';
+    return h(
+      'div',
+      { key: 'relay-card', className: 'sl-v3-relay-card', 'data-slate-relay-card': relayIncoming.delivered ? 'delivered' : 'pending' },
+      h(
+        'div',
+        { className: 'sl-v3-relay-card-head' },
+        h('span', { className: 'sl-v3-jump-dot', 'aria-hidden': 'true' }),
+        h('span', null, relayIncoming.delivered
+          ? t('ledger.relay.cardDone', { title: relayIncoming.fromTitle })
+          : t('ledger.relay.cardPending', { title: relayIncoming.fromTitle }))
+      ),
+      h('div', { className: 'sl-v3-relay-card-sub' }, t(subKey, { m: relayIncoming.memories.length, t: relayIncoming.todos.length })),
+      h(
+        'div',
+        { className: 'sl-v3-relay-card-acts' },
+        h('button', { type: 'button', className: 'sl-v3-mini-btn', 'data-slate-relay-view': 'true', onClick: () => setRelayView(true) }, t('ledger.relay.view')),
+        relayIncoming.fromSessionId
+          ? h('button', {
+              type: 'button',
+              className: 'sl-v3-mini-btn',
+              'data-slate-relay-source': 'true',
+              onClick: () => {
+                onClose();
+                onJumpSession?.(relayIncoming.fromSessionId);
+              },
+            }, t('ledger.relay.backToSource'))
+          : null
+      )
+    );
+  };
+
+  const renderRelayView = () => {
+    const p = relayIncoming;
+    const list = (items) => h('ul', { className: 'sl-v3-strata-bullets' }, items.length > 0 ? items.map((x, i) => h('li', { key: i }, x)) : h('li', null, t('ledger.relay.none')));
+    return [
+      h(
+        'div',
+        { key: 'relay-body', className: 'sl-v3-pop-body', 'data-slate-relay-page': p.stageKind },
+        h(
+          'div',
+          { className: 'sl-v3-sec-head' },
+          h('span', { className: 'sl-v3-sec-title' }, t('ledger.relay.pageFrom', { title: p.fromTitle })),
+          h('span', { className: 'sl-v3-strata-meta' }, ovFormatTime(p.at))
+        ),
+        h(
+          'div',
+          { className: 'sl-v3-fold-layer' },
+          h('div', { className: 'sl-v3-strata-card-title' }, p.stageKind === 'fold' ? t('ledger.relay.stageFold') : t('ledger.relay.stageRecap')),
+          h('div', { className: 'sl-v3-strata-card' }, p.stageText || t('ledger.relay.none'))
+        ),
+        h(
+          'div',
+          { className: 'sl-v3-fold-layer' },
+          h('div', { className: 'sl-v3-strata-card-title' }, t('ledger.relay.memories', { n: p.memories.length })),
+          list(p.memories)
+        ),
+        h(
+          'div',
+          { className: 'sl-v3-fold-layer' },
+          h('div', { className: 'sl-v3-strata-card-title' }, t('ledger.relay.todos', { n: p.todos.length })),
+          list(p.todos)
+        )
+      ),
+      h(
+        'div',
+        { key: 'relay-foot', className: 'sl-v3-fold-foot' },
+        h('span', null, t('ledger.relay.keep')),
+        p.fromSessionId
+          ? h('button', {
+              type: 'button',
+              className: 'sl-v3-mini-btn is-pri',
+              'data-slate-relay-source-link': 'true',
+              onClick: () => {
+                onClose();
+                onJumpSession?.(p.fromSessionId);
+              },
+            }, t('ledger.relay.backToSourceLink'))
+          : null
+      ),
+    ];
+  };
+
+  const renderSearchDetail = () => {
+    const r = searchDetail;
+    const lines = [];
+    if (r.sessionTitle) lines.push(r.auto ? t('ledger.search.notedInAuto', { title: r.sessionTitle }) : t('ledger.search.notedIn', { title: r.sessionTitle }));
+    else if (r.auto) lines.push(t('ledger.search.notedAuto'));
+    if (r.type === 'memory' && r.active === false && r.replacedByText) lines.push(t('ledger.search.stoppedFor', { text: r.replacedByText }));
+    if (r.type === 'memory' && r.replacesText) lines.push(t('ledger.search.replacedFrom', { text: r.replacesText }));
+    if (r.globalExpired) lines.push(t('ledger.search.globalExpired'));
+    if (r.at || r.createdAt) lines.push(t('ledger.search.at', { time: ovFormatTime(r.at || r.createdAt) }));
+    return [
+      h(
+        'div',
+        { key: 'search-detail', className: 'sl-v3-pop-body', 'data-slate-search-detail': r.type },
+        h('div', { className: 'sl-v3-strata-card-title' }, searchTypeLabel(r)),
+        h('div', { className: 'sl-v3-strata-card sl-v3-search-detail-text' }, r.text),
+        lines.length > 0
+          ? h('ul', { className: 'sl-v3-search-detail-lines' }, lines.map((line, i) => h('li', { key: i }, line)))
+          : null
+      ),
+      r.sessionId
+        ? h(
+            'div',
+            { key: 'search-detail-foot', className: 'sl-v3-fold-foot' },
+            h('span', null, r.sessionTitle || ''),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'sl-v3-mini-btn is-pri',
+                'data-slate-search-jump': 'true',
+                onClick: () => {
+                  onClose();
+                  onJumpSession?.(r.sessionId);
+                },
+              },
+              t('ledger.drawer.jumpSource')
+            )
+          )
+        : null,
+    ];
   };
 
   const hasStrataFolds = folds.length > 0;
@@ -2185,6 +2287,7 @@ function SlateStatusOverlay({
           className: 'sl-v3-pop',
           'data-slate-overlay': 'true',
           ...(foldViewRef ? { 'data-slate-fold-detail': 'true' } : {}),
+          ...(searchOpen ? { 'data-slate-search-mode': 'true' } : {}),
           role: 'dialog',
           'aria-label': t('ledger.dialogLabel'),
           lang: locale,
@@ -2204,6 +2307,49 @@ function SlateStatusOverlay({
                 },
                 t('ledger.drawer.back')
               )
+            : relayView
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'sl-v3-back-btn',
+                    'data-slate-relay-back': 'true',
+                    onClick: () => setRelayView(false),
+                  },
+                  t('ledger.drawer.back')
+                )
+            : searchDetail
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'sl-v3-back-btn',
+                    'data-slate-search-back': 'true',
+                    onClick: () => setSearchDetail(null),
+                  },
+                  t('ledger.drawer.back')
+                )
+            : searchOpen
+              ? h('input', {
+                  ref: searchInputRef,
+                  type: 'search',
+                  className: 'sl-v3-search-input',
+                  'data-slate-search-input': 'true',
+                  'aria-label': t('ledger.search.open'),
+                  placeholder: isTrio ? t('ledger.search.placeholder') : t('ledger.search.placeholderSolo'),
+                  value: searchQuery,
+                  maxLength: 80,
+                  autoFocus: true,
+                  onChange: (e) => {
+                    setSearchQuery(e.target.value);
+                    if (!searchComposingRef.current && !e.nativeEvent?.isComposing) setSearchTerm(e.target.value);
+                  },
+                  onCompositionStart: () => { searchComposingRef.current = true; },
+                  onCompositionEnd: (e) => {
+                    searchComposingRef.current = false;
+                    setSearchTerm(e.target.value);
+                  },
+                })
             : h(
                 'select',
                 {
@@ -2226,16 +2372,48 @@ function SlateStatusOverlay({
           h(
             'div',
             { className: 'sl-v3-pop-top-right' },
-            !foldViewRef
+            searchOpen && !searchDetail && !foldViewRef
+              ? h('span', { className: 'sl-v3-search-esc', 'data-slate-search-esc': 'true' }, t('ledger.search.esc'))
+              : null,
+            !foldViewRef && !searchOpen && !relayView
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'sl-v3-icon-btn',
+                    'data-slate-search-open': 'true',
+                    title: t('ledger.search.open'),
+                    'aria-label': t('ledger.search.open'),
+                    disabled: !activePid || !api?.searchLedger,
+                    onClick: openSearch,
+                  },
+                  '🔍'
+                )
+              : null,
+            !foldViewRef && !searchOpen && !relayView
               ? h(
                   'button',
                   {
                     type: 'button',
                     className: 'sl-v3-ghost-btn',
-                    'data-slate-export-open': 'true',
-                    onClick: () => setExportOpen(true),
+                    'data-slate-copy-summary': 'true',
+                    disabled: !ledger,
+                    onClick: () => {
+                      const text = ovBuildPlainSummaryText(t, { projectName, ledger });
+                      if (!text) return;
+                      const copied = () => {
+                        setSummaryCopied(true);
+                        setTimeout(() => setSummaryCopied(false), 1500);
+                      };
+                      try {
+                        if (!navigator?.clipboard?.writeText) throw new Error('no clipboard');
+                        navigator.clipboard.writeText(text).then(copied, () => setLoadErrorKey('overlay.actionFailed'));
+                      } catch {
+                        setLoadErrorKey('overlay.actionFailed');
+                      }
+                    },
                   },
-                  t('ledger.action.exportConnect')
+                  summaryCopied ? t('ledger.summary.copied') : t('ledger.summary.copy')
                 )
               : null,
             h(
@@ -2271,7 +2449,7 @@ function SlateStatusOverlay({
                   'div',
                   { className: 'sl-v3-fold-layer' },
                   h('div', { className: 'sl-v3-strata-card-title' }, t('ledger.drawer.topicLabel')),
-                  h('div', { className: 'sl-v3-fold-topic' }, activeFold?.topic || t('ledger.drawer.title'))
+                  h('div', { className: 'sl-v3-fold-topic' }, activeFold?.topic || (activeFold?.autoCount ? t('ledger.drawer.autoTopic', { n: activeFold.autoCount }) : t('ledger.drawer.title')))
                 ),
                 h(
                   'div',
@@ -2307,7 +2485,7 @@ function SlateStatusOverlay({
               h(
                 'div',
                 { key: 'fold-foot', className: 'sl-v3-fold-foot' },
-                h('span', null, isTrio ? t('ledger.drawer.footTrio') : t('ledger.drawer.footSolo')),
+                h('span', null, isTrio ? t('ledger.drawer.footTrio', { n: Math.max(Number(searchRes?.foldCount) || 0, folds.length, activeFold ? 1 : 0) }) : t('ledger.drawer.footSolo')),
                 activeFold?.sessionId
                   ? h(
                       'button',
@@ -2325,7 +2503,42 @@ function SlateStatusOverlay({
                   : null
               ),
             ]
+          : relayView && relayInfo?.incoming
+            ? renderRelayView()
+          : searchDetail
+            ? renderSearchDetail()
+          : searchOpen
+            ? renderSearchList()
           : [
+        renderRelayCard(),
+        crossSync && crossSync.at !== dismissedSyncAt
+          ? h(
+              'div',
+              { key: 'cross-sync', className: 'sl-v3-jump-strip sl-v3-sync-strip', 'data-slate-cross-sync': 'true', title: t('ledger.crossSync.title') },
+              h(
+                'div',
+                { className: 'sl-v3-jump-left' },
+                h('span', { className: 'sl-v3-jump-dot is-quiet', 'aria-hidden': 'true' }),
+                h('span', null, t('ledger.crossSync.strip', { title: crossSync.fromTitle }))
+              ),
+              crossSync.fromSessionId
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'sl-v3-mini-btn',
+                      'data-slate-cross-sync-jump': 'true',
+                      onClick: () => {
+                        setDismissedSyncAt(crossSync.at);
+                        onClose();
+                        onJumpSession?.(crossSync.fromSessionId);
+                      },
+                    },
+                    t('ledger.drawer.jumpSource')
+                  )
+                : null
+            )
+          : null,
         showPendingBar
           ? h(
               'div',
@@ -2399,7 +2612,31 @@ function SlateStatusOverlay({
               { className: 'sl-v3-recap-box' },
               h('div', null, loading && !overlayState ? t('shell.loading') : recapNow),
               h('div', { className: 'sl-v3-recap-muted' }, recapNext)
-            )
+            ),
+            relayInfo?.canStart && sessionId && api?.startRelaySession
+              ? h(
+                  'div',
+                  { className: 'sl-v3-relay-row', 'data-slate-relay-row': relayInfo.contextHigh ? 'high' : (relayInfo.strataOn ? 'trio' : 'solo') },
+                  h(
+                    'span',
+                    { className: `sl-v3-relay-hint${relayInfo.contextHigh ? ' is-accent' : ''}` },
+                    relayInfo.contextHigh
+                      ? t('ledger.relay.hintHigh', { n: relayInfo.turns })
+                      : (relayInfo.strataOn ? t('ledger.relay.hintTrio') : t('ledger.relay.hintSolo'))
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: `sl-v3-mini-btn${relayInfo.contextHigh ? ' is-pri' : ''}`,
+                      'data-slate-relay-start': 'true',
+                      disabled: busy,
+                      onClick: handleStartRelay,
+                    },
+                    t('ledger.relay.start')
+                  )
+                )
+              : null
           ),
           h(
             'section',
@@ -2420,9 +2657,35 @@ function SlateStatusOverlay({
                     isTrio && m.global
                       ? h('span', { className: 'sl-v3-mem-global-tag' }, t('ledger.memory.globalTag'))
                       : null,
+                    m.activity
+                      ? h(
+                          'span',
+                          {
+                            className: 'sl-v3-auto-tag',
+                            'data-slate-auto-tag': m.activity.kind,
+                            title: m.activity.kind === 'replace_memory' && m.activity.oldText ? t('ledger.tag.replacedTitle', { old: m.activity.oldText }) : '',
+                          },
+                          m.activity.kind === 'replace_memory' ? t('ledger.tag.replaced') : t('ledger.tag.autoAdded')
+                        )
+                      : null,
                     h(
                       'span',
                       { className: 'sl-v3-mem-acts' },
+                      m.activity
+                        ? h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'sl-v3-row-act',
+                              'data-slate-activity-undo': m.activity.id,
+                              onClick: (e) => {
+                                e.stopPropagation();
+                                handleUndoActivity(m.activity.id);
+                              },
+                            },
+                            t('ledger.action.recall')
+                          )
+                        : null,
                       isTrio && (m.strataRef || m.archiveRef)
                         ? h(
                             'button',
@@ -2519,7 +2782,30 @@ function SlateStatusOverlay({
                       'data-slate-todo-checkbox': td.id,
                       onChange: () => handleToggleTodo(td),
                     }),
-                    h('span', null, td.text)
+                    h('span', { className: 'sl-v3-todo-text' }, td.text),
+                    td.activity
+                      ? h(
+                          'span',
+                          { className: 'sl-v3-auto-tag', 'data-slate-auto-tag': td.activity.kind },
+                          td.activity.kind === 'done_todo' ? t('ledger.tag.autoDone') : t('ledger.tag.autoAdded')
+                        )
+                      : null,
+                    td.activity
+                      ? h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'sl-v3-row-act',
+                            'data-slate-activity-undo': td.activity.id,
+                            onClick: (e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleUndoActivity(td.activity.id);
+                            },
+                          },
+                          t('ledger.action.recall')
+                        )
+                      : null
                   )
                 ),
             addingTodo
@@ -2571,107 +2857,107 @@ function SlateStatusOverlay({
           ? h(
               'div',
               { key: 'undo', className: 'sl-v3-undo-strip', 'data-slate-undo-bar': 'true' },
-              h('span', null, undoBar.text),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'sl-v3-undo-btn',
-                  'data-slate-undo-btn': 'true',
-                  onClick: handleUndo,
-                },
-                undoBar.btnLabel
-              )
+              h('span', null, typeof undoBar.render === 'function' ? undoBar.render(t, Boolean(overlayState?.v3Ledger?.trioActive)) : ''),
+              undoBar.type !== 'info'
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'sl-v3-undo-btn',
+                      'data-slate-undo-btn': 'true',
+                      onClick: handleUndo,
+                    },
+                    t(undoBar.btnKey || 'ledger.action.undo')
+                  )
+                : null
             )
           : null,
-        isTrio
-          ? h(
-              'div',
-              { key: 'foot', className: 'sl-v3-pop-foot', 'data-slate-pop-foot': 'true' },
-              h('span', null, t('ledger.footer.trio'))
+        h(
+          'div',
+          { key: 'foot', className: 'sl-v3-pop-foot', 'data-slate-pop-foot': isTrio ? 'trio' : 'solo' },
+          h('span', { className: 'sl-v3-pop-foot-text' }, isTrio ? t('ledger.footer.trio') : t('ledger.footer.solo')),
+          h(
+            'span',
+            { className: 'sl-v3-switch-inline', title: t('ledger.auto.switchTitle') },
+            h('span', null, t('ledger.auto.switch')),
+            h(
+              'button',
+              {
+                type: 'button',
+                role: 'switch',
+                className: 'sl-v3-toggle-pill',
+                'data-slate-auto-ledger-toggle': 'true',
+                'aria-checked': ledger?.autoLedger?.enabled !== false ? 'true' : 'false',
+                'aria-label': t('ledger.auto.switch'),
+                disabled: busy || !ledger,
+                onClick: handleToggleAutoLedger,
+              },
+              h('span', null)
             )
-          : null
+          )
+        )
         ]
-      ),
-      h(SlateExportModal, {
-        open: exportOpen,
-        projectId: activePid,
-        projectName,
-        ledger,
-        api,
-        onBriefToggled: (res) => {
-          if (res?.overlayState) setOverlayState(res.overlayState);
-        },
-        onClose: () => setExportOpen(false),
-        locale,
-        t,
-      })
+      )
     )
   );
 }
     const SLATE_M4 = (() => {
-      const DOCK_CSS = "/* DSH-Slate Composer Dock (SPEC §4.8), S1 glyph (§4.10) and settings page (§4.9).\n   Host tokens only. The two ice-blue values appear only in `.slate-glyph.is-success`\n   (gate X5 / X10). Theme selector follows DSH-Mem0: body[data-ds-dark-theme]. */\n\n.slate-dock-wrap { position: relative; display: inline-flex; max-width: 100%; }\n.slate-dock { display: inline-flex; align-items: center; gap: 5px; border: 0; background: transparent; color: var(--dsw-alias-label-tertiary); font: inherit; font-size: 11px; line-height: 1.5; padding: 0 2px; cursor: pointer; white-space: nowrap; max-width: 100%; }\n.slate-dock:hover { color: var(--dsw-alias-label-secondary); }\n.slate-dock:focus-visible { outline: 1px solid var(--dsw-alias-border-l3); outline-offset: 1px; border-radius: 4px; }\n/* M10 glyph colours (§4.8.2): three family colours plus light grey, never yellow (gate X17).\n   Resting colour is the foreground (label-primary, black / white with the theme), as on the\n   Mem0 and Strata docks; the short line stays grey. Theme selector as in DSH-Mem0. */\n.slate-glyph { width: 18px; height: 18px; flex: none; overflow: visible; color: var(--dsw-alias-label-primary); transition: color .25s ease, filter .25s ease, opacity .25s ease; }\n.slate-glyph.is-error { color: var(--dsw-alias-state-error-primary); }\nbody[data-ds-dark-theme] .slate-glyph.is-success { color: #7dd3fc; filter: drop-shadow(0 0 2px color-mix(in srgb, #7dd3fc 65%, transparent)); }\nbody:not([data-ds-dark-theme]) .slate-glyph.is-success { color: #38bdf8; filter: drop-shadow(0 0 2px color-mix(in srgb, #38bdf8 65%, transparent)); }\n.slate-glyph.is-unavailable { color: var(--dsw-alias-label-tertiary); opacity: .55; }\n/* Motion D (§4.8.3): the S1 lanes move. Running: one CSS transform inside the middle lane's clip.\n   Events run as short requestAnimationFrame loops in dock.js; idle is 0 frames. */\n.slate-glyph .slate-sweep { opacity: 0; }\n.slate-glyph.is-sweep .slate-t2 { opacity: .5; }\n.slate-glyph.is-sweep .slate-sweep { animation: slate-sweep 3.4s ease-in-out infinite; }\n@keyframes slate-sweep { 0% { transform: translateX(0); opacity: 0; } 8% { opacity: 1; } 60% { transform: translateX(19px); opacity: 1; } 66%, 100% { transform: translateX(19px); opacity: 0; } }\n/* Waiting for you: after the raise the node is a ring until every waiting session clears. */\n.slate-glyph.is-hollow:not([data-motion=\"raise\"]) .slate-pulse { fill: none; stroke: currentColor; stroke-width: 1.5px; }\n.slate-dock-text { overflow: hidden; text-overflow: ellipsis; animation: slate-fade .25s ease; }\n@keyframes slate-fade { from { opacity: .25; } to { opacity: 1; } }\n/* Reduced motion: colour only. The hollow node and the dashed lanes are static shapes and stay. */\n@media (prefers-reduced-motion: reduce) {\n  .slate-dock-text, .slate-glyph, .slate-glyph *, .slate-glyph.is-sweep .slate-sweep { animation: none; transition: none; }\n  .slate-glyph.is-sweep .slate-t2 { opacity: .72; }\n}\n.slate-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }\n\n/* Hover card: same box as .strata-dock-card, opens upwards, 8px transparent bridge. */\n.slate-dock-card { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 60; box-sizing: border-box; width: max-content; min-width: 240px; max-width: min(380px, 90vw); border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); box-shadow: 0 6px 20px rgba(0, 0, 0, .14); padding: 8px 10px; font-size: 12px; line-height: 1.55; color: var(--dsw-alias-label-secondary); white-space: normal; text-align: left; display: none; flex-direction: column; gap: 2px; }\n.slate-dock-card::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 8px; }\n.slate-dock-wrap:hover .slate-dock-card, .slate-dock-wrap:focus-within .slate-dock-card { display: flex; }\n.slate-dock-card-title { font-weight: 600; color: var(--dsw-alias-label-primary); }\n.slate-dock-card-lead { color: var(--dsw-alias-label-primary); margin-bottom: 2px; overflow-wrap: anywhere; }\n.slate-dock-card-line { color: var(--dsw-alias-label-secondary); }\n.slate-dock-card-recent { display: flex; flex-direction: column; gap: 1px; padding: 3px 0; margin: 2px 0; border-top: 1px solid var(--dsw-alias-border-l1); border-bottom: 1px solid var(--dsw-alias-border-l1); }\n.slate-dock-card-attention { display: flex; flex-direction: column; gap: 1px; }\n.slate-dock-card-item { display: block; max-width: 100%; border: 0; background: transparent; padding: 0; font: inherit; color: var(--dsw-alias-label-secondary); text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.slate-dock-card-item:hover { color: var(--dsw-alias-label-primary); text-decoration: underline; }\n.slate-dock-card-foot { display: flex; align-items: center; gap: 10px; margin-top: 4px; color: var(--dsw-alias-label-tertiary); font-size: 11px; }\n.slate-dock-link { border: 0; background: transparent; padding: 0; font: inherit; color: var(--dsw-alias-label-secondary); cursor: pointer; text-decoration: underline; }\n.slate-dock-link:hover { color: var(--dsw-alias-label-primary); }\n\n/* Tab title glyph (18px, monochrome). */\n.slate-tab-glyph { width: 18px; height: 18px; flex: none; display: block; color: currentColor; }\n\n/* ---- Settings page (§4.9.1): same layout as the Strata page, graphite only. ---- */\n.slate-page { display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 820px; min-width: 0; box-sizing: border-box; container-type: inline-size; container-name: slate-page; padding: 2px 0 18px; color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family, inherit); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }\n.slate-page *, .slate-page *::before, .slate-page *::after { box-sizing: border-box; }\n.slate-title { font-size: 16px; font-weight: 600; margin: 0 0 4px; }\n.slate-sub { color: var(--dsw-alias-label-tertiary); margin: 0; font-size: 12px; }\n.slate-card { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 100%; }\n.slate-card-title { font-size: 13px; font-weight: 600; margin: 0; }\n.slate-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; }\n.slate-label { font-size: 12px; color: var(--dsw-alias-label-secondary); font-weight: 500; }\n.slate-segments { display: grid; grid-template-columns: repeat(var(--slate-segments, 3), minmax(0, 1fr)); gap: 8px; width: 100%; min-width: 0; }\n.slate-segment { min-width: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: transparent; color: var(--dsw-alias-label-secondary); padding: 7px 6px; font: inherit; font-size: 12px; cursor: pointer; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.slate-segment:hover { background: var(--dsw-alias-bg-layer-2); }\n.slate-segment[data-active=\"true\"] { border-color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); font-weight: 600; }\n.slate-segment:disabled { opacity: .5; cursor: default; }\n.slate-hint { font-size: 11px; color: var(--dsw-alias-label-tertiary); margin: 0; }\n.slate-toggle-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; min-width: 0; }\n.slate-toggle-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }\n.slate-toggle-label { font-size: 12px; font-weight: 500; }\n.slate-toggle { position: relative; flex: 0 0 auto; width: 34px; height: 20px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-3); padding: 0; cursor: pointer; }\n.slate-toggle span { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); transition: left .12s; }\n.slate-toggle[data-on=\"true\"] { background: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-primary); }\n.slate-toggle[data-on=\"true\"] span { left: 16px; background: var(--dsw-alias-bg-layer-1); }\n.slate-toggle:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .slate-toggle span { transition: none; } }\n.slate-family { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }\n.slate-family-row { display: grid; grid-template-columns: minmax(72px, 84px) minmax(0, 1fr); column-gap: 12px; align-items: baseline; font-size: 12px; min-width: 0; }\n.slate-family-name { font-weight: 500; color: var(--dsw-alias-label-primary); white-space: nowrap; }\n.slate-family-status { color: var(--dsw-alias-label-tertiary); min-width: 0; overflow-wrap: anywhere; }\n.slate-family-state { color: var(--dsw-alias-label-secondary); font-weight: 500; }\n.slate-family-state[data-state=\"linked\"] { color: var(--dsw-alias-label-primary); font-weight: 600; }\n.slate-list-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; color: var(--dsw-alias-label-secondary); min-width: 0; }\n.slate-list-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.slate-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }\n.slate-primary, .slate-secondary { border-radius: 8px; padding: 7px 14px; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; border: 1px solid transparent; white-space: nowrap; }\n.slate-primary { background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-layer-1); }\n.slate-secondary { background: transparent; color: var(--dsw-alias-label-secondary); border-color: var(--dsw-alias-border-l2); }\n.slate-primary:disabled, .slate-secondary:disabled { opacity: .5; cursor: default; }\n.slate-ok { color: var(--dsw-alias-label-secondary); font-size: 12px; }\n.slate-error { color: var(--dsw-alias-state-error-primary); font-size: 12px; margin: 0; }\n/* Floating save bar: same values as DSH-Mem0's .mem0-savebar / .mem0-sm. The dot colours are in\n   styles.css, because this file may not use the warning token (gate X17). */\n.slate-sm { padding: 4px 10px; font-size: 11px; }\n.slate-savebar { position: sticky; bottom: 12px; z-index: 6; align-self: center; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 10px; background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2); box-shadow: 0 8px 30px rgba(0, 0, 0, .16); border-radius: 12px; padding: 8px 10px 8px 14px; font-size: 12px; max-width: 100%; min-width: 0; }\n.slate-savebar button { flex: 0 1 auto; max-width: 100%; }\n.slate-savebar-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }\n\n/* ---- M10 settings: remind card, level bar (§4.9.4), custom list, board card. Host tokens only. ---- */\n.slate-card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; min-width: 0; }\n.slate-level-line { margin: 0; font-size: 12px; color: var(--dsw-alias-label-secondary); min-height: 18px; }\n.slate-level-line b { font-weight: 600; color: var(--dsw-alias-label-primary); }\n.slate-level-base { color: var(--dsw-alias-label-tertiary); }\n.slate-text-button { align-self: flex-start; border: 0; background: transparent; padding: 0; font: inherit; font-size: 12px; color: var(--dsw-alias-label-secondary); text-decoration: underline; cursor: pointer; }\n.slate-text-button:hover { color: var(--dsw-alias-label-primary); }\n.slate-text-button:disabled { opacity: .5; cursor: default; }\n.slate-inline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }\n.slate-custom { display: flex; flex-direction: column; gap: 8px; }\n.slate-disclosure { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; padding: 0; font: inherit; font-size: 12px; font-weight: 500; color: var(--dsw-alias-label-secondary); cursor: pointer; }\n.slate-disclosure:hover { color: var(--dsw-alias-label-primary); }\n.slate-disclosure:focus-visible { outline: 2px solid var(--dsw-alias-border-l3); outline-offset: 2px; border-radius: 4px; }\n.slate-disclosure-mark { width: 0; height: 0; border-style: solid; border-width: 4px 0 4px 5px; border-color: transparent transparent transparent currentColor; transition: transform .15s ease; }\n.slate-disclosure[aria-expanded=\"true\"] .slate-disclosure-mark { transform: rotate(90deg); }\n.slate-custom-body { display: flex; flex-direction: column; gap: 10px; border: 1px solid var(--dsw-alias-border-l1); border-radius: 10px; background: var(--dsw-alias-bg-layer-2); padding: 12px 14px; }\n.slate-other-line { margin-top: -2px; }\n\n/* Level bar: four stops on one rail; the walked part is label-primary. */\n.slate-steps { position: relative; padding: 4px 28px 0; user-select: none; }\n.slate-steps[aria-disabled=\"true\"] { opacity: .5; }\n.slate-steps-inner { position: relative; height: 58px; }\n.slate-steps-rail, .slate-steps-fill { position: absolute; left: 0; right: 0; top: 8px; height: 2px; border-radius: 1px; }\n.slate-steps-rail { background: var(--dsw-alias-border-l2); }\n.slate-steps-fill { background: var(--dsw-alias-label-primary); transform-origin: left center; transform: scaleX(0); }\n.slate-steps-grains { position: absolute; inset: 0; pointer-events: none; overflow: visible; }\n.slate-steps-grain { position: absolute; width: 2px; height: 2px; margin-left: -1px; border-radius: .5px; background: var(--dsw-alias-label-primary); will-change: transform, opacity; }\n.slate-step { position: absolute; top: -1px; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 7px; border: 0; background: transparent; padding: 0; font: inherit; font-size: 12px; line-height: 16px; color: var(--dsw-alias-label-tertiary); cursor: pointer; white-space: nowrap; outline: none; }\n.slate-step:disabled { cursor: default; }\n.slate-step-dot { position: relative; box-sizing: border-box; width: 20px; height: 20px; border-radius: 50%; display: grid; place-items: center; background: var(--dsw-alias-bg-layer-1); border: 1.5px solid var(--dsw-alias-border-l2); transition: background .18s, border-color .18s, box-shadow .2s; }\n.slate-step-dot > span { grid-area: 1 / 1; }\n.slate-step-check { width: 3.5px; height: 6.5px; margin-top: -2px; border: solid var(--dsw-alias-bg-layer-1); border-width: 0 1.6px 1.6px 0; transform: rotate(45deg) scale(.6); opacity: 0; transition: opacity .15s, transform .18s; }\n.slate-step-inner { width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-bg-layer-1); transform: scale(0); transition: transform .2s; }\n.slate-step:not(:disabled):hover .slate-step-dot { border-color: var(--dsw-alias-border-l3); }\n.slate-step:not(:disabled):hover { color: var(--dsw-alias-label-secondary); }\n.slate-step:focus-visible .slate-step-dot { outline: 2px solid var(--dsw-alias-border-l3); outline-offset: 3px; }\n.slate-step[data-st=\"done\"] { color: var(--dsw-alias-label-secondary); }\n.slate-step[data-st=\"done\"] .slate-step-dot { background: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-primary); }\n.slate-step[data-st=\"done\"] .slate-step-check { opacity: 1; transform: rotate(45deg) scale(1); }\n/* Current stop: solid dot, a small hollow centre and a soft halo; no double ring. */\n.slate-step[data-st=\"current\"] { color: var(--dsw-alias-label-primary); font-weight: 600; }\n.slate-step[data-st=\"current\"] .slate-step-dot { background: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-primary); box-shadow: 0 0 0 5px color-mix(in srgb, var(--dsw-alias-label-primary) 12%, transparent); }\n.slate-step[data-st=\"current\"] .slate-step-inner { transform: scale(1); }\n.slate-step-name { display: flex; flex-direction: column; align-items: center; }\n.slate-step-default { font-weight: 400; font-size: 11px; line-height: 14px; color: var(--dsw-alias-label-tertiary); }\n@media (prefers-reduced-motion: reduce) {\n  .slate-step-dot, .slate-step-check, .slate-step-inner, .slate-disclosure-mark { transition: none; }\n}\n/* Active-level waking (user 2026-12-03): plain text warning, a select and two number fields. Host tokens only. */\n.slate-wake { display: flex; flex-direction: column; gap: 8px; }\n.slate-wake-warn { margin: 0; font-size: 12px; color: var(--dsw-alias-label-primary); }\n.slate-wake-row { display: grid; grid-template-columns: minmax(110px, 150px) minmax(0, 1fr); column-gap: 12px; align-items: center; min-width: 0; }\n.slate-select { font: inherit; font-size: 12px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; padding: 5px 8px; min-width: 0; max-width: 100%; }\n.slate-select:disabled { opacity: .5; }\n.slate-number { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--dsw-alias-label-secondary); min-width: 0; max-width: 100%; }\n.slate-number-input { width: 64px; font: inherit; font-size: 12px; color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; padding: 5px 8px; }\n.slate-number-input:disabled { opacity: .5; }\n.slate-wake-sentence { gap: 6px; }\n.slate-wake-lines { display: flex; flex-direction: column; gap: 8px; min-width: 0; max-width: 100%; }\n.slate-wake-sentence .slate-number-input { width: 52px; }\n@media (max-width: 640px) {\n  .slate-wake-row { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }\n  .slate-steps { padding: 4px 18px 0; }\n}\n@container slate-page (max-width: 520px) {\n  .slate-wake-row { grid-template-columns: minmax(0, 1fr); row-gap: 6px; }\n  .slate-steps { padding: 4px 18px 0; }\n}\n@container slate-page (max-width: 360px) {\n  .slate-segments { grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: 6px; }\n  .slate-segment { white-space: normal; overflow-wrap: anywhere; padding: 6px 8px; }\n  .slate-steps { padding: 4px 0 0; }\n  .slate-steps-inner { height: auto; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }\n  .slate-steps-rail, .slate-steps-fill, .slate-steps-grains { display: none; }\n  .slate-step { position: static; left: auto !important; transform: none; flex-direction: row; align-items: center; justify-content: flex-start; gap: 6px; padding: 6px 8px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; white-space: normal; text-align: left; min-width: 0; }\n  .slate-step[data-st=\"current\"] { border-color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-2); }\n  .slate-step-name { align-items: flex-start; min-width: 0; }\n  .slate-savebar { justify-content: flex-start; padding: 8px 10px; }\n  .slate-primary, .slate-secondary { white-space: normal; text-align: center; max-width: 100%; }\n}\n";
+      const DOCK_CSS = "/* DSH-Slate Composer Dock (SPEC §4.8), S1 glyph (§4.10) and settings page (§4.9).\n   Host tokens only. The two ice-blue values appear only in `.slate-glyph.is-success`\n   (gate X5 / X10). Theme selector follows DSH-Mem0: body[data-ds-dark-theme]. */\n\n.slate-dock-wrap { position: relative; display: inline-flex; max-width: 100%; }\n.slate-dock { display: inline-flex; align-items: center; gap: 5px; border: 0; background: transparent; color: var(--dsw-alias-label-tertiary); font: inherit; font-size: 11px; line-height: 1.5; padding: 0 2px; cursor: pointer; white-space: nowrap; max-width: 100%; }\n.slate-dock:hover { color: var(--dsw-alias-label-secondary); }\n.slate-dock:focus-visible { outline: 1px solid var(--dsw-alias-border-l3); outline-offset: 1px; border-radius: 4px; }\n/* M10 glyph colours (§4.8.2): three family colours plus light grey, never yellow (gate X17).\n   Resting colour is the foreground (label-primary, black / white with the theme), as on the\n   Mem0 and Strata docks; the short line stays grey. Theme selector as in DSH-Mem0. */\n.slate-glyph { width: 18px; height: 18px; flex: none; overflow: visible; color: var(--dsw-alias-label-primary); transition: color .25s ease, filter .25s ease, opacity .25s ease; }\n.slate-glyph.is-error { color: var(--dsw-alias-state-error-primary); }\nbody[data-ds-dark-theme] .slate-glyph.is-success { color: #7dd3fc; filter: drop-shadow(0 0 2px color-mix(in srgb, #7dd3fc 65%, transparent)); }\nbody:not([data-ds-dark-theme]) .slate-glyph.is-success { color: #38bdf8; filter: drop-shadow(0 0 2px color-mix(in srgb, #38bdf8 65%, transparent)); }\n.slate-glyph.is-unavailable { color: var(--dsw-alias-label-tertiary); opacity: .55; }\n/* Motion D (§4.8.3): the S1 lanes move. Running: one CSS transform inside the middle lane's clip.\n   Events run as short requestAnimationFrame loops in dock.js; idle is 0 frames. */\n.slate-glyph .slate-sweep { opacity: 0; }\n.slate-glyph.is-sweep .slate-t2 { opacity: .5; }\n.slate-glyph.is-sweep .slate-sweep { animation: slate-sweep 3.4s ease-in-out infinite; }\n@keyframes slate-sweep { 0% { transform: translateX(0); opacity: 0; } 8% { opacity: 1; } 60% { transform: translateX(19px); opacity: 1; } 66%, 100% { transform: translateX(19px); opacity: 0; } }\n/* Waiting for you: after the raise the node is a ring until every waiting session clears. */\n.slate-glyph.is-hollow:not([data-motion=\"raise\"]) .slate-pulse { fill: none; stroke: currentColor; stroke-width: 1.5px; }\n.slate-dock-text { overflow: hidden; text-overflow: ellipsis; animation: slate-fade .25s ease; }\n@keyframes slate-fade { from { opacity: .25; } to { opacity: 1; } }\n/* ④ 边聊边记: background ledger update -> a quiet \"+1\" next to the icon, no popup. */\n.slate-dock-plus { flex: none; font-size: 10.5px; font-weight: 600; line-height: 1; color: var(--dsw-alias-label-secondary); animation: slate-plus 2.4s ease forwards; }\n@keyframes slate-plus { 0% { opacity: 0; transform: translateY(2px); } 15% { opacity: 1; transform: none; } 80% { opacity: 1; } 100% { opacity: 0; } }\n/* ① 带着进度开新对话: the current chat's context is high (Strata only) -> the icon glows softly. */\n.slate-dock[data-context-high=\"true\"] .slate-glyph { color: var(--dsw-alias-label-primary); animation: slate-soft-glow 2.6s ease-in-out infinite; }\n@keyframes slate-soft-glow { 0%, 100% { opacity: 1; } 50% { opacity: .55; } }\n/* Reduced motion: colour only. The hollow node and the dashed lanes are static shapes and stay. */\n@media (prefers-reduced-motion: reduce) {\n  .slate-dock-text, .slate-dock-plus, .slate-glyph, .slate-glyph *, .slate-glyph.is-sweep .slate-sweep { animation: none; transition: none; }\n  .slate-glyph.is-sweep .slate-t2 { opacity: .72; }\n}\n.slate-sr { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }\n\n/* Hover card: same box as .strata-dock-card, opens upwards, 8px transparent bridge. */\n.slate-dock-card { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 60; box-sizing: border-box; width: max-content; min-width: 240px; max-width: min(380px, 90vw); border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); box-shadow: 0 6px 20px rgba(0, 0, 0, .14); padding: 8px 10px; font-size: 12px; line-height: 1.55; color: var(--dsw-alias-label-secondary); white-space: normal; text-align: left; display: none; flex-direction: column; gap: 2px; }\n.slate-dock-card::after { content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 8px; }\n.slate-dock-wrap:hover .slate-dock-card, .slate-dock-wrap:focus-within .slate-dock-card { display: flex; }\n.slate-dock-card-title { font-weight: 600; color: var(--dsw-alias-label-primary); }\n.slate-dock-card-lead { color: var(--dsw-alias-label-primary); margin-bottom: 2px; overflow-wrap: anywhere; }\n.slate-dock-card-line { color: var(--dsw-alias-label-secondary); }\n.slate-dock-card-recent { display: flex; flex-direction: column; gap: 1px; padding: 3px 0; margin: 2px 0; border-top: 1px solid var(--dsw-alias-border-l1); border-bottom: 1px solid var(--dsw-alias-border-l1); }\n.slate-dock-card-attention { display: flex; flex-direction: column; gap: 1px; }\n.slate-dock-card-item { display: block; max-width: 100%; border: 0; background: transparent; padding: 0; font: inherit; color: var(--dsw-alias-label-secondary); text-align: left; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.slate-dock-card-item:hover { color: var(--dsw-alias-label-primary); text-decoration: underline; }\n.slate-dock-card-foot { display: flex; align-items: center; gap: 10px; margin-top: 4px; color: var(--dsw-alias-label-tertiary); font-size: 11px; }\n.slate-dock-link { border: 0; background: transparent; padding: 0; font: inherit; color: var(--dsw-alias-label-secondary); cursor: pointer; text-decoration: underline; }\n.slate-dock-link:hover { color: var(--dsw-alias-label-primary); }\n\n/* Tab title glyph (18px, monochrome). */\n.slate-tab-glyph { width: 18px; height: 18px; flex: none; display: block; color: currentColor; }\n\n/* ---- Settings page (§4.9.1): same layout as the Strata page, graphite only. ---- */\n.slate-page { display: flex; flex-direction: column; gap: 14px; width: 100%; max-width: 820px; min-width: 0; box-sizing: border-box; container-type: inline-size; container-name: slate-page; padding: 2px 0 18px; color: var(--dsw-alias-label-primary); font-family: var(--dsw-font-family, inherit); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }\n.slate-page *, .slate-page *::before, .slate-page *::after { box-sizing: border-box; }\n.slate-title { font-size: 16px; font-weight: 600; margin: 0 0 4px; }\n.slate-sub { color: var(--dsw-alias-label-tertiary); margin: 0; font-size: 12px; }\n.slate-card { border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: var(--dsw-alias-bg-layer-1); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 100%; }\n.slate-card-title { font-size: 13px; font-weight: 600; margin: 0; }\n.slate-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; max-width: 100%; }\n.slate-label { font-size: 12px; color: var(--dsw-alias-label-secondary); font-weight: 500; }\n.slate-segments { display: grid; grid-template-columns: repeat(var(--slate-segments, 3), minmax(0, 1fr)); gap: 8px; width: 100%; min-width: 0; }\n.slate-segment { min-width: 0; border: 1px solid var(--dsw-alias-border-l2); border-radius: 9px; background: transparent; color: var(--dsw-alias-label-secondary); padding: 7px 6px; font: inherit; font-size: 12px; cursor: pointer; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }\n.slate-segment:hover { background: var(--dsw-alias-bg-layer-2); }\n.slate-segment[data-active=\"true\"] { border-color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-layer-3); color: var(--dsw-alias-label-primary); font-weight: 600; }\n.slate-segment:disabled { opacity: .5; cursor: default; }\n.slate-hint { font-size: 11px; color: var(--dsw-alias-label-tertiary); margin: 0; }\n.slate-toggle-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; min-width: 0; }\n.slate-toggle-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }\n.slate-toggle-label { font-size: 12px; font-weight: 500; }\n.slate-toggle { position: relative; flex: 0 0 auto; width: 34px; height: 20px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l3); background: var(--dsw-alias-bg-layer-3); padding: 0; cursor: pointer; }\n.slate-toggle span { position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--dsw-alias-label-tertiary); transition: left .12s; }\n.slate-toggle[data-on=\"true\"] { background: var(--dsw-alias-label-primary); border-color: var(--dsw-alias-label-primary); }\n.slate-toggle[data-on=\"true\"] span { left: 16px; background: var(--dsw-alias-bg-layer-1); }\n.slate-toggle:disabled { opacity: .5; cursor: default; }\n@media (prefers-reduced-motion: reduce) { .slate-toggle span { transition: none; } }\n.slate-family { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; min-width: 0; }\n.slate-family-row { display: grid; grid-template-columns: minmax(72px, 84px) minmax(0, 1fr); column-gap: 12px; align-items: baseline; font-size: 12px; min-width: 0; }\n.slate-family-name { font-weight: 500; color: var(--dsw-alias-label-primary); white-space: nowrap; }\n.slate-family-status { color: var(--dsw-alias-label-tertiary); min-width: 0; overflow-wrap: anywhere; }\n.slate-family-state { color: var(--dsw-alias-label-secondary); font-weight: 500; }\n.slate-family-state[data-state=\"linked\"] { color: var(--dsw-alias-label-primary); font-weight: 600; }\n.slate-list-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; font-size: 12px; color: var(--dsw-alias-label-secondary); min-width: 0; }\n.slate-list-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }\n.slate-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }\n.slate-primary, .slate-secondary { border-radius: 8px; padding: 7px 14px; font: inherit; font-size: 12px; font-weight: 500; cursor: pointer; border: 1px solid transparent; white-space: nowrap; }\n.slate-primary { background: var(--dsw-alias-label-primary); color: var(--dsw-alias-bg-layer-1); }\n.slate-secondary { background: transparent; color: var(--dsw-alias-label-secondary); border-color: var(--dsw-alias-border-l2); }\n.slate-primary:disabled, .slate-secondary:disabled { opacity: .5; cursor: default; }\n.slate-ok { color: var(--dsw-alias-label-secondary); font-size: 12px; }\n.slate-error { color: var(--dsw-alias-state-error-primary); font-size: 12px; margin: 0; }\n/* Floating save bar: same values as DSH-Mem0's .mem0-savebar / .mem0-sm. The dot colours are in\n   styles.css, because this file may not use the warning token (gate X17). */\n.slate-sm { padding: 4px 10px; font-size: 11px; }\n.slate-savebar { position: sticky; bottom: 12px; z-index: 6; align-self: center; box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px 10px; background: var(--dsw-alias-bg-layer-1); border: 1px solid var(--dsw-alias-border-l2); box-shadow: 0 8px 30px rgba(0, 0, 0, .16); border-radius: 12px; padding: 8px 10px 8px 14px; font-size: 12px; max-width: 100%; min-width: 0; }\n.slate-savebar button { flex: 0 1 auto; max-width: 100%; }\n.slate-savebar-text { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }\n\n/* ---- M10 settings: card head, custom list, board card. Host tokens only. ---- */\n.slate-card-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; min-width: 0; }\n.slate-text-button { align-self: flex-start; border: 0; background: transparent; padding: 0; font: inherit; font-size: 12px; color: var(--dsw-alias-label-secondary); text-decoration: underline; cursor: pointer; }\n.slate-text-button:hover { color: var(--dsw-alias-label-primary); }\n.slate-text-button:disabled { opacity: .5; cursor: default; }\n.slate-inline { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }\n@container slate-page (max-width: 360px) {\n  .slate-segments { grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: 6px; }\n  .slate-segment { white-space: normal; overflow-wrap: anywhere; padding: 6px 8px; }\n  .slate-savebar { justify-content: flex-start; padding: 8px 10px; }\n  .slate-primary, .slate-secondary { white-space: normal; text-align: center; max-width: 100%; }\n}\n";
       /**
-       * Settings defaults and resolution (SPEC §4.9.2 / §4.9.3, reminders §2.11.3).
+       * Settings defaults and resolution (SPEC §4.9.2 / §4.9.3).
        * Zero dependencies so the Host works even when `lib/config.js` (schemastery) fails to load.
        * M4 builds the settings page on top of this.
        */
-      const REFRESH_SECONDS_CHOICES = Object.freeze([10, 30, 60, 300, 0]);
-      const RECENT_DONE_HOURS_CHOICES = Object.freeze([2, 24, 72]);
-      const REMIND_LEVELS = Object.freeze(['off', 'restrained', 'standard', 'active']);
       const AUTONOMY_LEVELS = Object.freeze(['auto', 'default', 'confirm']);
       const OTHER_SESSION_ACTIONS = Object.freeze(['board', 'send', 'spawn']);
-      const REMIND_LOOP_THRESHOLD_CHOICES = Object.freeze([2, 3, 4]);
-      const REMIND_MAX_REPEATS_CHOICES = Object.freeze([1, 2, 3]);
-      /**
-       * The eight reminder kinds, in the §2.11.2 rule 9 priority order. `failing` (0.2.2, user
-       * 2026-12-05) comes first: a check that ended failed is held at the turn's end before
-       * anything else, and only escalates once reminding it is not enough.
-       */
-      const REMIND_KINDS = Object.freeze(['failing', 'gap', 'stale', 'regress', 'loop', 'conflict', 'relay', 'recon']);
-      /**
-       * Active level waking (user 2026-12-03, §2.11.4): the first wake is immediate; the k-th
-       * gap between two wakes of one session is min(first + (k − 1) × step, cap) minutes, where
-       * cap = max(maxHours × 60, first) (a cap shorter than the first gap counts as the first gap;
-       * step 0 = a fixed gap). `remindWakeMax` wakes per session; all of it starts over after the
-       * user writes to the session.
-       */
-      const REMIND_WAKE_FIRST_RANGE = Object.freeze([5, 720]);
-      const REMIND_WAKE_STEP_RANGE = Object.freeze([0, 720]);
-      const REMIND_WAKE_HOURS_RANGE = Object.freeze([1, 24]);
-      const REMIND_WAKE_MAX_RANGE = Object.freeze([1, 50]);
-      const LEARN_FREQUENCIES = Object.freeze(['daily', '3days', 'weekly', 'manual']);
-      const LEARN_MODEL_MODES = Object.freeze(['auto', 'default', 'custom']);
-      const LEARN_RUN_INPUT_CAP_RANGE = Object.freeze([1000, 1000000]);
-      const LEARN_RUN_OUTPUT_CAP_RANGE = Object.freeze([500, 100000]);
-      const LEARN_MONTHLY_CAP_RANGE = Object.freeze([50000, 50000000]);
-      /** Minimum gap (ms) after the k-th wake (k ≥ 1). */
-      function wakeGapMs(wake, k) {
-        const capMin = Math.max(wake.maxHours * 60, wake.first);
-        return Math.min(wake.first + (k - 1) * wake.step, capMin) * 60 * 1000;
-      }
       /** Whole number inside an inclusive [min, max] range. */
       function inRange(value, [min, max]) {
         return Number.isInteger(value) && value >= min && value <= max;
       }
-      /** Environment override of the level (§2.11.3): off | restrained | standard | active. */
-      const REMIND_ENV = 'DSH_SLATE_REMINDERS';
-
-      const NONE = Object.freeze({ failing: false, stale: false, gap: false, loop: false, conflict: false, regress: false, relay: false, recon: false });
       /**
-       * Level presets (§2.11.3, user 2026-12-03): Light = failing, gap, stale, loop, conflict,
-       * regress; Standard (default) adds recon and relay; Active adds waking. `relay` is further
-       * gated on Strata `strataBudget` v2. `failing` is on at every level but off: it only ever
-       * holds the turn open at its end (user 2026-12-05).
+       * Keys of the removed 「提醒模型」 settings card (reminder level, master switch, per-kind
+       * overrides, loop / repeat limits, waking). A stored value is ignored on read and dropped
+       * (`unset`) by the next save or reset of the settings page.
        */
-      const REMIND_PRESETS = Object.freeze({
-        off: Object.freeze({ types: NONE, loopThreshold: 3, maxRepeats: 2 }),
-        restrained: Object.freeze({ types: Object.freeze({ ...NONE, failing: true, loop: true, conflict: true }), loopThreshold: 3, maxRepeats: 2 }),
-        standard: Object.freeze({ types: Object.freeze({ ...NONE, failing: true, loop: true, conflict: true, relay: true, recon: true }), loopThreshold: 3, maxRepeats: 2 }),
-        active: Object.freeze({ types: Object.freeze({ ...NONE, failing: true, loop: true, conflict: true, relay: true, recon: true }), loopThreshold: 2, maxRepeats: 3 }),
-      });
+      const LEGACY_REMIND_KEYS = Object.freeze([
+        'remindEnabled',
+        'remindLevel',
+        'remindTypes',
+        'remindLoopThreshold',
+        'remindMaxRepeats',
+        'remindWakeFirstMinutes',
+        'remindWakeStepMinutes',
+        'remindWakeMaxHours',
+        'remindWakeMax',
+      ]);
+      /**
+       * Keys of the removed 「规则学习」 settings card (switch, how often, model mode, token caps,
+       * 先不用学到的规则). Same handling as the reminder keys: ignored on read, dropped by the next save
+       * or reset. The custom decision model keys (`learnDecision*`) stay: they back 决策模型.
+       */
+      const LEGACY_LEARN_KEYS = Object.freeze([
+        'learnEnabled',
+        'learnModelMode',
+        'learnFrequency',
+        'learnOnSessionEnd',
+        'learnDisableApplied',
+        'learnRunInputCap',
+        'learnRunOutputCap',
+        'learnMonthlyCap',
+      ]);
+      /**
+       * Keys of the removed 「项目板」 and 「刷新」 settings cards (come-back summary, refresh interval,
+       * how long finished sessions stay recent). They are fixed internal values now (`DEFAULT_SETTINGS`):
+       * a stored value is ignored on read and dropped by the next save or reset.
+       */
+      const LEGACY_BOARD_KEYS = Object.freeze(['refreshSeconds', 'recentDoneHours', 'awaySummary']);
+      /** Every stored key of a removed settings card. */
+      const LEGACY_SETTINGS_KEYS = Object.freeze([...LEGACY_REMIND_KEYS, ...LEGACY_LEARN_KEYS, ...LEGACY_BOARD_KEYS]);
 
-      /** Must stay identical to the `config` block in `cordis.patch.yml`. */
+      /**
+       * Must stay identical to the `config` block in `cordis.patch.yml`. `refreshSeconds`,
+       * `recentDoneHours` and `awaySummary` are internal values (no setting since 0.3.2).
+       */
       const DEFAULT_SETTINGS = Object.freeze({
         refreshSeconds: 60,
         recentDoneHours: 24,
@@ -2680,22 +2966,8 @@ function SlateStatusOverlay({
         offerSaveToMemory: true,
         autonomyLevel: 'default',
         handoffEnabled: true,
-        remindEnabled: false,
-        remindLevel: 'standard',
         otherSessionAction: 'send',
         awaySummary: true,
-        remindWakeFirstMinutes: 30,
-        remindWakeStepMinutes: 30,
-        remindWakeMaxHours: 6,
-        remindWakeMax: 5,
-        learnEnabled: false,
-        learnModelMode: 'auto',
-        learnFrequency: 'daily',
-        learnOnSessionEnd: false,
-        learnDisableApplied: false,
-        learnRunInputCap: 60000,
-        learnRunOutputCap: 16000,
-        learnMonthlyCap: 2000000,
       });
 
       /**
@@ -2723,34 +2995,17 @@ function SlateStatusOverlay({
         const input = unwrapConfig(raw);
         const pickChoice = (key, choices) => (choices.includes(input[key]) ? input[key] : DEFAULT_SETTINGS[key]);
         const pickBool = (key) => (typeof input[key] === 'boolean' ? input[key] : DEFAULT_SETTINGS[key]);
-        const pickRange = (key, range) => (inRange(input[key], range) ? input[key] : DEFAULT_SETTINGS[key]);
         return {
-          refreshSeconds: pickChoice('refreshSeconds', REFRESH_SECONDS_CHOICES),
-          recentDoneHours: pickChoice('recentDoneHours', RECENT_DONE_HOURS_CHOICES),
+          refreshSeconds: DEFAULT_SETTINGS.refreshSeconds,
+          recentDoneHours: DEFAULT_SETTINGS.recentDoneHours,
           dockEnabled: pickBool('dockEnabled'),
           dockDetails: pickBool('dockDetails'),
           offerSaveToMemory: pickBool('offerSaveToMemory'),
           autonomyLevel: pickChoice('autonomyLevel', AUTONOMY_LEVELS),
           handoffEnabled: pickBool('handoffEnabled'),
-          remindEnabled: pickBool('remindEnabled'),
-          remindLevel: pickChoice('remindLevel', REMIND_LEVELS),
           otherSessionAction: pickChoice('otherSessionAction', OTHER_SESSION_ACTIONS),
-          awaySummary: pickBool('awaySummary'),
-          remindWakeFirstMinutes: pickRange('remindWakeFirstMinutes', REMIND_WAKE_FIRST_RANGE),
-          remindWakeStepMinutes: pickRange('remindWakeStepMinutes', REMIND_WAKE_STEP_RANGE),
-          remindWakeMaxHours: pickRange('remindWakeMaxHours', REMIND_WAKE_HOURS_RANGE),
-          remindWakeMax: pickRange('remindWakeMax', REMIND_WAKE_MAX_RANGE),
-          learnEnabled: pickBool('learnEnabled'),
-          learnModelMode: pickChoice('learnModelMode', LEARN_MODEL_MODES),
-          learnFrequency: pickChoice('learnFrequency', LEARN_FREQUENCIES),
-          learnOnSessionEnd: pickBool('learnOnSessionEnd'),
-          learnDisableApplied: pickBool('learnDisableApplied'),
-          learnRunInputCap: pickRange('learnRunInputCap', LEARN_RUN_INPUT_CAP_RANGE),
-          learnRunOutputCap: pickRange('learnRunOutputCap', LEARN_RUN_OUTPUT_CAP_RANGE),
-          learnMonthlyCap: pickRange('learnMonthlyCap', LEARN_MONTHLY_CAP_RANGE),
+          awaySummary: DEFAULT_SETTINGS.awaySummary,
           ...pickCustomDecision(input),
-          // Custom reminder keys exist only once the user customises (§4.9.3): absent = follow the level.
-          ...pickCustomRemind(input),
         };
       }
 
@@ -2818,117 +3073,33 @@ function SlateStatusOverlay({
         }
       }
 
-      function pickCustomRemind(input) {
-        const out = {};
-        const types = input.remindTypes;
-        if (types && typeof types === 'object' && !Array.isArray(types)) {
-          const picked = {};
-          for (const kind of REMIND_KINDS) if (typeof types[kind] === 'boolean') picked[kind] = types[kind];
-          if (Object.keys(picked).length > 0) out.remindTypes = picked;
-        }
-        if (REMIND_LOOP_THRESHOLD_CHOICES.includes(input.remindLoopThreshold)) out.remindLoopThreshold = input.remindLoopThreshold;
-        if (REMIND_MAX_REPEATS_CHOICES.includes(input.remindMaxRepeats)) out.remindMaxRepeats = input.remindMaxRepeats;
-        return out;
-      }
-
-      /** The environment override value, or null (§2.11.3). */
-      function remindEnvOverride(env = process.env) {
-        const raw = typeof env?.[REMIND_ENV] === 'string' ? env[REMIND_ENV].trim().toLowerCase() : '';
-        return REMIND_LEVELS.includes(raw) ? raw : null;
-      }
-
       /**
-       * Effective reminder settings (§2.11.3, snapshot `settings.remind`, §5.3): level, master
-       * switch, custom toggles and the environment override merged.
-       * - The env override replaces the level (and the switch): `off` forces reminders off.
-       * - The master switch off reads as `off` but keeps the chosen level.
-       * - Custom toggles start from the level preset; equal to the preset means "not custom".
-       * - `relay` needs Strata `strataBudget` v2 `lines()` (`strataLines`); without it the kind is off.
-       * @param {ReturnType<typeof resolveSettings>} settings
-       * @param {{ env?: object, strataLines?: boolean }} [opts]
+       * The `settings` object of the snapshot (§5.3): display keys, the other-session action, the away
+       * summary switch and the custom 决策模型 (address and ID only; never the API key).
        */
-      function effectiveRemind(settings, opts = {}) {
+      function snapshotSettings(settings) {
         const s = settings && typeof settings === 'object' ? settings : DEFAULT_SETTINGS;
-        const envOverride = remindEnvOverride(opts.env ?? process.env);
-        const chosen = REMIND_LEVELS.includes(s.remindLevel) ? s.remindLevel : DEFAULT_SETTINGS.remindLevel;
-        const level = envOverride || chosen;
-        const enabled = envOverride ? envOverride !== 'off' : (s.remindEnabled !== false && level !== 'off');
-        const preset = REMIND_PRESETS[level];
-        const types = { ...preset.types };
-        let custom = false;
-        if (level !== 'off') {
-          for (const [kind, on] of Object.entries(s.remindTypes || {})) {
-            if (REMIND_KINDS.includes(kind) && types[kind] !== on) {
-              types[kind] = on;
-              custom = true;
-            }
-          }
-        }
-        const loopThreshold = level !== 'off' && REMIND_LOOP_THRESHOLD_CHOICES.includes(s.remindLoopThreshold) ? s.remindLoopThreshold : preset.loopThreshold;
-        const maxRepeats = level !== 'off' && REMIND_MAX_REPEATS_CHOICES.includes(s.remindMaxRepeats) ? s.remindMaxRepeats : preset.maxRepeats;
-        if (loopThreshold !== preset.loopThreshold || maxRepeats !== preset.maxRepeats) custom = true;
-        if (!opts.strataLines) types.relay = false;
-        if (!enabled) for (const kind of REMIND_KINDS) types[kind] = false;
-        const wake = {
-          first: inRange(s.remindWakeFirstMinutes, REMIND_WAKE_FIRST_RANGE) ? s.remindWakeFirstMinutes : DEFAULT_SETTINGS.remindWakeFirstMinutes,
-          step: inRange(s.remindWakeStepMinutes, REMIND_WAKE_STEP_RANGE) ? s.remindWakeStepMinutes : DEFAULT_SETTINGS.remindWakeStepMinutes,
-          maxHours: inRange(s.remindWakeMaxHours, REMIND_WAKE_HOURS_RANGE) ? s.remindWakeMaxHours : DEFAULT_SETTINGS.remindWakeMaxHours,
-          max: inRange(s.remindWakeMax, REMIND_WAKE_MAX_RANGE) ? s.remindWakeMax : DEFAULT_SETTINGS.remindWakeMax,
-        };
-        return { enabled, level: enabled ? level : 'off', chosenLevel: chosen, custom: enabled && custom, envOverride, types, loopThreshold, maxRepeats, wake };
-      }
-
-      /**
-       * The `settings` object of the snapshot (§5.3): display keys, the effective `remind`, the
-       * other-session action and the away summary switch. Raw reminder keys stay on the Host.
-       * `opts.remind` passes the engine's own effective value (env override, hooks mounted).
-       */
-      function snapshotSettings(settings, opts = {}) {
-        const s = settings && typeof settings === 'object' ? settings : DEFAULT_SETTINGS;
-        const { chosenLevel: _chosen, ...remind } = opts.remind && typeof opts.remind === 'object' ? opts.remind : effectiveRemind(s, opts);
         return {
           refreshSeconds: s.refreshSeconds,
           recentDoneHours: s.recentDoneHours,
           dockEnabled: s.dockEnabled,
           dockDetails: s.dockDetails,
           offerSaveToMemory: s.offerSaveToMemory,
-          remind,
           otherSessionAction: OTHER_SESSION_ACTIONS.includes(s.otherSessionAction) ? s.otherSessionAction : DEFAULT_SETTINGS.otherSessionAction,
           awaySummary: s.awaySummary !== false,
-          learn: {
-            enabled: s.learnEnabled === true,
-            modelMode: LEARN_MODEL_MODES.includes(s.learnModelMode) ? s.learnModelMode : DEFAULT_SETTINGS.learnModelMode,
+          decisionModel: {
             customBaseUrl: sanitizeDecisionBaseUrl(s.learnDecisionBaseUrl),
             customModel: typeof s.learnDecisionModel === 'string' ? s.learnDecisionModel.trim() : '',
             customHasApiKey: typeof s.learnDecisionApiKey === 'string' && s.learnDecisionApiKey.trim().length > 0,
-            frequency: LEARN_FREQUENCIES.includes(s.learnFrequency) ? s.learnFrequency : DEFAULT_SETTINGS.learnFrequency,
-            onSessionEnd: s.learnOnSessionEnd === true,
-            disableApplied: s.learnDisableApplied === true,
-            runInputCap: inRange(s.learnRunInputCap, LEARN_RUN_INPUT_CAP_RANGE) ? s.learnRunInputCap : DEFAULT_SETTINGS.learnRunInputCap,
-            runOutputCap: inRange(s.learnRunOutputCap, LEARN_RUN_OUTPUT_CAP_RANGE) ? s.learnRunOutputCap : DEFAULT_SETTINGS.learnRunOutputCap,
-            monthlyCap: inRange(s.learnMonthlyCap, LEARN_MONTHLY_CAP_RANGE) ? s.learnMonthlyCap : DEFAULT_SETTINGS.learnMonthlyCap,
           },
         };
       }
-      const LEARN_SETTINGS_KEYS = Object.freeze([
-        'learnEnabled',
-        'learnModelMode',
-        'learnDecisionBaseUrl',
-        'learnDecisionModel',
-        'learnDecisionApiKey',
-        'learnFrequency',
-        'learnOnSessionEnd',
-        'learnDisableApplied',
-        'learnRunInputCap',
-        'learnRunOutputCap',
-        'learnMonthlyCap',
-      ]);
 
-      /**
-       * Keys the current settings page edits, in page order (SPEC §4.9.2). The reminder and
-       * board cards (M10) extend the page; their keys are in DEFAULT_SETTINGS already.
-       */
-      const SETTINGS_KEYS = Object.freeze(['refreshSeconds', 'recentDoneHours', 'dockEnabled', 'dockDetails', 'offerSaveToMemory']);
+      /** The custom 决策模型 (address, model ID, API key or env var name); empty means not set. */
+      const DECISION_MODEL_KEYS = Object.freeze(['learnDecisionBaseUrl', 'learnDecisionModel', 'learnDecisionApiKey']);
+
+      /** Keys the settings page edits, in page order (SPEC §4.9.2); the 决策模型 keys are separate. */
+      const SETTINGS_KEYS = Object.freeze(['dockEnabled', 'dockDetails', 'offerSaveToMemory']);
 
       /**
        * Config-form ops that turn `initial` into `draft` (same semantics as DSH-Strata's
@@ -2945,206 +3116,22 @@ function SlateStatusOverlay({
         return ops;
       }
 
-      /** "Restore defaults": every key unset. */
+      /**
+       * "Restore defaults": every key unset (the custom 决策模型 too), and any stored key of the removed
+       * reminder / rule learning / board / refresh cards.
+       */
       function settingsResetOps() {
-        return SETTINGS_KEYS.map((key) => ({ op: 'unset', path: [key] }));
-      }
-      /**
-       * Settings page, new cards (SPEC §4.9.2 / §4.9.4, M10): the reminder level, the
-       * per-kind "custom" overrides, "when another session has a problem" and the
-       * board card's switch. Pure functions, no React; shared by the Client bundle
-       * (scripts/build.mjs strips the ESM syntax; src/settings.js comes first in the
-       * same scope) and `test/settings-remind.test.mjs`.
-       *
-       * Levels, kinds, presets, choices and defaults are M8's (src/settings.js), the
-       * same definitions the Host merges into `settings.remind`; this file only adds
-       * the page's display order and the draft / save logic.
-       */
-
-      /** The eight kinds in the order the "custom" list shows them (§4.9.4); REMIND_KINDS is the priority order. */
-      const REMIND_DISPLAY_KINDS = Object.freeze(['failing', 'stale', 'gap', 'loop', 'conflict', 'regress', 'relay', 'recon']);
-
-      /** Plain keys of the remind and board cards, with M8's defaults (§4.9.3). */
-      const REMIND_PLAIN_KEYS = Object.freeze(['remindEnabled', 'remindLevel', 'otherSessionAction', 'awaySummary', 'remindWakeFirstMinutes', 'remindWakeStepMinutes', 'remindWakeMaxHours', 'remindWakeMax']);
-      const REMIND_DEFAULTS = Object.freeze(Object.fromEntries(REMIND_PLAIN_KEYS.map((key) => [key, DEFAULT_SETTINGS[key]])));
-
-      function unwrap(raw) {
-        let value = raw;
-        try {
-          value = raw && typeof raw.get === 'function' ? raw.get() : raw;
-        } catch {
-          value = null;
-        }
-        return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-      }
-
-      /** The preset of a level as `{ types: {kind: bool}, loopThreshold, maxRepeats }`. */
-      function remindPreset(level) {
-        const preset = REMIND_PRESETS[level] || REMIND_PRESETS[REMIND_DEFAULTS.remindLevel];
-        return {
-          types: Object.fromEntries(REMIND_DISPLAY_KINDS.map((kind) => [kind, preset.types[kind] === true])),
-          loopThreshold: preset.loopThreshold,
-          maxRepeats: preset.maxRepeats,
-        };
+        return [...SETTINGS_KEYS, ...DECISION_MODEL_KEYS, ...LEGACY_SETTINGS_KEYS].map((key) => ({ op: 'unset', path: [key] }));
       }
 
       /**
-       * Read the form row into a draft. Overrides keep only values that differ from
-       * the preset of the stored level ("not set = follow the level", §4.9.2).
-       * @returns {{ remindEnabled: boolean, remindLevel: string, otherSessionAction: string, awaySummary: boolean,
-       *             overrides: { types: Record<string, boolean>, loopThreshold?: number, maxRepeats?: number } }}
+       * `unset` ops for keys of the removed settings cards still present in the stored
+       * config, so the next save drops them. Values are never read.
+       * @param {unknown} raw stored config (plain object or volatile reference)
        */
-      function resolveRemindDraft(raw) {
-        const input = unwrap(raw);
-        const pick = (key, ok) => (ok(input[key]) ? input[key] : REMIND_DEFAULTS[key]);
-        const draft = {
-          remindEnabled: pick('remindEnabled', (v) => typeof v === 'boolean'),
-          remindLevel: pick('remindLevel', (v) => REMIND_LEVELS.includes(v)),
-          otherSessionAction: pick('otherSessionAction', (v) => OTHER_SESSION_ACTIONS.includes(v)),
-          awaySummary: pick('awaySummary', (v) => typeof v === 'boolean'),
-          remindWakeFirstMinutes: pick('remindWakeFirstMinutes', (v) => inRange(v, REMIND_WAKE_FIRST_RANGE)),
-          remindWakeStepMinutes: pick('remindWakeStepMinutes', (v) => inRange(v, REMIND_WAKE_STEP_RANGE)),
-          remindWakeMaxHours: pick('remindWakeMaxHours', (v) => inRange(v, REMIND_WAKE_HOURS_RANGE)),
-          remindWakeMax: pick('remindWakeMax', (v) => inRange(v, REMIND_WAKE_MAX_RANGE)),
-          overrides: { types: {} },
-        };
-        const types = input.remindTypes && typeof input.remindTypes === 'object' && !Array.isArray(input.remindTypes) ? input.remindTypes : {};
-        for (const kind of REMIND_DISPLAY_KINDS) if (typeof types[kind] === 'boolean') draft.overrides.types[kind] = types[kind];
-        if (REMIND_LOOP_THRESHOLD_CHOICES.includes(input.remindLoopThreshold)) draft.overrides.loopThreshold = input.remindLoopThreshold;
-        if (REMIND_MAX_REPEATS_CHOICES.includes(input.remindMaxRepeats)) draft.overrides.maxRepeats = input.remindMaxRepeats;
-        return normalizeRemindDraft(draft);
-      }
-
-      /** Drop overrides equal to the preset of the draft's level, so a match goes back to the level. */
-      function normalizeRemindDraft(draft) {
-        const preset = remindPreset(draft.remindLevel);
-        const types = {};
-        for (const kind of REMIND_DISPLAY_KINDS) {
-          const value = draft.overrides?.types?.[kind];
-          if (typeof value === 'boolean' && value !== preset.types[kind]) types[kind] = value;
-        }
-        const overrides = { types };
-        if (draft.overrides?.loopThreshold != null && draft.overrides.loopThreshold !== preset.loopThreshold) overrides.loopThreshold = draft.overrides.loopThreshold;
-        if (draft.overrides?.maxRepeats != null && draft.overrides.maxRepeats !== preset.maxRepeats) overrides.maxRepeats = draft.overrides.maxRepeats;
-        return { ...draft, overrides };
-      }
-
-      /** True when any override is left (the level line says "Custom (from {level})"). */
-      function remindIsCustom(draft) {
-        const o = draft?.overrides || {};
-        return Object.keys(o.types || {}).length > 0 || o.loopThreshold != null || o.maxRepeats != null;
-      }
-
-      /** What the page shows: preset merged with overrides. */
-      function remindEffective(draft) {
-        const preset = remindPreset(draft.remindLevel);
-        const o = draft.overrides || {};
-        return {
-          types: Object.fromEntries(REMIND_DISPLAY_KINDS.map((kind) => [kind, typeof o.types?.[kind] === 'boolean' ? o.types[kind] : preset.types[kind]])),
-          loopThreshold: o.loopThreshold ?? preset.loopThreshold,
-          maxRepeats: o.maxRepeats ?? preset.maxRepeats,
-        };
-      }
-
-      /** Flip one kind / pick a threshold; the result is normalised against the level. */
-      function remindSetType(draft, kind, on) {
-        return normalizeRemindDraft({ ...draft, overrides: { ...draft.overrides, types: { ...draft.overrides.types, [kind]: on } } });
-      }
-      function remindSetNumber(draft, key, value) {
-        return normalizeRemindDraft({ ...draft, overrides: { ...draft.overrides, [key]: value } });
-      }
-      /**
-       * Picking a level starts from that level's preset (overrides cleared), as in the
-       * approved board prototype; "Back to the {level} preset" does the same.
-       */
-      function remindSetLevel(draft, level) {
-        return { ...draft, remindLevel: level, overrides: { types: {} } };
-      }
-
-      /**
-       * The waking settings (warning + spacing + count) show only while Active is the level the
-       * page shows (user 2026-12-03); Light and Standard never wake a session.
-       */
-      function remindShowsWake(draft) {
-        return Boolean(draft?.remindEnabled) && draft?.remindLevel === 'active';
-      }
-
-      /** A typed number for a wake field: a whole number inside its range, else null (not saved). */
-      function remindWakeNumber(key, text) {
-        const range = { remindWakeFirstMinutes: REMIND_WAKE_FIRST_RANGE, remindWakeStepMinutes: REMIND_WAKE_STEP_RANGE, remindWakeMaxHours: REMIND_WAKE_HOURS_RANGE }[key] || REMIND_WAKE_MAX_RANGE;
-        const n = typeof text === 'number' ? text : (/^\s*\d+\s*$/.test(String(text ?? '')) ? Number(text) : NaN);
-        return inRange(n, range) ? n : null;
-      }
-
-      /** Kinds to list (relay only with Strata's v2 fold lines, §2.11.3). */
-      function remindVisibleKinds(hasRelay) {
-        return REMIND_DISPLAY_KINDS.filter((kind) => kind !== 'relay' || hasRelay);
-      }
-
-      /**
-       * The one-line description under the level bar (§4.9.4).
-       * @returns {{ name: string, base: string, body: string }} the name is shown bold
-       */
-      function remindLevelLine(t, draft, { hasRelay = false } = {}) {
-        const levelName = t(`settings.level.${draft.remindLevel}`);
-        if (remindIsCustom(draft) && draft.remindLevel !== 'off') {
-          const eff = remindEffective(draft);
-          const on = remindVisibleKinds(hasRelay).filter((kind) => eff.types[kind]);
-          const types = on.length ? on.map((kind) => t(`settings.kindList.${kind}`)).join(t('settings.typesJoin')) : t('settings.levelDesc.customNone');
-          return {
-            name: t('settings.levelDesc.custom'),
-            base: t('settings.levelDesc.customBase', { level: levelName }),
-            body: t('settings.levelDesc.customBody', { types, n: eff.loopThreshold, m: eff.maxRepeats }),
-          };
-        }
-        // One description per level (user 2026-12-03); Standard's says Strata is needed for hand-offs.
-        const name = draft.remindLevel === REMIND_DEFAULTS.remindLevel ? `${levelName}${t('settings.defaultSuffix')}` : levelName;
-        return { name, base: '', body: t(`settings.levelDesc.${draft.remindLevel}`) };
-      }
-
-      /**
-       * Config-form ops that turn `initial` into `draft` (Strata semantics): plain keys
-       * equal to their default are `unset`; overrides equal to the level's preset are
-       * `unset` (they are already dropped by normalisation); anything else is `set`.
-       * Kinds are written one by one under `remindTypes`.
-       */
-      function remindSaveOps(draft, initial) {
-        const ops = [];
-        for (const key of REMIND_PLAIN_KEYS) {
-          if (draft[key] === initial[key]) continue;
-          ops.push(draft[key] === REMIND_DEFAULTS[key] ? { op: 'unset', path: [key] } : { op: 'set', path: [key], value: draft[key] });
-        }
-        const a = normalizeRemindDraft(draft).overrides;
-        const b = initial.overrides || { types: {} };
-        for (const kind of REMIND_DISPLAY_KINDS) {
-          const next = a.types[kind];
-          const before = b.types?.[kind];
-          if (next === before) continue;
-          ops.push(next === undefined ? { op: 'unset', path: ['remindTypes', kind] } : { op: 'set', path: ['remindTypes', kind], value: next });
-        }
-        for (const [field, key] of [['loopThreshold', 'remindLoopThreshold'], ['maxRepeats', 'remindMaxRepeats']]) {
-          if (a[field] === b[field]) continue;
-          ops.push(a[field] === undefined ? { op: 'unset', path: [key] } : { op: 'set', path: [key], value: a[field] });
-        }
-        return ops;
-      }
-
-      /** "Restore defaults": every key this module owns unset. */
-      function remindResetOps() {
-        return [...REMIND_PLAIN_KEYS, 'remindTypes', 'remindLoopThreshold', 'remindMaxRepeats'].map((key) => ({ op: 'unset', path: [key] }));
-      }
-      function remindDefaultDraft() {
-        return { ...REMIND_DEFAULTS, overrides: { types: {} } };
-      }
-
-      /**
-       * The level the Host actually uses when `DSH_SLATE_REMINDERS` overrides it
-       * (`settings.remind.envOverride` in the snapshot, §2.11.3), or null. (M8's
-       * `remindEnvOverride(env)` in src/settings.js reads the variable on the Host.)
-       */
-      function remindSnapshotEnvLevel(snapshotSettings) {
-        const value = snapshotSettings?.remind?.envOverride;
-        return REMIND_LEVELS.includes(value) ? value : null;
+      function settingsLegacyDropOps(raw) {
+        const input = unwrapConfig(raw);
+        return LEGACY_SETTINGS_KEYS.filter((key) => Object.prototype.hasOwnProperty.call(input, key)).map((key) => ({ op: 'unset', path: [key] }));
       }
       /**
        * Composer Dock model (SPEC §4.8): pure functions, no React, no DOM.
@@ -3173,20 +3160,16 @@ function SlateStatusOverlay({
       const DOCK_SHORT_MAX_ZH = 12;
       const DOCK_SHORT_MAX_EN = 16;
       const DOCK_ATTENTION_STATES = Object.freeze(['error', 'approval', 'question', 'failing', 'interrupted']);
-      /**
-       * M10 (§4.8.1): a session with the escalation mark (`escalated: true`, set by the
-       * reminder engine) and no attention state of its own counts as "unanswered".
-       * A session with both counts by its state only.
-       */
-      const DOCK_ALERT_KINDS = Object.freeze([...DOCK_ATTENTION_STATES, 'unanswered']);
+      /** Kinds that need you (§4.8.1): the attention states. */
+      const DOCK_ALERT_KINDS = DOCK_ATTENTION_STATES;
       /** Red kinds (§4.8.2): the glyph stays red while any of these is present. */
       const DOCK_RED_KINDS = Object.freeze(['error', 'failing']);
       /** "Waiting for you" kinds (§4.8.3): no colour change, a raise and a hollow node. */
-      const DOCK_WAITING_KINDS = Object.freeze(['approval', 'question', 'interrupted', 'unanswered']);
-      /** Short-line priority (§4.8.1 table): "unanswered" after interrupted, before running. */
-      const DOCK_SHORT_ORDER = Object.freeze([...DOCK_ATTENTION_STATES, 'unanswered', 'running']);
-      /** State priority (§2.7.1, plus "unanswered" from §4.8.1); lower is more important. */
-      const DOCK_RANK = Object.freeze({ error: 1, approval: 2, question: 3, failing: 4, interrupted: 5, unanswered: 6, running: 7, done: 8, idle: 9 });
+      const DOCK_WAITING_KINDS = Object.freeze(['approval', 'question', 'interrupted']);
+      /** Short-line priority (§4.8.1 table): the attention states, then running. */
+      const DOCK_SHORT_ORDER = Object.freeze([...DOCK_ATTENTION_STATES, 'running']);
+      /** State priority (§2.7.1); lower is more important. */
+      const DOCK_RANK = Object.freeze({ error: 1, approval: 2, question: 3, failing: 4, interrupted: 5, running: 7, done: 8, idle: 9 });
 
       const PREFIX_RE = /^Slate\s·\s/;
       const CJK_RE = /[　-鿿＀-￯]/;
@@ -3251,39 +3234,19 @@ function SlateStatusOverlay({
         return out;
       }
 
-      /**
-       * What the dock calls a session: its state when that needs you, `unanswered` when
-       * only the escalation mark does (§4.8.1), otherwise its state.
-       */
+      /** What the dock calls a session: its state (§4.8.1). */
       function dockKind(session) {
-        const state = session?.state;
-        if (dockOwnedFailing(session)) return DOCK_OWNED_FAILING;
-        if (DOCK_ATTENTION_STATES.includes(state)) return state;
-        if (session?.escalated === true) return 'unanswered';
-        return state;
-      }
-
-      /**
-       * 0.2.2 (user 2026-12-05): a `failing` the reminder engine still handles (`failingOwned`,
-       * not escalated) does not need you yet: no red, no count, no dwell. Once it escalates it is
-       * a red `failing` again.
-       */
-      const DOCK_OWNED_FAILING = 'owned-failing';
-      function dockOwnedFailing(session) {
-        return session?.state === 'failing' && session.failingOwned === true && session.escalated !== true;
+        return session?.state;
       }
       function dockCounts(sessions) {
-        const counts = { error: 0, approval: 0, question: 0, failing: 0, interrupted: 0, unanswered: 0, running: 0, done: 0, idle: 0 };
+        const counts = { error: 0, approval: 0, question: 0, failing: 0, interrupted: 0, running: 0, done: 0, idle: 0 };
         for (const session of sessions || []) {
-          if (dockOwnedFailing(session)) continue;
           if (Object.prototype.hasOwnProperty.call(counts, session?.state)) counts[session.state] += 1;
-          // The mark adds a count only where the state does not already need you (no double count).
-          if (dockKind(session) === 'unanswered') counts.unanswered += 1;
         }
         return counts;
       }
 
-      /** Sessions that need you: attention states plus "unanswered". */
+      /** Sessions that need you: the attention states. */
       function dockAttentionTotal(counts) {
         return DOCK_ALERT_KINDS.reduce((sum, kind) => sum + (counts?.[kind] || 0), 0);
       }
@@ -3354,7 +3317,7 @@ function SlateStatusOverlay({
        *
        * - A dwell fires when an attention category's count goes up (which covers a
        *   higher-priority category appearing) or a non-current session goes
-       *   `running → done`. M10: "unanswered" (the escalation mark) is a category too.
+       *   `running → done`.
        * - Counts going down or states clearing update the short line silently.
        * - The first snapshot only records where we are. An event first seen more than
        *   DOCK_FRESH_MS after it happened (reconnect / reload) is recorded silently.
@@ -3398,13 +3361,8 @@ function SlateStatusOverlay({
         return { memo: next, notices, trigger: dockTrigger(t, notices), flash, cleared, motion: dockMotionEvent({ notices, flash, cleared }) };
       }
 
-      /**
-       * When the change behind `kind` happened. The escalation mark carries no time of
-       * its own in the snapshot (§5.3); `escalatedAt` is used when the Host sends one,
-       * otherwise a live change of the mark counts as fresh.
-       */
+      /** When the change behind a session's kind happened. */
       function dockEventTime(session, kind, now) {
-        if (kind === 'unanswered') return session.escalatedAt ? toTime(session.escalatedAt) || now : now;
         return dockStateTime(session) || now;
       }
 
@@ -3423,8 +3381,6 @@ function SlateStatusOverlay({
             const session = byId.get(id);
             // Gone from the list (archived) while the dock was watching.
             if (!session) return true;
-            // The mark was lifted while the state stayed put: a live change (no time on the mark).
-            if (kind === 'unanswered' && session.state === memo.states.get(id)) return true;
             if (now - (dockStateTime(session) || now) <= DOCK_FRESH_MS) return true;
           }
         }
@@ -3460,7 +3416,7 @@ function SlateStatusOverlay({
         const byId = new Map((others || []).map((session) => [session.id, session]));
         return (trigger.members || []).every((member) => {
           const session = byId.get(member.sessionId);
-          if (!session || dockOwnedFailing(session)) return false;
+          if (!session) return false;
           return session.state === member.kind || dockKind(session) === member.kind;
         });
       }
@@ -3664,6 +3620,28 @@ function SlateStatusOverlay({
         }
         return f;
       }
+
+      /** ④ 边聊边记: ledger sequence of the current session's project (null when unknown). */
+      /**
+       * 0.3.2 ① 带着进度开新对话: the current chat's context is high (Strata only). The snapshot
+       * carries `ratio` on a session only when Strata is present, the session is live and the ratio
+       * passed the shown line, so its presence is the whole signal.
+       */
+      function dockContextHigh(snapshot, currentSessionId) {
+        if (!snapshot || !currentSessionId) return false;
+        const sessions = Array.isArray(snapshot.sessions) ? snapshot.sessions : [];
+        const cur = sessions.find((s) => s && s.id === currentSessionId);
+        return Boolean(cur && typeof cur.ratio === 'number' && Number.isFinite(cur.ratio));
+      }
+      function dockLedgerSeq(snapshot, currentSessionId) {
+        if (!snapshot || !currentSessionId) return null;
+        const sessions = Array.isArray(snapshot.sessions) ? snapshot.sessions : [];
+        const cur = sessions.find((s) => s && s.id === currentSessionId);
+        if (!cur || !cur.projectId) return null;
+        const projects = Array.isArray(snapshot.projects) ? snapshot.projects : [];
+        const p = projects.find((x) => x && x.projectId === cur.projectId);
+        return p && Number.isInteger(p.ledgerSeq) ? p.ledgerSeq : null;
+      }
       /* Composer Dock UI (SPEC §4.8) and the S1 glyph (§4.10).
        *
        * Client-only script fragment. scripts/build.mjs places it, together with
@@ -3679,6 +3657,18 @@ function SlateStatusOverlay({
       const DOCK_PKG = '@lightcheng/dsh-slate';
       const DOCK_SLOT_ID = 'dsh-slate-status';
       const DOCK_LOCALE_NS = 'dsh-slate.dock';
+
+      /** One empty paragraph: what DSH's Lexical composer holds when it is empty. */
+      const LEXICAL_EMPTY_STATE = JSON.stringify({
+        root: {
+          children: [{ children: [], direction: null, format: '', indent: 0, type: 'paragraph', version: 1 }],
+          direction: null,
+          format: '',
+          indent: 0,
+          type: 'root',
+          version: 1,
+        },
+      });
 
       /**
        * Window-wide "recent" list for the hover card (§4.8): newest first, ≤ 5,
@@ -3894,6 +3884,8 @@ function SlateStatusOverlay({
         const [recapExpanded, setRecapExpanded] = React.useState(false);
         const [recapAwayMinutes, setRecapAwayMinutes] = React.useState(0);
         const [recapData, setRecapData] = React.useState({ now: '', next: '' });
+        const [ledgerPulseUntil, setLedgerPulseUntil] = React.useState(0);
+        const ledgerSeqRef = React.useRef(null);
         const hovered = React.useRef(false);
         const memo = React.useRef(null);
         const seenSnapshot = React.useRef(null);
@@ -3962,6 +3954,34 @@ function SlateStatusOverlay({
           const clearEditor = (el) => {
             if (!el) return;
             if (el.isContentEditable) {
+              // Rich editors (ProseMirror / Lexical) keep their own document state: writing textContent
+              // is undone on their next render, so delete through the selection, which they observe.
+              // DSH's composer is Lexical: replace its state with one empty paragraph through the editor
+              // instance, so the host's own composer state follows.
+              const lex = el.__lexicalEditor;
+              if (lex && typeof lex.parseEditorState === 'function' && typeof lex.setEditorState === 'function') {
+                try {
+                  lex.setEditorState(lex.parseEditorState(LEXICAL_EMPTY_STATE));
+                  return; // Lexical reconciles the DOM on its own schedule.
+                } catch {
+                  // Fall through to the selection path.
+                }
+              }
+              let ok = false;
+              try {
+                el.focus();
+                const sel = window.getSelection?.();
+                if (sel) {
+                  const range = document.createRange();
+                  range.selectNodeContents(el);
+                  sel.removeAllRanges();
+                  sel.addRange(range);
+                  ok = document.execCommand?.('delete', false) === true;
+                }
+              } catch {
+                ok = false;
+              }
+              if (ok && !readEditorText(el).trim()) return; // execCommand already fired the input event.
               el.textContent = '';
             } else {
               const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
@@ -4004,8 +4024,23 @@ function SlateStatusOverlay({
           };
         }, [loadAndShowRecap]);
 
+        // ④ 边聊边记: the ledger of this session's project changed in the background -> brief "+1" on the icon.
+        const ledgerSeqNow = dockLedgerSeq(feedState.snapshot, sessionId || null);
+        const contextHigh = dockContextHigh(feedState.snapshot, sessionId || null);
+        React.useEffect(() => {
+          const prev = ledgerSeqRef.current;
+          ledgerSeqRef.current = ledgerSeqNow;
+          if (prev === null || ledgerSeqNow === null || ledgerSeqNow <= prev) return undefined;
+          const until = Date.now() + 2400;
+          setLedgerPulseUntil(until);
+          const timer = setTimeout(() => setLedgerPulseUntil(0), 2420);
+          return () => clearTimeout(timer);
+        }, [ledgerSeqNow]);
+
         // Another session in this composer: start over silently.
         React.useEffect(() => {
+          ledgerSeqRef.current = null;
+          setLedgerPulseUntil(0);
           memo.current = null;
           seenSnapshot.current = null;
           setDwell(null);
@@ -4109,10 +4144,15 @@ function SlateStatusOverlay({
               'data-state': view.state,
               'data-dwell': view.dwelling ? 'true' : undefined,
               'data-details': view.details ? 'true' : undefined,
+              'data-context-high': contextHigh ? 'true' : undefined,
+              ...(contextHigh ? { title: t('dock.contextHigh') } : {}),
             },
             h(SlateDockGlyph, { tone: view.tone, hollow: view.hollow, sweep: view.sweep, motion, reduced }),
             // Keyed by the text so the swap back to the short line fades in (not under reduce-motion).
-            h('span', { key: view.label, className: 'slate-dock-text', 'aria-hidden': 'true' }, view.label)
+            h('span', { key: view.label, className: 'slate-dock-text', 'aria-hidden': 'true' }, view.label),
+            ledgerPulseUntil > now && !overlayOpen
+              ? h('span', { className: 'slate-dock-plus', 'data-slate-ledger-pulse': 'true', 'aria-hidden': 'true' }, '+1')
+              : null
           ),
           h('span', { className: 'slate-sr', role: 'status', 'aria-live': 'polite' }, announce),
           !overlayOpen && typeof SlateRecapCapsule === 'function'
@@ -4211,53 +4251,25 @@ function SlateStatusOverlay({
       const SETTINGS_ENTRY_ID = 'dsh-slate';
       const SETTINGS_LOCALE_NS = 'dsh-slate.settings';
 
-      const SETTINGS_REFRESH_CHOICES = REFRESH_SECONDS_CHOICES;
-      const SETTINGS_RECENT_CHOICES = RECENT_DONE_HOURS_CHOICES;
-      const SETTINGS_LEARN_FREQUENCIES = typeof LEARN_FREQUENCIES !== 'undefined' ? LEARN_FREQUENCIES : Object.freeze(['daily', '3days', 'weekly', 'manual']);
-      const SETTINGS_LEARN_MODEL_MODES = typeof LEARN_MODEL_MODES !== 'undefined' ? LEARN_MODEL_MODES : Object.freeze(['auto', 'default', 'custom']);
-      const SETTINGS_LEARN_DEFAULTS = Object.freeze({
-        learnEnabled: false,
-        learnModelMode: 'auto',
-        learnDecisionBaseUrl: '',
-        learnDecisionModel: '',
-        learnDecisionApiKey: '',
-        learnFrequency: 'daily',
-        learnDisableApplied: false,
-      });
-      const SETTINGS_LEARN_KEYS = Object.freeze([
-        'learnEnabled',
-        'learnModelMode',
-        'learnDecisionBaseUrl',
-        'learnDecisionModel',
-        'learnDecisionApiKey',
-        'learnFrequency',
-        'learnDisableApplied',
-      ]);
+      /** 决策模型 (the model 边聊边记 uses): a custom endpoint; empty fields are `unset`. */
+      const SETTINGS_DECISION_KEYS = DECISION_MODEL_KEYS;
 
-      function settingsResolveLearnDraft(raw) {
+      function settingsResolveDecisionDraft(raw) {
         const input = unwrapConfig(raw);
-        return {
-          learnEnabled: typeof input.learnEnabled === 'boolean' ? input.learnEnabled : SETTINGS_LEARN_DEFAULTS.learnEnabled,
-          learnModelMode: SETTINGS_LEARN_MODEL_MODES.includes(input.learnModelMode) ? input.learnModelMode : SETTINGS_LEARN_DEFAULTS.learnModelMode,
-          learnDecisionBaseUrl: typeof input.learnDecisionBaseUrl === 'string' ? input.learnDecisionBaseUrl.trim() : '',
-          learnDecisionModel: typeof input.learnDecisionModel === 'string' ? input.learnDecisionModel.trim() : '',
-          learnDecisionApiKey: typeof input.learnDecisionApiKey === 'string' ? input.learnDecisionApiKey.trim() : '',
-          learnFrequency: SETTINGS_LEARN_FREQUENCIES.includes(input.learnFrequency) ? input.learnFrequency : SETTINGS_LEARN_DEFAULTS.learnFrequency,
-          learnDisableApplied: typeof input.learnDisableApplied === 'boolean' ? input.learnDisableApplied : SETTINGS_LEARN_DEFAULTS.learnDisableApplied,
-        };
+        const out = {};
+        for (const key of SETTINGS_DECISION_KEYS) out[key] = typeof input[key] === 'string' ? input[key].trim() : '';
+        return out;
       }
 
-      function settingsLearnSaveOps(draft, initial) {
+      function settingsDecisionSaveOps(draft, initial) {
         const ops = [];
-        for (const key of SETTINGS_LEARN_KEYS) {
-          if (draft[key] === initial[key]) continue;
-          ops.push(draft[key] === SETTINGS_LEARN_DEFAULTS[key] ? { op: 'unset', path: [key] } : { op: 'set', path: [key], value: draft[key] });
+        for (const key of SETTINGS_DECISION_KEYS) {
+          const next = typeof draft[key] === 'string' ? draft[key].trim() : '';
+          const prev = typeof initial[key] === 'string' ? initial[key].trim() : '';
+          if (next === prev) continue;
+          ops.push(next ? { op: 'set', path: [key], value: next } : { op: 'unset', path: [key] });
         }
         return ops;
-      }
-
-      function settingsLearnResetOps() {
-        return SETTINGS_LEARN_KEYS.map((key) => ({ op: 'unset', path: [key] }));
       }
 
       function settingsDedupeOps(ops) {
@@ -4269,220 +4281,22 @@ function SlateStatusOverlay({
         return [...map.values()];
       }
 
-      function settingsFormatTokens(n) {
-        if (typeof sbFormatTokenCount === 'function') return sbFormatTokenCount(n);
-        const num = Number(n);
-        if (!Number.isFinite(num) || num <= 0) return '0';
-        if (num < 1000) return String(Math.round(num));
-        if (num < 1_000_000) {
-          if (num >= 999_500) return '1M';
-          if (num >= 10_000 || num % 1000 === 0) return `${Math.round(num / 1000)}k`;
-          return `${Number((num / 1000).toFixed(1))}k`;
-        }
-        return `${Number((num / 1_000_000).toFixed(1))}M`;
+      /** "现在用：…" line of 决策模型 from the Host's model environment (custom → DSH decision → default). */
+      function settingsDecisionUsing(modelEnv, t) {
+        const source = modelEnv?.activeSource;
+        const model = modelEnv?.activeModel?.name || modelEnv?.activeModel?.model || '';
+        if (source === 'custom-decision' && model) return { kind: 'custom', text: t('settings.decision.using.custom', { model }) };
+        if (source === 'host-decision' && model) return { kind: 'host', text: t('settings.decision.using.host', { model }) };
+        if (source === 'host-default' && model) return { kind: 'default', text: t('settings.decision.using.default', { model }) };
+        return { kind: 'none', text: t('settings.decision.using.none') };
       }
 
-      function settingsFormatRunTime(t, at) {
-        if (!at) return '';
-        if (typeof sbFormatClock === 'function') return sbFormatClock(at);
-        const ms = typeof at === 'number' ? at : Date.parse(at);
-        if (!Number.isFinite(ms)) return '';
-        const d = new Date(ms);
-        const pad = (x) => String(x).padStart(2, '0');
-        return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-      }
-
-      function settingsFormatCommandMatch(match) {
-        if (!match || typeof match !== 'object') return '';
-        const parts = [];
-        if (typeof match.exe === 'string' && match.exe) parts.push(match.exe);
-        if (Array.isArray(match.args) && match.args.length) parts.push(...match.args.map(String));
-        if (typeof match.script === 'string' && match.script) parts.push(match.script);
-        if (typeof match.path === 'string' && match.path) parts.push(match.path);
-        return parts.join(' ').trim();
-      }
-
-      function settingsHumanGlobTarget(globs, t) {
-        const tr = typeof t === 'function' ? t : (k) => k;
-        const list = Array.isArray(globs) ? globs.map((g) => String(g || '').trim()).filter(Boolean) : [];
-        if (!list.length) return tr('settings.learn.target.files');
-        const formatOne = (raw) => {
-          const g = raw.replace(/^\.\//, '');
-          if (g.endsWith('/**') && !g.slice(0, -3).includes('*')) return tr('settings.learn.target.folder', { name: g.slice(0, -3) });
-          if (g.endsWith('/*') && !g.slice(0, -2).includes('*')) return tr('settings.learn.target.folder', { name: g.slice(0, -2) });
-          const extOnly = g.match(/^(?:\*\*\/)?\*(\.[A-Za-z0-9_-]+)$/);
-          if (extOnly) return tr('settings.learn.target.ext', { ext: extOnly[1] });
-          const dirExt = g.match(/^([^*?{}]+)\/\*(\.[A-Za-z0-9_-]+)$/);
-          if (dirExt) return tr('settings.learn.target.dirExt', { dir: dirExt[1], ext: dirExt[2] });
-          return g.replace(/\/\*\*$/, '').replace(/\/\*$/, '');
-        };
-        return list.map(formatOne).join(tr('settings.typesJoin'));
-      }
-
-      function settingsRuleSummary(rule, t) {
-        if (typeof sbRuleSummaryText === 'function') return sbRuleSummaryText(rule, t);
-        if (!rule || typeof rule !== 'object') return '';
-        const tr = typeof t === 'function' ? t : (k) => k;
-        const type = rule.type;
-        const match = rule.match && typeof rule.match === 'object' ? rule.match : {};
-        const effect = rule.effect && typeof rule.effect === 'object' ? rule.effect : {};
-        if (type === 'pathClass') {
-          const glob = Array.isArray(match.glob) ? match.glob.join(', ') : '';
-          if (effect.class === 'ignore' || effect.class === 'doc' || effect.class === 'code') return tr(`project.rules.type.pathClass.${effect.class}`, { glob });
-          return tr('project.rules.type.pathClass', { glob, cls: String(effect.class || '') });
-        }
-        if (type === 'verifyCommand') {
-          const cmd = settingsFormatCommandMatch(match);
-          if (effect.tier === 'A' || effect.tier === 'B' || effect.tier === 'none') return tr(`project.rules.type.verifyCommand.${effect.tier}`, { cmd });
-          return tr('project.rules.type.verifyCommand', { cmd, tier: String(effect.tier || '') });
-        }
-        if (type === 'probeCommand') return tr('project.rules.type.probeCommand', { cmd: settingsFormatCommandMatch(match) });
-        if (type === 'runnerCoverage') {
-          const runner = typeof match.runner === 'string' ? match.runner : '';
-          const covers = Array.isArray(effect.covers) ? effect.covers.join(', ') : '';
-          return tr('project.rules.type.runnerCoverage', { runner, covers });
-        }
-        if (type === 'fileDependency') {
-          const from = Array.isArray(match.from) ? match.from.join(', ') : '';
-          const readBy = Array.isArray(effect.readBy) ? effect.readBy.join(', ') : '';
-          return tr('project.rules.type.fileDependency', { from, readBy });
-        }
-        if (type === 'projectMode') {
-          if (effect.mode === 'general' || effect.mode === 'code') return tr(`project.rules.type.projectMode.${effect.mode}`);
-          const mode = effect.mode === 'general' ? tr('project.mode.general') : tr('project.mode.code');
-          return tr('project.rules.type.projectMode', { mode });
-        }
-        return String(rule.label || rule.note || rule.id || '');
-      }
-
-      function settingsLearnPlainText(item, t) {
-        if (typeof sbLearnPlainText === 'function') return sbLearnPlainText(item, t);
-        if (!item || typeof item !== 'object') return '';
-        const tr = typeof t === 'function' ? t : (k) => k;
-        const rule = item.rule && typeof item.rule === 'object' ? item.rule : item;
-        const isGlobal = item.scope === 'global' || rule.scope === 'global';
-        const scopeName = isGlobal ? '' : (typeof item.projectName === 'string' && item.projectName.trim() ? item.projectName.trim() : (typeof item.projectId === 'string' && item.projectId.trim() ? item.projectId.trim() : tr('sidebar.project.unassigned')));
-        const scopeKey = isGlobal ? 'global' : 'project';
-        const type = rule.type;
-        const match = rule.match && typeof rule.match === 'object' ? rule.match : {};
-        const effect = rule.effect && typeof rule.effect === 'object' ? rule.effect : {};
-        if (type === 'pathClass') {
-          const target = settingsHumanGlobTarget(match.glob, tr);
-          const cls = effect.class === 'ignore' || effect.class === 'doc' || effect.class === 'code' ? effect.class : 'ignore';
-          return tr(`settings.learn.plain.pathClass.${cls}.${scopeKey}`, { scope: scopeName, target });
-        }
-        if (type === 'verifyCommand') {
-          const cmd = settingsFormatCommandMatch(match);
-          const tier = effect.tier === 'A' || effect.tier === 'B' || effect.tier === 'none' ? effect.tier : 'none';
-          return tr(`settings.learn.plain.verifyCommand.${tier}.${scopeKey}`, { scope: scopeName, cmd });
-        }
-        if (type === 'probeCommand') return tr(`settings.learn.plain.probeCommand.${scopeKey}`, { scope: scopeName, cmd: settingsFormatCommandMatch(match) });
-        if (type === 'runnerCoverage') {
-          const runner = typeof match.runner === 'string' ? match.runner : '';
-          const target = settingsHumanGlobTarget(effect.covers, tr);
-          return tr(`settings.learn.plain.runnerCoverage.${scopeKey}`, { scope: scopeName, runner, target });
-        }
-        if (type === 'fileDependency') {
-          const target = settingsHumanGlobTarget(match.from, tr);
-          const readBy = Array.isArray(effect.readBy) ? effect.readBy.join(', ') : '';
-          return tr(`settings.learn.plain.fileDependency.${scopeKey}`, { scope: scopeName, target, readBy });
-        }
-        if (type === 'projectMode') {
-          const mode = effect.mode === 'general' ? 'general' : 'code';
-          return tr(`settings.learn.plain.projectMode.${mode}`, { scope: scopeName });
-        }
-        return settingsRuleSummary(rule, tr);
-      }
-
-      function settingsLearnTechExpr(item) {
-        const rule = item?.rule && typeof item.rule === 'object' ? item.rule : item;
-        if (typeof sbRuleTechDetail === 'function') return sbRuleTechDetail(rule);
-        if (!rule || typeof rule !== 'object') return '';
-        const type = rule.type || '';
-        const match = rule.match && typeof rule.match === 'object' ? rule.match : {};
-        const effect = rule.effect && typeof rule.effect === 'object' ? rule.effect : {};
-        if (type === 'pathClass') return `pathClass(${Array.isArray(match.glob) ? match.glob.join(', ') : ''}) → ${effect.class || ''}`;
-        if (type === 'verifyCommand') return `verifyCommand(${settingsFormatCommandMatch(match)}) → ${effect.tier || ''}`;
-        if (type === 'probeCommand') return `probeCommand(${settingsFormatCommandMatch(match)}) → probe`;
-        if (type === 'runnerCoverage') return `runnerCoverage(${match.runner || ''}) → ${Array.isArray(effect.covers) ? effect.covers.join(', ') : ''}`;
-        if (type === 'fileDependency') return `fileDependency(${Array.isArray(match.from) ? match.from.join(', ') : ''}) → ${Array.isArray(effect.readBy) ? effect.readBy.join(', ') : ''}`;
-        if (type === 'projectMode') return `projectMode → ${effect.mode || ''}`;
-        return String(rule.id || '');
-      }
-
-      function settingsLearnScopeLabel(item, t) {
-        if (item?.scope === 'global') return t('settings.learn.scopeGlobal');
-        const name = typeof item?.projectName === 'string' ? item.projectName.trim() : '';
-        if (name) return name;
-        const pid = typeof item?.projectId === 'string' ? item.projectId.trim() : '';
-        return pid || t('sidebar.project.unassigned');
-      }
-
-      function settingsLearnReasonText(item) {
-        const raw = item?.reason || item?.note || item?.rule?.note || item?.rule?.source?.reason || item?.source?.reason || '';
-        return typeof raw === 'string' ? raw.trim() : '';
-      }
-
-      const SETTINGS_LEARN_ERROR_CODES = new Set([
-        'MAX_TOKENS',
-        'TIMEOUT',
-        'BAD_JSON',
-        'ABORTED',
-        'NO_MODEL',
-        'NO_SERVICE',
-        'MONTHLY_CAP',
-        'TOKEN_CAP',
-        'LLM_FAILED',
-        'INSECURE_URL',
-      ]);
-
-      function settingsFormatLearnError(t, errorCode, fallbackMessage) {
-        let code = typeof errorCode === 'string' ? errorCode.trim() : '';
-        const raw = typeof fallbackMessage === 'string' ? fallbackMessage.trim() : '';
-        if (!code && raw) {
-          if (raw === 'monthly-cap-reached') code = 'MONTHLY_CAP';
-          else if (raw === 'token-cap-reached') code = 'TOKEN_CAP';
-          else if (/max tokens/i.test(raw)) code = 'MAX_TOKENS';
-        }
-        if (code && SETTINGS_LEARN_ERROR_CODES.has(code)) {
-          return t(`settings.learn.err.${code}`);
-        }
-        return raw || t('settings.learn.err.LLM_FAILED');
-      }
       /**
        * Hot reload (§4.9.3) was verified on a real Host in M4 (scripts/dock-ui-test.mjs):
        * a saved value reaches the next snapshot without a restart. Flip to true only
        * if that check fails, so the page says "takes effect after restarting DSH".
        */
       const SETTINGS_NEEDS_RESTART = false;
-
-      function SlateSegments({ label, value, choices, labelOf, onChange, disabled }) {
-        return h(
-          'div',
-          { className: 'slate-field' },
-          h('span', { className: 'slate-label' }, label),
-          h(
-            'div',
-            { className: 'slate-segments', role: 'radiogroup', 'aria-label': label, style: { '--slate-segments': choices.length } },
-            choices.map((choice) =>
-              h(
-                'button',
-                {
-                  key: String(choice),
-                  type: 'button',
-                  role: 'radio',
-                  'aria-checked': value === choice,
-                  className: 'slate-segment',
-                  'data-active': value === choice ? 'true' : 'false',
-                  disabled,
-                  onClick: () => onChange(choice),
-                },
-                labelOf(choice)
-              )
-            )
-          )
-        );
-      }
 
       function SlateToggle({ label, hint, checked, onChange, disabled }) {
         return h(
@@ -4498,1749 +4312,160 @@ function SlateStatusOverlay({
       }
 
       /**
-       * A whole-number field (active-level waking, user 2026-12-03). The typed text stays local
-       * until it is a whole number inside the range; leaving the field puts back the saved value.
+       * 「边聊边记」 card (0.3.2): only two items. The switch is a Slate preference shared with the
+       * overlay and applies at once; 决策模型 fields are saved with the save bar.
        */
-      function SlateNumber({ label, value, unit, parse, onChange, disabled, testid }) {
-        const [text, setText] = React.useState(String(value));
-        React.useEffect(() => setText(String(value)), [value]);
-        return h(
-          'label',
-          { className: 'slate-number' },
-          label ? h('span', { className: 'slate-number-label' }, label) : null,
-          h('input', {
-            type: 'number',
-            inputMode: 'numeric',
-            className: 'slate-number-input',
-            'data-slate-number': testid,
-            value: text,
-            disabled,
-            onChange: (e) => {
-              const next = e.target.value;
-              setText(next);
-              const n = parse(next);
-              if (n !== null) onChange(n);
-            },
-            onBlur: () => setText(String(value)),
-          }),
-          unit ? h('span', { className: 'slate-number-unit' }, unit) : null
-        );
-      }
-
-      /**
-       * Active level only (user 2026-12-03): the token warning, the spacing between two wakes and
-       * the wakes per session. Not drawn for Light / Standard.
-       */
-      function SlateWakeFields({ t, rdraft, setR, disabled }) {
-        const num = (key, testid) =>
-          h(SlateNumber, {
-            testid,
-            value: rdraft[key],
-            parse: (text) => remindWakeNumber(key, text),
-            onChange: (n) => setR({ ...rdraft, [key]: n }),
-            disabled,
-          });
-        return h(
-          'div',
-          { className: 'slate-wake', 'data-slate-wake': 'true' },
-          h('p', { className: 'slate-wake-warn', 'data-slate-wake-warn': 'true' }, t('settings.wake.warn')),
-          h(
-            'div',
-            { className: 'slate-wake-row' },
-            h('span', { className: 'slate-label' }, t('settings.wake.spacing')),
-            h(
-              'div',
-              { className: 'slate-wake-lines' },
-              // One sentence with three numbers (user 2026-12-03): step 0 keeps the gap fixed.
-              h(
-                'div',
-                { className: 'slate-inline slate-wake-sentence', 'data-slate-wake-spacing': 'true' },
-                h('span', null, t('settings.wake.first')),
-                num('remindWakeFirstMinutes', 'first'),
-                h('span', null, t('settings.wake.then')),
-                num('remindWakeStepMinutes', 'step'),
-                h('span', null, t('settings.wake.upTo')),
-                num('remindWakeMaxHours', 'hours'),
-                h('span', null, t('settings.wake.hours'))
-              ),
-              // Right under the spacing, in the same group (user 2026-12-03): one sentence, so it
-              // does not read as a second "at most" beside the per-problem limit.
-              h(
-                'div',
-                { className: 'slate-inline slate-wake-sentence', 'data-slate-wake-max': 'true' },
-                h('span', null, t('settings.wake.max')),
-                h(SlateNumber, {
-                  testid: 'max',
-                  value: rdraft.remindWakeMax,
-                  unit: t('settings.wake.maxUnit'),
-                  parse: (text) => remindWakeNumber('remindWakeMax', text),
-                  onChange: (n) => setR({ ...rdraft, remindWakeMax: n }),
-                  disabled,
-                })
-              )
-            )
-          )
-        );
-      }
-
-      const SETTINGS_STEP_EASE = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
-
-      /**
-       * Reminder level bar (§4.9.4): a radiogroup of four stops on one rail. The fill
-       * walks from the old stop to the new one in 340 + 180 × stops crossed ms (cubic
-       * ease-in-out) trailing a few 2px grains; on arrival the current stop shows its
-       * small hollow centre and halo. Reduced motion jumps straight there, no grains.
-       */
-      function SlateLevelBar({ t, value, onChange, disabled, reduced, label }) {
-        const index = Math.max(0, REMIND_LEVELS.indexOf(value));
-        const last = REMIND_LEVELS.length - 1;
-        const [frac, setFrac] = React.useState(index / last);
-        // The stop the fill last reached; only that stop is drawn as current (no flash before the walk).
-        const [arrivedAt, setArrivedAt] = React.useState(index);
-        const fracRef = React.useRef(index / last);
-        const anim = React.useRef(0);
-        const grains = React.useRef(null);
-        const buttons = React.useRef([]);
-        const focusAfter = React.useRef(false);
-
-        React.useEffect(() => {
-          const from = fracRef.current;
-          const to = index / last;
-          if (anim.current) cancelAnimationFrame(anim.current);
-          anim.current = 0;
-          if (reduced || from === to || typeof requestAnimationFrame !== 'function') {
-            fracRef.current = to;
-            setFrac(to);
-            setArrivedAt(index);
-          } else {
-            const duration = 340 + 180 * Math.round(Math.abs(to - from) * last);
-            const dir = to > from ? 1 : -1;
-            let start = 0;
-            let lastGrain = 0;
-            setArrivedAt(-1);
-            const frame = (now) => {
-              if (!start) start = now;
-              const k = Math.min(1, (now - start) / duration);
-              const f = from + (to - from) * SETTINGS_STEP_EASE(k);
-              fracRef.current = f;
-              setFrac(f);
-              if (k < 1) {
-                if (now - lastGrain > 150) {
-                  lastGrain = now;
-                  settingsSpawnGrain(grains.current, f, dir);
-                }
-                anim.current = requestAnimationFrame(frame);
-              } else {
-                anim.current = 0;
-                setArrivedAt(index);
-              }
-            };
-            anim.current = requestAnimationFrame(frame);
-          }
-          if (focusAfter.current) {
-            focusAfter.current = false;
-            buttons.current[index]?.focus?.();
-          }
-          return undefined;
-        }, [index, reduced]);
-        React.useEffect(() => () => {
-          if (anim.current) cancelAnimationFrame(anim.current);
-        }, []);
-
-        const pick = (i, focus = false) => {
-          if (disabled) return;
-          const next = Math.max(0, Math.min(last, i));
-          focusAfter.current = focus;
-          onChange(REMIND_LEVELS[next]);
-        };
-        const onKeyDown = (event) => {
-          const keys = { ArrowLeft: index - 1, ArrowDown: index - 1, ArrowRight: index + 1, ArrowUp: index + 1, Home: 0, End: last };
-          if (!(event.key in keys)) return;
-          event.preventDefault();
-          pick(keys[event.key], true);
-        };
-
-        return h(
-          'div',
-          { className: 'slate-steps', role: 'radiogroup', 'aria-label': label, 'aria-disabled': disabled ? 'true' : undefined, 'data-slate-level': value, onKeyDown },
-          h(
-            'div',
-            { className: 'slate-steps-inner' },
-            h('span', { className: 'slate-steps-rail', 'aria-hidden': 'true' }),
-            h('span', { className: 'slate-steps-fill', 'aria-hidden': 'true', style: { transform: `scaleX(${frac.toFixed(4)})` } }),
-            h('span', { className: 'slate-steps-grains', 'aria-hidden': 'true', ref: grains }),
-            REMIND_LEVELS.map((level, i) => {
-              const pos = i / last;
-              const st = i === index && arrivedAt === index ? 'current' : i !== index && pos <= frac + 1e-4 ? 'done' : 'todo';
-              return h(
-                'button',
-                {
-                  key: level,
-                  ref: (el) => {
-                    buttons.current[i] = el;
-                  },
-                  type: 'button',
-                  role: 'radio',
-                  className: 'slate-step',
-                  'aria-checked': i === index,
-                  tabIndex: i === index ? 0 : -1,
-                  'data-st': st,
-                  'data-level': level,
-                  disabled,
-                  style: { left: `${pos * 100}%` },
-                  onClick: () => pick(i),
-                },
-                h('span', { className: 'slate-step-dot', 'aria-hidden': 'true' }, h('span', { className: 'slate-step-check' }), h('span', { className: 'slate-step-inner' })),
-                h(
-                  'span',
-                  { className: 'slate-step-name' },
-                  h('span', null, t(`settings.level.${level}`)),
-                  level === REMIND_DEFAULTS.remindLevel ? h('span', { className: 'slate-step-default' }, t('settings.level.default')) : null
-                )
-              );
-            })
-          )
-        );
-      }
-
-      /** One 2px grain at the end of the moving fill, fading out in 380–640 ms (Web Animations, no React). */
-      function settingsSpawnGrain(container, frac, dir) {
-        if (!container || typeof container.animate !== 'function' || typeof document === 'undefined') return;
-        const grain = document.createElement('span');
-        grain.className = 'slate-steps-grain';
-        grain.style.left = `${(frac * 100).toFixed(3)}%`;
-        grain.style.top = `${(8 + (Math.random() - 0.5) * 8).toFixed(1)}px`;
-        container.appendChild(grain);
-        const dx = -dir * (6 + Math.random() * 14);
-        const dy = (Math.random() - 0.5) * 8;
-        const run = grain.animate(
-          [
-            { transform: 'translate(0, 0) scale(1)', opacity: 0.9 },
-            { transform: `translate(${dx.toFixed(1)}px, ${dy.toFixed(1)}px) scale(.4)`, opacity: 0 },
-          ],
-          { duration: 380 + Math.random() * 260, easing: 'ease-out' }
-        );
-        run.onfinish = () => grain.remove();
-      }
-
-      /** "Remind the model" card (§4.9.2, first card). */
-      function SlateRemindCard({ t, rdraft, setR, writable, reduced, hasRelay, envLevel, notLoaded }) {
-        const [open, setOpen] = React.useState(false);
-        const locked = !writable || Boolean(envLevel);
-        const off = !rdraft.remindEnabled;
-        const shown = envLevel ? { ...rdraft, remindLevel: envLevel, overrides: { types: {} } } : rdraft;
-        const line = remindLevelLine(t, shown, { hasRelay });
-        const eff = remindEffective(rdraft);
-        const custom = remindIsCustom(rdraft);
-        const kinds = remindVisibleKinds(hasRelay);
-        const bodyDisabled = locked || off;
-        return h(
-          'section',
-          { className: 'slate-card', 'data-slate-remind': 'true', 'data-off': off ? 'true' : undefined },
-          h(
-            'div',
-            { className: 'slate-card-head' },
-            h('h4', { className: 'slate-card-title' }, t('settings.card.remind')),
-            h(SlateSwitch, { label: t('settings.card.remind'), checked: rdraft.remindEnabled, disabled: !writable, onChange: (on) => setR({ ...rdraft, remindEnabled: on }) })
-          ),
-          h(
-            'div',
-            { className: 'slate-field' },
-            h('span', { className: 'slate-label' }, t('settings.remindLevel')),
-            h(SlateLevelBar, { t, label: t('settings.remindLevel'), value: shown.remindLevel, disabled: bodyDisabled, reduced, onChange: (level) => setR(remindSetLevel(rdraft, level)) }),
-            h(
-              'p',
-              { className: 'slate-level-line', 'data-slate-level-line': 'true' },
-              h('b', null, line.name),
-              line.base ? h('span', { className: 'slate-level-base' }, line.base) : null,
-              t('settings.levelDesc.sep'),
-              line.body
-            ),
-            envLevel ? h('p', { className: 'slate-hint', 'data-slate-env': 'true' }, t('remind.envOverride')) : null,
-            // The Host did not mount the reminder hooks (`capabilities.remind === false`): the card stays
-            // editable; the change applies after DSH restarts.
-            notLoaded ? h('p', { className: 'slate-hint', 'data-slate-remind-unloaded': 'true' }, t('settings.remindNotLoaded')) : null
-          ),
-          remindShowsWake(shown) ? h(SlateWakeFields, { t, rdraft, setR, disabled: bodyDisabled }) : null,
-          h('p', { className: 'slate-hint' }, t('settings.remindHint')),
-          h(
-            'div',
-            { className: 'slate-custom' },
-            h(
-              'button',
-              { type: 'button', className: 'slate-disclosure', 'aria-expanded': open, 'data-slate-custom-toggle': 'true', onClick: () => setOpen(!open) },
-              h('span', { className: 'slate-disclosure-mark', 'aria-hidden': 'true' }),
-              t('settings.custom')
-            ),
-            open
-              ? h(
-                  'div',
-                  { className: 'slate-custom-body', 'data-slate-custom': 'true' },
-                  rdraft.remindLevel === 'off'
-                    ? h('p', { className: 'slate-hint' }, t('settings.customOffHint'))
-                    : [
-                        ...kinds.map((kind) =>
-                          h(SlateToggle, {
-                            key: kind,
-                            label: t(`settings.kind.${kind}`),
-                            hint: t(`settings.kindHint.${kind}`),
-                            checked: eff.types[kind],
-                            disabled: bodyDisabled,
-                            onChange: (on) => setR(remindSetType(rdraft, kind, on)),
-                          })
-                        ),
-                        h(SlateSegments, {
-                          key: 'loop',
-                          label: t('settings.loopThreshold'),
-                          value: eff.loopThreshold,
-                          choices: REMIND_LOOP_THRESHOLD_CHOICES,
-                          labelOf: (n) => t(n === 1 ? 'settings.timesOne' : 'settings.times', { n }),
-                          onChange: (n) => setR(remindSetNumber(rdraft, 'loopThreshold', n)),
-                          disabled: bodyDisabled,
-                        }),
-                        h(SlateSegments, {
-                          key: 'max',
-                          label: t('settings.maxRepeats'),
-                          value: eff.maxRepeats,
-                          choices: REMIND_MAX_REPEATS_CHOICES,
-                          labelOf: (n) => t(n === 1 ? 'settings.timesOne' : 'settings.times', { n }),
-                          onChange: (n) => setR(remindSetNumber(rdraft, 'maxRepeats', n)),
-                          disabled: bodyDisabled,
-                        }),
-                        custom
-                          ? h(
-                              'button',
-                              { key: 'back', type: 'button', className: 'slate-text-button', 'data-slate-back-to-preset': 'true', disabled: bodyDisabled, onClick: () => setR(remindSetLevel(rdraft, rdraft.remindLevel)) },
-                              t('settings.backToPreset', { level: t(`settings.level.${rdraft.remindLevel}`) })
-                            )
-                          : null,
-                      ]
-                )
-              : null
-          ),
-          h(SlateSegments, {
-            label: t('settings.otherSessionAction'),
-            value: rdraft.otherSessionAction,
-            choices: OTHER_SESSION_ACTIONS,
-            labelOf: (choice) => `${t(`settings.other.${choice}`)}${choice === REMIND_DEFAULTS.otherSessionAction ? t('settings.defaultSuffix') : ''}`,
-            onChange: (choice) => setR({ ...rdraft, otherSessionAction: choice }),
-            disabled: bodyDisabled,
-          }),
-          h('p', { className: 'slate-level-line slate-other-line' }, t(`settings.otherDesc.${rdraft.otherSessionAction}`)),
-          h('p', { className: 'slate-hint' }, t('settings.otherScope'))
-        );
-      }
-
-      /** "Rule learning" card (0.2.x, FR-38): opt-in, default off, 3-state decision model selector. */
-      const SETTINGS_ASSIST_RECHECK_COOLDOWN_MS = 2500;
-      const SETTINGS_ASSIST_RECHECK_TTL_MS = 30 * 60 * 1000;
-
-      function settingsAssistModelKey(selection) {
-        const provider = typeof selection?.provider === 'string' ? selection.provider.trim() : '';
-        const model = typeof selection?.model === 'string' ? selection.model.trim() : '';
-        return provider && model ? `${provider}/${model}` : '';
-      }
-
-      function settingsAssistFallbackPrompt(locale) {
-        if (locale === 'en') {
-          return [
-            'Please help me configure a dedicated decision model (for fast closed-set classification) in DSH so DSH-Slate rule learning can auto-detect and use it.',
-            '',
-            'Guidelines:',
-            '1. Check what OpenAI-compatible decision model providers or model entries are currently registered in DSH (read-only check; NEVER read, print, or echo any raw API key or secret value).',
-            '2. Guide me step-by-step to add a decision model entry (for example with a model ID containing `decision` or `jev`, or declared decision capability) and reference my API key via a DSH credential or environment variable name rather than pasting secrets into chat.',
-            '3. Once configured, let me know so I can return to DSH-Slate settings and click "Re-detect".',
-          ].join('\n');
-        }
-        return [
-          '请帮我在 DSH 中接入一个决策模型（用于毫秒级闭合分类），让 DSH-Slate 的「规则学习」能够自动感知并启用它。',
-          '',
-          '要求：',
-          '1. 先帮我检查当前 DSH 里已有哪些模型配置方向（严格遵守安全边界：绝不读取、打印或要求我发送任何 API Key / 密钥原文）。',
-          '2. 一步步引导我添加一个 OpenAI 兼容的决策模型配置（例如模型 ID 包含 `decision` 或 `jev`，或声明决策能力），并通过环境变量名 / DSH 本地凭证库引用密钥。',
-          '3. 配好后告诉我，我回到 DSH-Slate 设置页点「重新检测」即可自动识别并切换。',
-        ].join('\n');
-      }
-
-      function settingsAssistWorkspaceOptions(ctx, prepared, fallbackLabel) {
-        const out = [];
-        const seen = new Set();
-        const push = (raw) => {
-          if (!raw || typeof raw !== 'object') return;
-          const id = typeof raw.workspaceId === 'string' ? raw.workspaceId.trim() : '';
-          const path = typeof raw.path === 'string' ? raw.path.trim() : '';
-          if (!id && !path) return;
-          const key = id || path;
-          if (seen.has(key)) return;
-          seen.add(key);
-          const tail = path ? path.split(/[\\/]/).filter(Boolean).pop() || '' : '';
-          const label = (typeof raw.title === 'string' && raw.title.trim()) || tail || id || fallbackLabel;
-          out.push({ value: id || path, workspaceId: id, path, label });
-        };
-        for (const item of Array.isArray(prepared?.workspaces) ? prepared.workspaces : []) push(item);
-        try {
-          const clientItems = ctx?.workspaces?.list?.getSnapshot?.()?.items;
-          for (const item of Array.isArray(clientItems) ? clientItems : []) push(item);
-        } catch {
-          // Optional client workspace list.
-        }
-        if (out.length === 0) {
-          out.push({ value: '__default__', workspaceId: '', path: '', label: fallbackLabel });
-        }
-        return out;
-      }
-
-      function settingsNormalizeModelCatalog(raw) {
-        if (!raw || typeof raw !== 'object') return null;
-        const groups = [];
-        const options = [];
-        const seen = new Set();
-        const rawGroups = Array.isArray(raw.groups) ? raw.groups : [];
-        for (const g of rawGroups) {
-          const gid = typeof g?.id === 'string' ? g.id.trim() : '';
-          const gname = typeof g?.name === 'string' && g.name.trim() ? g.name.trim() : gid;
-          const gModels = [];
-          for (const m of Array.isArray(g?.models) ? g.models : []) {
-            const mid = typeof m?.id === 'string' ? m.id.trim() : (typeof m?.model === 'string' ? m.model.trim() : '');
-            const prov = typeof m?.provider === 'string' && m.provider.trim() ? m.provider.trim() : gid;
-            if (!prov || !mid) continue;
-            const value = `${prov}/${mid}`;
-            if (seen.has(value)) continue;
-            seen.add(value);
-            const label = (typeof m?.name === 'string' && m.name.trim()) || mid;
-            const selection = { provider: prov, model: mid };
-            gModels.push({ id: mid, name: label, provider: prov, value });
-            options.push({ value, label, group: gname || prov, groupId: prov, selection });
-          }
-          if (gModels.length > 0) {
-            groups.push({ id: gid || gModels[0].provider, name: gname || gModels[0].provider, models: gModels });
-          }
-        }
-        if (options.length === 0 && Array.isArray(raw.options)) {
-          const byGroup = new Map();
-          for (const opt of raw.options) {
-            const sel = opt?.selection;
-            const value = settingsAssistModelKey(sel) || (typeof opt?.value === 'string' ? opt.value.trim() : '');
-            if (!value || seen.has(value)) continue;
-            const [fallbackProv, ...rest] = value.split('/');
-            const provider = sel?.provider || fallbackProv || '';
-            const model = sel?.model || rest.join('/') || '';
-            if (!provider || !model) continue;
-            seen.add(value);
-            const label = (typeof opt?.label === 'string' && opt.label.trim()) || model;
-            const groupName = (typeof opt?.group === 'string' && opt.group.trim()) || provider;
-            const selection = { provider, model };
-            options.push({ value, label, group: groupName, groupId: provider, selection });
-            let grp = byGroup.get(provider);
-            if (!grp) {
-              grp = { id: provider, name: groupName, models: [] };
-              byGroup.set(provider, grp);
-            }
-            grp.models.push({ id: model, name: label, provider, value });
-          }
-          groups.push(...byGroup.values());
-        }
-        if (options.length === 0) return null;
-        const candidateDefault = (typeof raw.defaultKey === 'string' && raw.defaultKey.trim())
-          || settingsAssistModelKey(raw.defaultModel || raw.default);
-        const defaultKey = options.some((o) => o.value === candidateDefault) ? candidateDefault : '';
-        return { defaultKey, groups, options };
-      }
-
-      async function settingsAssistModelOptions(ctx, prepared) {
-        const fromHost = settingsNormalizeModelCatalog(prepared?.models);
-        if (fromHost) return fromHost;
-        try {
-          const read = ctx?.remote?.session?.modelCatalog;
-          if (typeof read !== 'function') return null;
-          const result = await read.call(ctx.remote.session);
-          const catalog = result?.ok === false ? null : (result?.value ?? result);
-          return settingsNormalizeModelCatalog(catalog);
-        } catch {
-          return null;
-        }
-      }
-
-      function settingsAssistDialogState({ ctx, prepared, models, locale, fallbackWorkspaceLabel }) {
-        const workspaces = settingsAssistWorkspaceOptions(ctx, prepared, fallbackWorkspaceLabel);
-        const preferredWs = typeof prepared?.defaultWorkspaceId === 'string' ? prepared.defaultWorkspaceId.trim() : '';
-        const defaultWorkspace = (preferredWs && workspaces.some((w) => w.value === preferredWs))
-          ? preferredWs
-          : (workspaces[0]?.value || '__default__');
-        const defaultModel = models?.defaultKey || models?.options?.[0]?.value || '';
-        const prompt = (typeof prepared?.prompt === 'string' && prepared.prompt.trim())
-          ? prepared.prompt.trim()
-          : settingsAssistFallbackPrompt(locale);
-        const canDispatch = prepared?.canDispatch !== false;
-        return {
-          view: 'form',
-          phase: 'idle',
-          message: '',
-          canDispatch,
-          workspaces,
-          defaultWorkspace,
-          workspace: defaultWorkspace,
-          models,
-          model: defaultModel,
-          prompt,
-        };
-      }
-
-      function SlateAssistDialog({ t, locale, dialog, on }) {
-        const isOpen = Boolean(dialog);
-        const modalRef = React.useRef(null);
-        const returnFocusRef = React.useRef(null);
-        const openingRef = React.useRef(false);
-        const onRef = React.useRef(on);
-        openingRef.current = Boolean(dialog && dialog.phase === 'opening');
-        onRef.current = on;
-
-        React.useEffect(() => {
-          if (!isOpen || typeof document === 'undefined') return undefined;
-          returnFocusRef.current = document.activeElement;
-          const focusTimer = setTimeout(() => {
-            const root = modalRef.current;
-            if (!root) return;
-            if (!root.contains(document.activeElement) || document.activeElement === root) {
-              const target = root.querySelector('[data-slate-assist-start], button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
-              (target || root).focus?.();
-            }
-          }, 0);
-          const onKey = (event) => {
-            if (event.key === 'Escape') {
-              if (!openingRef.current) onRef.current?.close?.();
-              return;
-            }
-            if (event.key !== 'Tab' || !modalRef.current) return;
-            const focusables = [...modalRef.current.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
-            if (focusables.length === 0) {
-              event.preventDefault();
-              modalRef.current.focus?.();
-              return;
-            }
-            const first = focusables[0];
-            const last = focusables[focusables.length - 1];
-            if (event.shiftKey) {
-              if (document.activeElement === first || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
-                event.preventDefault();
-                last.focus();
-              }
-            } else if (document.activeElement === last || document.activeElement === modalRef.current || !modalRef.current.contains(document.activeElement)) {
-              event.preventDefault();
-              first.focus();
-            }
-          };
-          document.addEventListener('keydown', onKey, true);
-          return () => {
-            clearTimeout(focusTimer);
-            document.removeEventListener('keydown', onKey, true);
-            const prev = returnFocusRef.current;
-            returnFocusRef.current = null;
-            if (prev && typeof prev.focus === 'function' && document.contains(prev)) {
-              setTimeout(() => prev.focus(), 0);
-            }
-          };
-        }, [isOpen]);
-
-        React.useEffect(() => {
-          if (!isOpen || dialog?.view !== 'form' || typeof document === 'undefined') return undefined;
-          const tmr = setTimeout(() => {
-            const root = modalRef.current;
-            if (!root) return;
-            if (document.activeElement === root || !root.contains(document.activeElement)) {
-              const target = root.querySelector('[data-slate-assist-start], button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])');
-              target?.focus?.();
-            }
-          }, 0);
-          return () => clearTimeout(tmr);
-        }, [isOpen, dialog?.view]);
-
-        if (!dialog) return null;
-        const opening = dialog.phase === 'opening';
-        const showCopy = dialog.phase === 'error' || dialog.canDispatch === false;
-
-        let body;
-        if (dialog.view === 'loading') {
-          body = [h('p', { key: 'l', className: 'slate-hint', 'data-slate-assist-loading': 'true' }, t('settings.learn.assist.loading'))];
-        } else {
-          const models = dialog.models;
-          const useGroups = Array.isArray(models?.groups) && models.groups.length > 1;
-          body = [
-            h(
-              'label',
-              { key: 'w', className: 'slate-modal-field' },
-              h('span', { className: 'slate-label' }, t('settings.learn.assist.workspace')),
-              h(
-                'select',
-                {
-                  className: 'slate-select',
-                  'data-slate-assist-workspace': 'true',
-                  value: dialog.workspace,
-                  disabled: opening || dialog.canDispatch === false,
-                  onChange: (event) => on.set({ workspace: event.target.value }),
-                },
-                (dialog.workspaces || []).map((option) =>
-                  h(
-                    'option',
-                    { key: option.value, value: option.value },
-                    option.value === dialog.defaultWorkspace && option.value !== '__default__'
-                      ? t('settings.learn.assist.workspaceDefault', { name: option.label })
-                      : option.label
-                  )
-                )
-              )
-            ),
-            models
-              ? h(
-                  'label',
-                  { key: 'm', className: 'slate-modal-field' },
-                  h('span', { className: 'slate-label' }, t('settings.learn.assist.model')),
-                  h(
-                    'select',
-                    {
-                      className: 'slate-select',
-                      'data-slate-assist-model': 'true',
-                      value: dialog.model,
-                      disabled: opening || dialog.canDispatch === false,
-                      onChange: (event) => on.set({ model: event.target.value }),
-                    },
-                    useGroups
-                      ? models.groups.map((group) =>
-                          h(
-                            'optgroup',
-                            { key: group.id, label: group.name },
-                            group.models.map((item) =>
-                              h(
-                                'option',
-                                { key: item.value, value: item.value },
-                                item.value === models.defaultKey
-                                  ? t('settings.learn.assist.modelDefault', { name: item.name })
-                                  : item.name
-                              )
-                            )
-                          )
-                        )
-                      : models.options.map((option) =>
-                          h(
-                            'option',
-                            { key: option.value, value: option.value },
-                            option.value === models.defaultKey
-                              ? t('settings.learn.assist.modelDefault', { name: option.label })
-                              : `${option.label} · ${option.group}`
-                          )
-                        )
-                  )
-                )
-              : null,
-            h(
-              'div',
-              { key: 'p', className: 'slate-modal-field' },
-              h('span', { className: 'slate-label' }, t('settings.learn.assist.promptLabel')),
-              h('pre', { className: 'slate-assist-prompt', 'data-slate-assist-prompt': 'true' }, dialog.prompt)
-            ),
-            dialog.canDispatch === false
-              ? h('p', { key: 'u', className: 'slate-error', role: 'status', 'data-slate-assist-error': 'true' }, t('settings.learn.assist.unavailable'))
-              : null,
-            dialog.phase === 'error' && dialog.message
-              ? h('p', { key: 'e', className: 'slate-error', role: 'status', 'data-slate-assist-error': 'true' }, dialog.message)
-              : null,
-            h(
-              'div',
-              { key: 'a', className: 'slate-modal-actions' },
-              showCopy && dialog.prompt
-                ? h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'slate-secondary',
-                      'data-slate-assist-copy': 'true',
-                      disabled: opening,
-                      onClick: on.copy,
-                    },
-                    t('settings.learn.assist.copy')
-                  )
-                : null,
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'slate-secondary',
-                  'data-slate-assist-close': 'true',
-                  disabled: opening,
-                  onClick: on.close,
-                },
-                t('settings.learn.assist.close')
-              ),
-              dialog.canDispatch !== false
-                ? h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'slate-primary',
-                      'data-slate-assist-start': 'true',
-                      disabled: opening,
-                      autoFocus: true,
-                      onClick: on.start,
-                    },
-                    opening ? t('settings.learn.assist.opening') : t('settings.learn.assist.start')
-                  )
-                : null
-            ),
-          ];
-        }
-
-        const modalNode = h(
-          'div',
-          {
-            className: 'slate-modal-bg',
-            'data-slate-assist-backdrop': 'true',
-            lang: locale,
-            onClick: (event) => {
-              if (event.target === event.currentTarget && !opening) on.close();
-            },
-          },
-          h(
-            'div',
-            {
-              ref: modalRef,
-              className: 'slate-modal',
-              role: 'dialog',
-              'aria-modal': 'true',
-              'aria-labelledby': 'slate-assist-title',
-              'data-slate-assist-dialog': 'true',
-              tabIndex: -1,
-            },
-            h('h3', { id: 'slate-assist-title', className: 'slate-modal-title' }, t('settings.learn.assist.title')),
-            h('p', { className: 'slate-modal-intro' }, t('settings.learn.assist.intro')),
-            ...body
-          )
-        );
-        return typeof renderInBodyPortal === 'function' ? renderInBodyPortal(modalNode) : modalNode;
-      }
-
-      function SlateLearnCard({ t, locale, ctx, ldraft, setL, writable, hostSettings, caps, learnSummary, callRpc, api, openSession }) {
-        const rpc = api || {
-          getLearnState: (p) => callRpc('getLearnState', p || {}),
-          getRules: (p) => callRpc('getRules', p || {}),
-          learnNow: (p) => callRpc('learnNow', p || {}),
-          revokeRule: (p) => callRpc('revokeRule', p),
-          restoreRule: (p) => callRpc('restoreRule', p),
-          acceptSuggestion: (p) => callRpc('acceptSuggestion', p),
-          dismissSuggestion: (p) => callRpc('dismissSuggestion', p),
-          detectLearnModels: (p) => callRpc('detectLearnModels', p || {}),
-          testDecisionModel: (p) => callRpc('testDecisionModel', p || {}),
-          prepareDecisionAssist: (p) => callRpc('prepareDecisionAssist', p || {}),
-          assistDecisionModelSetup: (p) => callRpc('assistDecisionModelSetup', p || {}),
-        };
-        const [live, setLive] = React.useState(null);
-        const [open, setOpen] = React.useState(false);
-        const [details, setDetails] = React.useState({ status: 'idle', rules: [], suggestions: [], watching: [], bugs: [] });
-        const [running, setRunning] = React.useState(false);
-        const [runMsg, setRunMsg] = React.useState({ tone: '', text: '' });
-        const [busyId, setBusyId] = React.useState('');
-        const [copiedBugs, setCopiedBugs] = React.useState(false);
-        const [expandedDetails, setExpandedDetails] = React.useState({});
-        const [manualOpen, setManualOpen] = React.useState(false);
-        const [manualUrl, setManualUrl] = React.useState(ldraft.learnDecisionBaseUrl || '');
-        const [manualModel, setManualModel] = React.useState(ldraft.learnDecisionModel || '');
-        const [manualKey, setManualKey] = React.useState('');
-        const [manualTesting, setManualTesting] = React.useState(false);
-        const [manualMsg, setManualMsg] = React.useState({ tone: '', text: '' });
-        const [rescanning, setRescanning] = React.useState(false);
-        const [rescanMsg, setRescanMsg] = React.useState('');
+      function SlateLedgerCard({ t, ddraft, setD, writable, autoLedger, decisionModel, callRpc }) {
+        const [enabled, setEnabled] = React.useState(autoLedger?.enabled !== false);
+        const [switchBusy, setSwitchBusy] = React.useState(false);
+        const [switchError, setSwitchError] = React.useState(false);
         const [scannedEnv, setScannedEnv] = React.useState(null);
-        const [assistState, setAssistState] = React.useState({ shown: false, tone: '', text: '' });
-        const [assistDialog, setAssistDialog] = React.useState(null);
-        const assistBusyRef = React.useRef(false);
-        const rescanningRef = React.useRef(false);
-        const lastAutoRecheckRef = React.useRef(0);
-        const assistArmedUntilRef = React.useRef(0);
-        const toggleDetail = (key) => setExpandedDetails((prev) => ({ ...prev, [key]: !prev[key] }));
+        const [rescanning, setRescanning] = React.useState(false);
+        const [testing, setTesting] = React.useState(false);
+        const [testMsg, setTestMsg] = React.useState({ tone: '', text: '' });
 
+        React.useEffect(() => {
+          if (!switchBusy) setEnabled(autoLedger?.enabled !== false);
+        }, [autoLedger?.enabled]);
         React.useEffect(() => {
           setScannedEnv(null);
-        }, [learnSummary?.modelEnv]);
+        }, [decisionModel?.modelEnv]);
 
-        React.useEffect(() => {
-          setManualUrl(ldraft.learnDecisionBaseUrl || '');
-          setManualModel(ldraft.learnDecisionModel || '');
-        }, [ldraft.learnDecisionBaseUrl, ldraft.learnDecisionModel]);
-
-        const loadState = React.useCallback(() => {
-          let alive = true;
-          rpc
-            .getLearnState({})
-            .then((res) => {
-              if (alive && res && typeof res === 'object') setLive(res);
-            })
-            .catch(() => {});
-          return () => {
-            alive = false;
-          };
-        }, [callRpc, api]);
-
-        const loadRules = React.useCallback(() => {
-          let alive = true;
-          setDetails((prev) => ({ ...prev, status: prev.rules.length || prev.suggestions.length ? 'ready' : 'loading' }));
-          rpc
-            .getRules({})
-            .then((res) => {
-              if (!alive || !res || typeof res !== 'object') return;
-              const rules = (Array.isArray(res.rules) ? res.rules : []).filter((r) => r?.source?.kind === 'learned');
-              const suggestions = (Array.isArray(res.suggestions) ? res.suggestions : []).filter((s) => !s.status || s.status === 'suggestion');
-              const watching = Array.isArray(res.watching) ? res.watching : [];
-              const bugs = Array.isArray(res.bugs) ? res.bugs : [];
-              setDetails({ status: 'ready', rules, suggestions, watching, bugs });
-            })
-            .catch(() => {
-              if (alive) setDetails((prev) => ({ ...prev, status: 'failed' }));
-            });
-          return () => {
-            alive = false;
-          };
-        }, [callRpc, api]);
-
-        React.useEffect(() => loadState(), [loadState]);
-        React.useEffect(() => {
-          if (!open) return undefined;
-          return loadRules();
-        }, [open, loadRules]);
-
-        const summary = (live && live.summary) || learnSummary || {};
-        const modelEnv = scannedEnv || learnSummary?.modelEnv || summary.modelEnv || null;
-        const learnCfg = hostSettings?.learn || {};
-        const runInputCap = Number(learnCfg.runInputCap) || 60000;
-        const runOutputCap = Number(learnCfg.runOutputCap) || 16000;
-        const monthlyCap = Number(summary.monthlyCap || learnCfg.monthlyCap) || 2000000;
-        const monthTokens = Number(summary.monthTokens) || 0;
-        const lastRun = summary.lastRun || (Array.isArray(live?.runs) && live.runs.length ? live.runs[live.runs.length - 1] : null);
-        const rawModel = summary.model;
-        const model = typeof rawModel === 'string'
-          ? rawModel.trim()
-          : (rawModel && typeof rawModel === 'object' && typeof rawModel.model === 'string' && rawModel.model.trim()
-              ? (typeof rawModel.provider === 'string' && rawModel.provider.trim() ? `${rawModel.provider.trim()} / ${rawModel.model.trim()}` : rawModel.model.trim())
-              : '');
-        const detectedDecision = modelEnv?.detectedDecision || null;
-        const customBaseUrl = ldraft.learnDecisionBaseUrl || learnCfg.customBaseUrl || '';
-        const customModel = ldraft.learnDecisionModel || learnCfg.customModel || '';
-        const customConfigured = Boolean(customBaseUrl && customModel);
-        const customHasSavedKey = Boolean(ldraft.learnDecisionApiKey || learnCfg.customHasApiKey || modelEnv?.customDecision?.hasApiKey);
-        const defaultModelInfo = modelEnv?.defaultModel || null;
-        const forcedThinking = Boolean(defaultModelInfo?.forcedThinking);
-        const envState = (detectedDecision || (ldraft.learnModelMode === 'custom' && customConfigured))
-          ? 'detected'
-          : (forcedThinking ? 'forced_thinking' : 'none');
-        const activeDecisionName = ldraft.learnModelMode === 'custom' && customConfigured
-          ? customModel
-          : (detectedDecision?.model || customModel || '');
-        const usingDecision = (ldraft.learnModelMode === 'auto' && Boolean(detectedDecision))
-          || (ldraft.learnModelMode === 'custom' && customConfigured);
-        const defaultModelDisplay = defaultModelInfo?.model
-          ? (defaultModelInfo.provider ? `${defaultModelInfo.provider} / ${defaultModelInfo.model}` : defaultModelInfo.model)
-          : (model || t('settings.learn.optDefault.sub'));
-        const pillKey = ldraft.learnModelMode === 'custom' && customConfigured
-          ? 'settings.learn.pill.custom'
-          : (usingDecision
-              ? 'settings.learn.pill.decision'
-              : (forcedThinking ? 'settings.learn.pill.forced' : 'settings.learn.pill.default'));
-        const pillTone = usingDecision ? 'success' : (forcedThinking ? 'warn' : 'neutral');
-
-        const rescanModels = React.useCallback(async ({ silent = false } = {}) => {
-          if (rescanningRef.current) return null;
-          rescanningRef.current = true;
-          setRescanning(true);
-          if (!silent) setRescanMsg('');
+        const toggle = async (next) => {
+          if (switchBusy) return;
+          setSwitchBusy(true);
+          setSwitchError(false);
+          setEnabled(next);
           try {
-            const fn = typeof rpc.detectLearnModels === 'function'
-              ? rpc.detectLearnModels
-              : (p) => callRpc('detectLearnModels', p || {});
-            const res = await fn({});
-            const nextEnv = res?.modelEnv || null;
-            if (nextEnv) {
-              setScannedEnv(nextEnv);
-              setLive((prev) => ({
-                ...(prev || {}),
-                summary: { ...(prev?.summary || summary), modelEnv: nextEnv },
-              }));
-            }
-            if (nextEnv?.detectedDecision?.model) {
-              assistArmedUntilRef.current = 0;
-              setRescanMsg(t('settings.learn.rescanFound', { model: nextEnv.detectedDecision.model }));
-            } else if (!silent) {
-              setRescanMsg(t('settings.learn.rescanNone'));
-            }
-            return nextEnv;
+            const res = await callRpc('setAutoLedger', { enabled: next });
+            setEnabled(res?.enabled !== false);
           } catch {
-            if (!silent) loadState();
-            return null;
+            setEnabled(!next);
+            setSwitchError(true);
           } finally {
-            rescanningRef.current = false;
+            setSwitchBusy(false);
+          }
+        };
+
+        const rescan = async () => {
+          if (rescanning) return;
+          setRescanning(true);
+          try {
+            const res = await callRpc('detectDecisionModels', {});
+            if (res?.modelEnv) setScannedEnv(res.modelEnv);
+          } catch {
+            // Keep the last known state.
+          } finally {
             setRescanning(false);
           }
-        }, [rpc, callRpc, t, loadState, summary]);
-
-        // Auto-recheck when returning to the settings page (focus / visibilitychange),
-        // debounced & deduped so back-to-back events only trigger one detectLearnModels RPC.
-        React.useEffect(() => {
-          if (typeof window === 'undefined' && typeof document === 'undefined') return undefined;
-          const triggerAutoRecheck = () => {
-            const nowMs = Date.now();
-            if (rescanningRef.current) return;
-            if (nowMs - lastAutoRecheckRef.current < SETTINGS_ASSIST_RECHECK_COOLDOWN_MS) return;
-            lastAutoRecheckRef.current = nowMs;
-            const armed = assistArmedUntilRef.current > nowMs;
-            void rescanModels({ silent: !armed });
-          };
-          const onFocus = () => triggerAutoRecheck();
-          const onVisible = () => {
-            if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
-              triggerAutoRecheck();
-            }
-          };
-          if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
-            window.addEventListener('focus', onFocus);
-          }
-          if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
-            document.addEventListener('visibilitychange', onVisible);
-          }
-          return () => {
-            if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
-              window.removeEventListener('focus', onFocus);
-            }
-            if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
-              document.removeEventListener('visibilitychange', onVisible);
-            }
-          };
-        }, [rescanModels]);
-
-        const patchAssistDialog = (next) => {
-          setAssistDialog((prev) => (prev ? { ...prev, ...next } : prev));
         };
 
-        const copyAssistPrompt = async (promptText) => {
-          const text = typeof promptText === 'string' ? promptText.trim() : '';
+        const test = async () => {
+          if (testing) return;
+          setTesting(true);
+          setTestMsg({ tone: '', text: t('settings.decision.testing') });
           try {
-            if (!text || !navigator?.clipboard?.writeText) throw new Error('clipboard unavailable');
-            await navigator.clipboard.writeText(text);
-            assistArmedUntilRef.current = Date.now() + SETTINGS_ASSIST_RECHECK_TTL_MS;
-            setAssistDialog(null);
-            setAssistState({ shown: true, tone: 'info', text: t('settings.learn.assist.copied') });
-          } catch {
-            patchAssistDialog({ phase: 'error', message: t('settings.learn.assist.copyFailed') });
+            const res = await callRpc('testDecisionModel', {
+              baseUrl: ddraft.learnDecisionBaseUrl || '',
+              model: ddraft.learnDecisionModel || '',
+              apiKey: ddraft.learnDecisionApiKey || '',
+            });
+            if (res?.ok) {
+              setTestMsg({ tone: 'ok', text: t('settings.decision.testOk', { ms: Math.max(0, Math.round(Number(res.latencyMs) || 0)) }) });
+            } else {
+              const message = res?.errorCode === 'INSECURE_URL'
+                ? t('settings.decision.err.insecure')
+                : res?.errorCode === 'INVALID_CONFIG'
+                  ? t('settings.decision.err.missing')
+                  : (res?.error || t('settings.decision.err.failed'));
+              setTestMsg({ tone: 'error', text: t('settings.decision.testFail', { message }) });
+            }
+          } catch (err) {
+            setTestMsg({ tone: 'error', text: t('settings.decision.testFail', { message: err?.message || t('settings.decision.err.failed') }) });
+          } finally {
+            setTesting(false);
           }
         };
 
-        const openAssistDialog = async () => {
-          if (assistBusyRef.current) return;
-          setAssistState({ shown: false, tone: '', text: '' });
-          setAssistDialog({ view: 'loading', phase: 'idle', message: '', canDispatch: true });
-          let prepared = null;
-          try {
-            const fn = typeof rpc.prepareDecisionAssist === 'function'
-              ? rpc.prepareDecisionAssist
-              : (p) => callRpc('prepareDecisionAssist', p || {});
-            prepared = await fn({ locale });
-          } catch {
-            prepared = {
-              canDispatch: caps?.dispatch !== false,
-              workspaces: [],
-              defaultWorkspaceId: '',
-              models: null,
-              prompt: settingsAssistFallbackPrompt(locale),
-            };
-          }
-          const models = await settingsAssistModelOptions(ctx, prepared);
-          setAssistDialog(
-            settingsAssistDialogState({
-              ctx,
-              prepared,
-              models,
-              locale,
-              fallbackWorkspaceLabel: t('settings.learn.assist.workspaceFallback'),
+        const modelEnv = scannedEnv || decisionModel?.modelEnv || null;
+        const using = settingsDecisionUsing(modelEnv, t);
+        const field = (key, label, extra = {}) =>
+          h(
+            'label',
+            { className: `slate-decision-field${extra.full ? ' slate-decision-full' : ''}` },
+            h('span', { className: 'slate-hint' }, label),
+            h('input', {
+              className: 'slate-decision-input',
+              type: extra.type || 'text',
+              value: ddraft[key] || '',
+              placeholder: extra.placeholder || '',
+              autoComplete: 'off',
+              spellCheck: false,
+              disabled: !writable,
+              'data-slate-decision-input': key,
+              onChange: (e) => {
+                setD({ ...ddraft, [key]: e.target.value });
+                setTestMsg({ tone: '', text: '' });
+              },
             })
           );
-        };
-
-        const startAssistSession = async () => {
-          if (!assistDialog || assistDialog.view !== 'form' || assistBusyRef.current) return;
-          assistBusyRef.current = true;
-          patchAssistDialog({ phase: 'opening', message: '' });
-          try {
-            const pickedWs = (assistDialog.workspaces || []).find((w) => w.value === assistDialog.workspace) || null;
-            const pickedModel = assistDialog.models?.options?.find((opt) => opt.value === assistDialog.model)?.selection || null;
-            const fn = typeof rpc.assistDecisionModelSetup === 'function'
-              ? rpc.assistDecisionModelSetup
-              : (p) => callRpc('assistDecisionModelSetup', p || {});
-            const res = await fn({
-              locale,
-              ...(pickedWs?.workspaceId ? { workspaceId: pickedWs.workspaceId } : {}),
-              ...(pickedWs?.path ? { workspacePath: pickedWs.path } : {}),
-              ...(pickedModel ? { model: pickedModel } : {}),
-            });
-            if (!res?.sessionId) {
-              throw new Error(t('settings.learn.askDshUnavailable'));
-            }
-            assistArmedUntilRef.current = Date.now() + SETTINGS_ASSIST_RECHECK_TTL_MS;
-            setAssistDialog(null);
-            setAssistState({ shown: true, tone: 'info', text: t('settings.learn.askDshHint') });
-            if (typeof openSession === 'function') {
-              openSession(res.sessionId);
-            }
-            try {
-              ctx?.layout?.selectPanel?.(null);
-            } catch {
-              // Optional layout panel close.
-            }
-          } catch (err) {
-            const reason = (err && typeof err.message === 'string' && err.message.trim()) || t('sidebar.error.generic');
-            patchAssistDialog({
-              phase: 'error',
-              message: t('settings.learn.assist.failed', { reason }),
-            });
-          } finally {
-            assistBusyRef.current = false;
-          }
-        };
-
-        const assistDialogHandlers = {
-          set: patchAssistDialog,
-          close: () => {
-            if (!assistBusyRef.current) setAssistDialog(null);
-          },
-          start: () => void startAssistSession(),
-          copy: () => {
-            if (!assistDialog) return;
-            void copyAssistPrompt(assistDialog.prompt);
-          },
-        };
-
-        const runManualTest = async (enableOnSuccess) => {
-          if (manualTesting) return;
-          const baseUrl = manualUrl.trim();
-          const modelId = manualModel.trim();
-          const apiKey = manualKey.trim() || ldraft.learnDecisionApiKey || '';
-          setManualTesting(true);
-          setManualMsg({ tone: '', text: t('settings.learn.manual.testing') });
-          try {
-            const fn = typeof rpc.testDecisionModel === 'function'
-              ? rpc.testDecisionModel
-              : (p) => callRpc('testDecisionModel', p || {});
-            const res = await fn({ baseUrl, model: modelId, apiKey });
-            if (res?.ok) {
-              const ms = Number.isFinite(Number(res.latencyMs)) ? Math.round(Number(res.latencyMs)) : 0;
-              setManualMsg({
-                tone: 'ok',
-                text: t(res.supportsProbabilities ? 'settings.learn.manual.testOkProb' : 'settings.learn.manual.testOk', { ms }),
-              });
-              if (enableOnSuccess && writable) {
-                setL({
-                  ...ldraft,
-                  learnModelMode: 'custom',
-                  learnDecisionBaseUrl: baseUrl,
-                  learnDecisionModel: modelId,
-                  learnDecisionApiKey: apiKey,
-                });
-                setManualOpen(false);
-              }
-            } else {
-              setManualMsg({
-                tone: 'error',
-                text: t('settings.learn.manual.testFail', { message: res?.errorCode === 'INSECURE_URL' ? t('settings.learn.err.INSECURE_URL') : (res?.error || res?.errorCode || t('settings.learn.err.LLM_FAILED')) }),
-              });
-            }
-          } catch (err) {
-            setManualMsg({
-              tone: 'error',
-              text: t('settings.learn.manual.testFail', { message: err?.message || t('settings.learn.err.LLM_FAILED') }),
-            });
-          } finally {
-            setManualTesting(false);
-          }
-        };
-        const isRunning = running || summary.running === true;
-        const appliedCount = Number.isFinite(summary.appliedCount)
-          ? summary.appliedCount
-          : details.rules.filter((r) => r.enabled !== false && r.source?.kind === 'learned').length;
-        const suggestionCount = Number.isFinite(summary.suggestionCount) ? summary.suggestionCount : details.suggestions.length;
-        const watchingCount = Number.isFinite(summary.watchingCount) ? summary.watchingCount : details.watching.length;
-        const bugs = Array.isArray(live?.bugs) && live.bugs.length ? live.bugs : details.bugs;
-        const bugCount = Number.isFinite(summary.bugCount) ? Math.max(summary.bugCount, bugs.length) : bugs.length;
-
-        const runNow = async () => {
-          if (isRunning) return;
-          setRunning(true);
-          setRunMsg({ tone: '', text: '' });
-          try {
-            const res = await rpc.learnNow({});
-            const applied = Array.isArray(res?.applied) ? res.applied.length : Number(res?.applied) || 0;
-            const suggestions = Array.isArray(res?.suggestions) ? res.suggestions.length : Number(res?.suggestions) || 0;
-            const watching = Array.isArray(res?.watching) ? res.watching.length : Number(res?.watching) || 0;
-            const batchesDone = Number(res?.batchesDone) || 0;
-            const partialBudgetCap = res?.status === 'budget-cap' && (batchesDone > 0 || applied > 0 || suggestions > 0 || watching > 0);
-            if (partialBudgetCap) {
-              setRunMsg({ tone: 'ok', text: t('settings.learn.runPartial', { applied, suggestions, watching }) });
-            } else if (res?.error || res?.errorCode) {
-              const msg = settingsFormatLearnError(t, res.errorCode, res.error);
-              setRunMsg({ tone: 'error', text: t('settings.learn.runFailed', { message: msg }) });
-            } else if (res?.fallbackUsed) {
-              setRunMsg({ tone: 'ok', text: `${t('settings.learn.runDone', { applied, suggestions, watching })} · ${t('settings.learn.fallbackNotice')}` });
-            } else {
-              setRunMsg({ tone: 'ok', text: t('settings.learn.runDone', { applied, suggestions, watching }) });
-            }
-            loadState();
-            if (open) loadRules();
-          } catch (err) {
-            const msg = err && typeof err.message === 'string' ? err.message : t('settings.checklistFailed');
-            setRunMsg({ tone: 'error', text: t('settings.learn.runFailed', { message: msg }) });
-          } finally {
-            setRunning(false);
-          }
-        };
-
-        const actRule = async (id, fn) => {
-          if (busyId) return;
-          setBusyId(id);
-          try {
-            await fn();
-            loadState();
-            loadRules();
-          } catch {
-            // Errors surface via next refresh.
-          } finally {
-            setBusyId('');
-          }
-        };
-
-        const copyBugs = async () => {
-          if (!bugs.length) return;
-          try {
-            await navigator.clipboard.writeText(JSON.stringify(bugs, null, 2));
-            setCopiedBugs(true);
-            setTimeout(() => setCopiedBugs(false), 1800);
-          } catch {
-            // Clipboard may be blocked.
-          }
-        };
-
-        const lastRunText = lastRun && (lastRun.at || lastRun.finishedAt)
-          ? (lastRun.engine === 'decision'
-              ? t('settings.learn.lastRunDecision', {
-                  time: settingsFormatRunTime(t, lastRun.at || lastRun.finishedAt),
-                  sec: Number(((Number(lastRun.durationMs) || 0) / 1000).toFixed(1)),
-                  n: Number(lastRun.classifications) || 0,
-                })
-              : t('settings.learn.lastRun', {
-                  time: settingsFormatRunTime(t, lastRun.at || lastRun.finishedAt),
-                  in: settingsFormatTokens(lastRun.inputTokens),
-                  out: settingsFormatTokens(lastRun.outputTokens),
-                }))
-          : t('settings.learn.neverRun');
-
-        const bodyDisabled = !writable || !ldraft.learnEnabled;
-
-        const manualFormNode = manualOpen
-          ? h(
-              'div',
-              { className: 'slate-learn-manual', 'data-slate-learn-manual-form': 'true' },
-              h(
-                'div',
-                { className: 'slate-learn-manual-head' },
-                h('span', { className: 'slate-label' }, t('settings.learn.manual.title')),
-                h('span', { className: 'slate-hint' }, t('settings.learn.manual.hint'))
-              ),
-              h(
-                'div',
-                { className: 'slate-learn-manual-grid' },
-                h(
-                  'label',
-                  { className: 'slate-learn-input-wrap' },
-                  h('span', { className: 'slate-hint' }, t('settings.learn.manual.baseUrl')),
-                  h('input', {
-                    type: 'text',
-                    className: 'slate-learn-input',
-                    'data-slate-learn-manual-url': 'true',
-                    placeholder: 'https://api.example.com/v1',
-                    value: manualUrl,
-                    disabled: !writable || manualTesting,
-                    onChange: (e) => setManualUrl(e.target.value),
-                  })
-                ),
-                h(
-                  'label',
-                  { className: 'slate-learn-input-wrap' },
-                  h('span', { className: 'slate-hint' }, t('settings.learn.manual.model')),
-                  h('input', {
-                    type: 'text',
-                    className: 'slate-learn-input',
-                    'data-slate-learn-manual-model': 'true',
-                    placeholder: 'decision-1',
-                    value: manualModel,
-                    disabled: !writable || manualTesting,
-                    onChange: (e) => setManualModel(e.target.value),
-                  })
-                ),
-                h(
-                  'label',
-                  { className: 'slate-learn-input-wrap slate-learn-input-full' },
-                  h('span', { className: 'slate-hint' }, t('settings.learn.manual.apiKey')),
-                  h('input', {
-                    type: 'password',
-                    className: 'slate-learn-input',
-                    'data-slate-learn-manual-key': 'true',
-                    placeholder: customHasSavedKey ? t('settings.learn.manual.savedKeyPlaceholder') : t('settings.learn.manual.apiKeyPlaceholder'),
-                    value: manualKey,
-                    disabled: !writable || manualTesting,
-                    onChange: (e) => setManualKey(e.target.value),
-                  })
-                )
-              ),
-              h(
-                'div',
-                { className: 'slate-learn-manual-foot' },
-                h(
-                  'span',
-                  {
-                    className: manualMsg.tone === 'error' ? 'slate-error' : (manualMsg.tone === 'ok' ? 'slate-ok' : 'slate-hint'),
-                    'data-slate-learn-manual-msg': 'true',
-                  },
-                  manualMsg.text || t('settings.learn.manual.testHint')
-                ),
-                h(
-                  'div',
-                  { className: 'slate-learn-manual-btns' },
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'slate-secondary',
-                      'data-slate-learn-manual-test': 'true',
-                      disabled: !writable || manualTesting || !manualUrl.trim() || !manualModel.trim(),
-                      onClick: () => void runManualTest(false),
-                    },
-                    manualTesting ? t('settings.learn.manual.testing') : t('settings.learn.manual.test')
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'slate-primary',
-                      'data-slate-learn-manual-save': 'true',
-                      disabled: !writable || manualTesting || !manualUrl.trim() || !manualModel.trim(),
-                      onClick: () => void runManualTest(true),
-                    },
-                    t('settings.learn.manual.saveEnable')
-                  )
-                )
-              )
-            )
-          : null;
 
         return h(
           'section',
-          { className: 'slate-card', 'data-slate-learn': 'true', 'data-off': !ldraft.learnEnabled ? 'true' : undefined },
+          { className: 'slate-card', 'data-slate-ledger': 'true' },
           h(
             'div',
             { className: 'slate-card-head' },
-            h('h4', { className: 'slate-card-title' }, t('settings.learn.title')),
+            h('h4', { className: 'slate-card-title' }, t('settings.card.ledger')),
             h(SlateSwitch, {
-              label: t('settings.learn.enabled'),
-              checked: ldraft.learnEnabled,
-              disabled: !writable,
-              onChange: (on) => setL({ ...ldraft, learnEnabled: on }),
+              label: t('settings.card.ledger'),
+              checked: enabled,
+              disabled: !writable || switchBusy,
+              onChange: (on) => void toggle(on),
             })
           ),
-          h('p', { className: 'slate-hint' }, t('settings.learn.hint')),
+          h('p', { className: 'slate-hint', 'data-slate-ledger-hint': 'true' }, t('settings.ledger.hint')),
+          switchError ? h('p', { className: 'slate-error', role: 'alert' }, t('settings.ledger.switchFailed')) : null,
           h(
             'div',
-            { className: 'slate-learn-model-box', 'data-slate-learn-model-box': 'true', 'data-env-state': envState },
+            { className: 'slate-decision', 'data-slate-decision-model': 'true', 'data-using': using.kind },
+            h('span', { className: 'slate-label' }, t('settings.decision.title')),
+            h('p', { className: 'slate-hint' }, t('settings.decision.desc')),
             h(
               'div',
-              { className: 'slate-learn-model-head' },
-              h('span', { className: 'slate-label' }, t('settings.learn.model')),
+              { className: 'slate-decision-row' },
+              h('span', { className: 'slate-decision-using', 'data-slate-decision-using': using.kind }, using.text),
               h(
-                'span',
-                {
-                  className: `slate-learn-pill is-${pillTone}`,
-                  'data-slate-learn-mode-pill': 'true',
-                  'data-slate-learn-model': 'true',
-                },
-                t(pillKey)
+                'button',
+                { type: 'button', className: 'slate-text-button', 'data-slate-decision-rescan': 'true', disabled: rescanning, onClick: () => void rescan() },
+                rescanning ? t('settings.decision.rescanning') : t('settings.decision.rescan')
               )
             ),
-            envState === 'detected'
-              ? h(
-                  'div',
-                  { className: 'slate-learn-env', 'data-slate-learn-env': 'detected' },
-                  h(
-                    'div',
-                    { className: 'slate-learn-rec-banner', 'data-slate-learn-rec-banner': 'true' },
-                    h(
-                      'span',
-                      { className: 'slate-learn-rec-text' },
-                      h('span', { className: 'slate-learn-dot', 'aria-hidden': 'true' }),
-                      t('settings.learn.recBanner', { model: activeDecisionName })
-                    ),
-                    !usingDecision
-                      ? h(
-                          'button',
-                          {
-                            type: 'button',
-                            className: 'slate-primary slate-learn-btn-sm',
-                            'data-slate-learn-use-rec': 'true',
-                            disabled: !writable,
-                            onClick: () => setL({ ...ldraft, learnModelMode: detectedDecision ? 'auto' : 'custom' }),
-                          },
-                          t('settings.learn.useRec')
-                        )
-                      : null
-                  ),
-                  h(
-                    'div',
-                    { className: 'slate-learn-cards', role: 'radiogroup', 'aria-label': t('settings.learn.model'), 'data-slate-learn-model-cards': 'true' },
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        role: 'radio',
-                        'aria-checked': usingDecision,
-                        className: 'slate-learn-opt-card',
-                        'data-active': usingDecision ? 'true' : 'false',
-                        'data-slate-learn-opt': 'decision',
-                        disabled: !writable,
-                        onClick: () => setL({ ...ldraft, learnModelMode: detectedDecision ? 'auto' : 'custom' }),
-                      },
-                      h(
-                        'div',
-                        { className: 'slate-learn-opt-head' },
-                        h('span', { className: 'slate-learn-opt-title' }, t('settings.learn.optDecision.title')),
-                        h('span', { className: 'slate-learn-badge is-success' }, t('settings.learn.optDecision.badge'))
-                      ),
-                      h('div', { className: 'slate-learn-opt-mono' }, activeDecisionName),
-                      h('div', { className: 'slate-learn-opt-desc' }, t('settings.learn.optDecision.desc'))
-                    ),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        role: 'radio',
-                        'aria-checked': !usingDecision,
-                        className: 'slate-learn-opt-card',
-                        'data-active': !usingDecision ? 'true' : 'false',
-                        'data-slate-learn-opt': 'default',
-                        disabled: !writable,
-                        onClick: () => setL({ ...ldraft, learnModelMode: 'default' }),
-                      },
-                      h(
-                        'div',
-                        { className: 'slate-learn-opt-head' },
-                        h('span', { className: 'slate-learn-opt-title' }, t('settings.learn.optDefault.title')),
-                        h('span', { className: 'slate-learn-badge' }, t('settings.learn.optDefault.badge'))
-                      ),
-                      h('div', { className: 'slate-learn-opt-mono' }, defaultModelDisplay),
-                      h('div', { className: 'slate-learn-opt-desc' }, t('settings.learn.optDefault.desc'))
-                    )
-                  ),
-                  h(
-                    'div',
-                    { className: 'slate-learn-setup-row' },
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'slate-secondary slate-learn-btn-sm',
-                        'data-slate-learn-manual-toggle': 'true',
-                        'aria-expanded': manualOpen,
-                        onClick: () => setManualOpen((v) => !v),
-                      },
-                      manualOpen ? t('settings.learn.manualClose') : t('settings.learn.manualOpen')
-                    ),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'slate-text-button',
-                        'data-slate-learn-rescan': 'true',
-                        disabled: rescanning,
-                        onClick: () => void rescanModels(),
-                      },
-                      rescanning ? t('settings.learn.rescanning') : t('settings.learn.rescan')
-                    ),
-                    rescanMsg ? h('span', { className: 'slate-hint', 'data-slate-learn-rescan-msg': 'true' }, rescanMsg) : null
-                  ),
-                  manualFormNode
-                )
-              : h(
-                  'div',
-                  { className: 'slate-learn-env', 'data-slate-learn-env': envState },
-                  h(
-                    'div',
-                    { className: 'slate-learn-fallback-row' },
-                    h(
-                      'div',
-                      { className: 'slate-learn-fallback-copy' },
-                      h('div', { className: 'slate-learn-opt-title' }, t(envState === 'forced_thinking' ? 'settings.learn.forced.title' : 'settings.learn.none.title')),
-                      h('div', { className: 'slate-hint' }, t(envState === 'forced_thinking' ? 'settings.learn.forced.sub' : 'settings.learn.none.sub'))
-                    ),
-                    h(
-                      'span',
-                      { className: `slate-learn-badge${envState === 'forced_thinking' ? ' is-warn' : ''}` },
-                      t(envState === 'forced_thinking' ? 'settings.learn.forced.badge' : 'settings.learn.none.badge')
-                    )
-                  ),
-                  envState === 'forced_thinking'
-                    ? h('div', { className: 'slate-learn-warn-box', 'data-slate-learn-forced-warn': 'true' }, t('settings.learn.forced.warn'))
-                    : h('p', { className: 'slate-hint', 'data-slate-learn-none-hint': 'true' }, t('settings.learn.none.hint')),
-                  h(
-                    'div',
-                    { className: 'slate-learn-setup-row' },
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'slate-primary slate-learn-btn-sm',
-                        'data-slate-learn-ask-dsh': 'true',
-                        onClick: () => void openAssistDialog(),
-                      },
-                      t('settings.learn.askDsh')
-                    ),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'slate-secondary slate-learn-btn-sm',
-                        'data-slate-learn-manual-toggle': 'true',
-                        'aria-expanded': manualOpen,
-                        onClick: () => setManualOpen((v) => !v),
-                      },
-                      manualOpen ? t('settings.learn.manualClose') : t('settings.learn.manualOpen')
-                    ),
-                    h(
-                      'button',
-                      {
-                        type: 'button',
-                        className: 'slate-text-button',
-                        'data-slate-learn-rescan': 'true',
-                        disabled: rescanning,
-                        onClick: () => void rescanModels(),
-                      },
-                      rescanning ? t('settings.learn.rescanning') : t('settings.learn.rescan')
-                    ),
-                    rescanMsg ? h('span', { className: 'slate-hint', 'data-slate-learn-rescan-msg': 'true' }, rescanMsg) : null
-                  ),
-                  assistState.shown
-                    ? h('div', { className: `slate-learn-assist-hint is-${assistState.tone || 'info'}`, 'data-slate-learn-assist-hint': 'true' }, assistState.text)
-                    : null,
-                  manualFormNode
-                )
-          ),
-          h(SlateAssistDialog, { t, locale, dialog: assistDialog, on: assistDialogHandlers }),
-          h(SlateSegments, {
-            label: t('settings.learn.frequency'),
-            value: ldraft.learnFrequency,
-            choices: SETTINGS_LEARN_FREQUENCIES,
-            labelOf: (choice) => t(`settings.learn.freq.${choice}`),
-            onChange: (choice) => setL({ ...ldraft, learnFrequency: choice }),
-            disabled: bodyDisabled,
-          }),
-          h(
-            'div',
-            { className: 'slate-learn-meta' },
-            usingDecision
-              ? h('p', { className: 'slate-hint', 'data-slate-learn-decision-line': 'true' }, t('settings.learn.decisionModeLine'))
-              : h('p', { className: 'slate-hint' }, t('settings.learn.caps', { in: settingsFormatTokens(runInputCap), out: settingsFormatTokens(runOutputCap), month: settingsFormatTokens(monthlyCap) })),
-            h('p', { className: 'slate-hint', 'data-slate-learn-last': 'true' }, lastRunText),
-            lastRun?.fallbackUsed ? h('p', { className: 'slate-hint', 'data-slate-learn-fallback-note': 'true' }, t('settings.learn.fallbackNotice')) : null,
-            !usingDecision ? h('p', { className: 'slate-hint', 'data-slate-learn-month': 'true' }, t('settings.learn.monthUsed', { used: settingsFormatTokens(monthTokens), month: settingsFormatTokens(monthlyCap) })) : null
-          ),
-          h(
-            'div',
-            { className: 'slate-learn-actions' },
-            h(
-              'button',
-              {
-                type: 'button',
-                className: 'slate-secondary',
-                'data-slate-learn-run': 'true',
-                disabled: isRunning,
-                onClick: () => void runNow(),
-              },
-              isRunning ? t('settings.learn.running') : t('settings.learn.runNow')
-            ),
-            runMsg.text ? h('span', { className: runMsg.tone === 'error' ? 'slate-error' : 'slate-ok', role: runMsg.tone === 'error' ? 'alert' : 'status' }, runMsg.text) : null
-          ),
-          h(SlateToggle, {
-            label: t('settings.learn.disableApplied'),
-            checked: ldraft.learnDisableApplied,
-            disabled: !writable,
-            onChange: (on) => setL({ ...ldraft, learnDisableApplied: on }),
-          }),
-          caps?.mem0ExcludesSlate === false
-            ? h('p', { className: 'slate-hint', 'data-slate-learn-mem0': 'true' }, t('settings.learn.mem0Note'))
-            : null,
-          h(
-            'div',
-            { className: 'slate-custom' },
             h(
               'div',
-              { className: 'slate-learn-head-row' },
+              { className: 'slate-decision-grid' },
+              field('learnDecisionBaseUrl', t('settings.decision.baseUrl'), { placeholder: 'https://api.example.com/v1' }),
+              field('learnDecisionModel', t('settings.decision.model'), { placeholder: 'decision-1' }),
+              field('learnDecisionApiKey', t('settings.decision.apiKey'), { type: 'password', full: true, placeholder: 'DECISION_API_KEY' })
+            ),
+            h(
+              'div',
+              { className: 'slate-decision-row' },
               h(
                 'button',
                 {
                   type: 'button',
-                  className: 'slate-disclosure',
-                  'aria-expanded': open,
-                  'data-slate-learned-toggle': 'true',
-                  onClick: () => setOpen((v) => !v),
+                  className: 'slate-secondary slate-decision-btn',
+                  'data-slate-decision-test': 'true',
+                  disabled: testing || !(ddraft.learnDecisionBaseUrl || '').trim() || !(ddraft.learnDecisionModel || '').trim(),
+                  onClick: () => void test(),
                 },
-                h('span', { className: 'slate-disclosure-mark', 'aria-hidden': 'true' }),
-                t('settings.learn.learnedHeader')
+                testing ? t('settings.decision.testing') : t('settings.decision.test')
               ),
-              h('span', { className: 'slate-hint' }, t('settings.learn.summary', { applied: appliedCount, suggestions: suggestionCount, watching: watchingCount }))
-            ),
-            open
-              ? h(
-                  'div',
-                  { className: 'slate-custom-body', 'data-slate-learned': 'true' },
-                  details.status === 'loading' ? h('p', { className: 'slate-hint' }, t('settings.loading')) : null,
-                  details.status === 'ready' && !details.suggestions.length && !details.rules.length
-                    ? h('p', { className: 'slate-hint' }, t('settings.learn.empty'))
-                    : null,
-                  details.suggestions.length
-                    ? h(
-                        'div',
-                        { className: 'slate-learn-list' },
-                        h('span', { className: 'slate-label' }, t('settings.learn.confirmTitle')),
-                        details.suggestions.map((cand) => {
-                          const cid = cand.id || cand.candidateId || '';
-                          const pid = cand.projectId || '';
-                          const scope = cand.scope === 'global' ? 'global' : 'project';
-                          const scopeLabel = settingsLearnScopeLabel(cand, t);
-                          const text = settingsLearnPlainText(cand, t);
-                          const reason = settingsLearnReasonText(cand);
-                          const detailKey = `s:${cid || text}`;
-                          const detailOpen = Boolean(expandedDetails[detailKey]);
-                          const techExpr = settingsLearnTechExpr(cand);
-                          return h(
-                            'div',
-                            { key: cid || text, className: 'slate-learn-item' },
-                            h(
-                              'div',
-                              { className: 'slate-learn-item-main' },
-                              h('span', { className: 'slate-learn-item-text', title: text }, text),
-                              h(
-                                'div',
-                                { className: 'slate-learn-item-meta' },
-                                reason ? h('span', { className: 'slate-learn-item-reason', title: reason }, reason) : null,
-                                Number.isFinite(Number(cand.confidence))
-                                  ? h('span', { className: 'slate-learn-conf', 'data-slate-learn-conf': 'true' }, t('settings.learn.confidence', { pct: Math.round(Number(cand.confidence) * 100) }))
-                                  : null,
-                                techExpr
-                                  ? h(
-                                      'button',
-                                      {
-                                        type: 'button',
-                                        className: 'slate-learn-detail-btn',
-                                        'aria-expanded': detailOpen,
-                                        'data-slate-learn-detail-toggle': 'true',
-                                        onClick: () => toggleDetail(detailKey),
-                                      },
-                                      detailOpen ? t('settings.learn.hideDetails') : t('settings.learn.techDetails')
-                                    )
-                                  : null
-                              ),
-                              detailOpen && techExpr
-                                ? h(
-                                    'div',
-                                    { className: 'slate-learn-tech-detail', 'data-slate-learn-detail': 'true', 'data-slate-learn-scope': scope },
-                                    t('settings.learn.detailLine', { scope: scopeLabel, expr: techExpr })
-                                  )
-                                : null
-                            ),
-                            h(
-                              'span',
-                              { className: 'slate-learn-item-acts' },
-                              h(
-                                'button',
-                                {
-                                  type: 'button',
-                                  className: 'slate-secondary',
-                                  disabled: Boolean(busyId),
-                                  onClick: () => void actRule(cid, () => rpc.acceptSuggestion({ projectId: pid, candidateId: cid })),
-                                },
-                                t('settings.learn.remember')
-                              ),
-                              h(
-                                'button',
-                                {
-                                  type: 'button',
-                                  className: 'slate-text-button',
-                                  disabled: Boolean(busyId),
-                                  onClick: () => void actRule(cid, () => rpc.dismissSuggestion({ projectId: pid, candidateId: cid })),
-                                },
-                                t('settings.learn.skip')
-                              )
-                            )
-                          );
-                        })
-                      )
-                    : null,
-                  details.rules.length
-                    ? h(
-                        'div',
-                        { className: 'slate-learn-list' },
-                        h('span', { className: 'slate-label' }, t('settings.learn.activeTitle')),
-                        details.rules.map((rule) => {
-                          const rid = rule.id || '';
-                          const disabled = rule.enabled === false;
-                          const scope = rule.scope === 'global' ? 'global' : 'project';
-                          const scopeLabel = settingsLearnScopeLabel(rule, t);
-                          const pid = rule.projectId || '';
-                          const readOnly = rule.source?.kind === 'repo';
-                          const text = settingsLearnPlainText(rule, t);
-                          const reason = settingsLearnReasonText(rule);
-                          const detailKey = `r:${rid || text}`;
-                          const detailOpen = Boolean(expandedDetails[detailKey]);
-                          const techExpr = settingsLearnTechExpr(rule);
-                          return h(
-                            'div',
-                            { key: rid || text, className: `slate-learn-item${disabled ? ' is-disabled' : ''}` },
-                            h(
-                              'div',
-                              { className: 'slate-learn-item-main' },
-                              h('span', { className: 'slate-learn-item-text', title: text }, text),
-                              h(
-                                'div',
-                                { className: 'slate-learn-item-meta' },
-                                reason ? h('span', { className: 'slate-learn-item-reason', title: reason }, reason) : null,
-                                techExpr
-                                  ? h(
-                                      'button',
-                                      {
-                                        type: 'button',
-                                        className: 'slate-learn-detail-btn',
-                                        'aria-expanded': detailOpen,
-                                        'data-slate-learn-detail-toggle': 'true',
-                                        onClick: () => toggleDetail(detailKey),
-                                      },
-                                      detailOpen ? t('settings.learn.hideDetails') : t('settings.learn.techDetails')
-                                    )
-                                  : null
-                              ),
-                              detailOpen && techExpr
-                                ? h(
-                                    'div',
-                                    { className: 'slate-learn-tech-detail', 'data-slate-learn-detail': 'true', 'data-slate-learn-scope': scope },
-                                    t('settings.learn.detailLine', { scope: scopeLabel, expr: techExpr })
-                                  )
-                                : null
-                            ),
-                            h(
-                              'span',
-                              { className: 'slate-learn-item-acts' },
-                              h('span', { className: 'slate-learn-tag' }, disabled ? t('project.rules.disabled') : rule.source?.kind === 'learned' ? t('project.rules.source.learned') : rule.source?.kind === 'repo' ? t('project.rules.source.repo') : t('project.rules.source.user')),
-                              !readOnly && rid
-                                ? h(
-                                    'button',
-                                    {
-                                      type: 'button',
-                                      className: 'slate-text-button',
-                                      disabled: Boolean(busyId),
-                                      onClick: () =>
-                                        void actRule(rid, () =>
-                                          disabled
-                                            ? rpc.restoreRule({ scope, projectId: pid || undefined, ruleId: rid })
-                                            : rpc.revokeRule({ scope, projectId: pid || undefined, ruleId: rid })
-                                        ),
-                                    },
-                                    disabled ? t('project.rules.restore') : t('project.rules.undo')
-                                  )
-                                : null
-                            )
-                          );
-                        })
-                      )
-                    : null,
-                  bugCount > 0
-                    ? h(
-                        'div',
-                        { className: 'slate-learn-bugs' },
-                        h('span', { className: 'slate-hint' }, t('settings.learn.bugs', { n: bugCount })),
-                        bugs.length
-                          ? h(
-                              'button',
-                              { type: 'button', className: 'slate-text-button', 'data-slate-copy-bugs': 'true', onClick: () => void copyBugs() },
-                              copiedBugs ? t('settings.learn.copied') : t('settings.learn.copyBugs')
-                            )
-                          : null
-                      )
-                    : null
-                )
-              : null
-          )
-        );
-      }
-
-      /** "Board" card (§4.9.2): the come-back summary switch and manually chosen checklists. */
-      function SlateBoardCard({ t, rdraft, setR, writable, projects, callRpc }) {
-        const [status, setStatus] = React.useState({});
-        const manual = (projects || []).filter((project) => project?.checklist?.manual === true && project.checklist.file);
-        const clear = async (project) => {
-          try {
-            await callRpc('clearChecklistSource', { projectId: project.projectId, revision: project.revision ?? 0 });
-            setStatus((current) => ({ ...current, [project.projectId]: 'cleared' }));
-          } catch {
-            setStatus((current) => ({ ...current, [project.projectId]: 'failed' }));
-          }
-        };
-        const restore = async () => {
-          try {
-            for (const project of projects || []) {
-              if (project?.projectId) await callRpc('setChecklistHint', { projectId: project.projectId, kind: null, action: 'resetAll' });
-            }
-            setStatus((current) => ({ ...current, hints: 'restored' }));
-          } catch {
-            setStatus((current) => ({ ...current, hints: 'failed' }));
-          }
-        };
-        return h(
-          'section',
-          { className: 'slate-card', 'data-slate-board': 'true' },
-          h('h4', { className: 'slate-card-title' }, t('settings.card.board')),
-          h(SlateToggle, { label: t('settings.awaySummary'), checked: rdraft.awaySummary, disabled: !writable, onChange: (on) => setR({ ...rdraft, awaySummary: on }) }),
-          manual.length
-            ? h(
-                'div',
-                { className: 'slate-field', 'data-slate-checklists': 'true' },
-                h('span', { className: 'slate-label' }, t('settings.checklist')),
-                manual.map((project) =>
-                  h(
-                    'div',
-                    { key: project.projectId, className: 'slate-list-row' },
-                    h(
-                      'span',
-                      null,
-                      (() => {
-                        const projectLabel = project.projectId === 'unassigned'
-                          ? t('sidebar.project.unassigned')
-                          : (project.name || ovAnonymousProjectName(project.projectId, t('sidebar.project.unassigned')));
-                        return project.checklist.section
-                          ? t('settings.checklistRow', { project: projectLabel, file: project.checklist.file, section: project.checklist.section })
-                          : t('settings.checklistRowFile', { project: projectLabel, file: project.checklist.file });
-                      })()
-                    ),
-                    status[project.projectId] === 'failed' ? h('span', { className: 'slate-error' }, t('settings.checklistFailed')) : null,
-                    h('button', { type: 'button', className: 'slate-secondary', disabled: status[project.projectId] === 'cleared', onClick: () => void clear(project) }, t('settings.checklistClear'))
-                  )
-                )
-              )
-            : null,
-          h('p', { className: 'slate-hint' }, t('settings.checklistHint')),
-          h(
-            'div',
-            { className: 'slate-inline' },
-            h('button', { type: 'button', className: 'slate-text-button', 'data-slate-restore-hints': 'true', onClick: () => void restore() }, t('settings.checklistRestoreHints')),
-            status.hints === 'restored' ? h('span', { className: 'slate-ok' }, t('settings.checklistHintsRestored')) : null,
-            status.hints === 'failed' ? h('span', { className: 'slate-error' }, t('settings.checklistFailed')) : null
+              testMsg.text
+                ? h('span', { className: testMsg.tone === 'error' ? 'slate-error' : testMsg.tone === 'ok' ? 'slate-ok' : 'slate-hint', role: testMsg.tone === 'error' ? 'alert' : 'status', 'data-slate-decision-test-msg': 'true' }, testMsg.text)
+                : null
+            )
           )
         );
       }
@@ -6353,26 +4578,20 @@ function SlateStatusOverlay({
         const [resetState, setResetState] = React.useState({ phase: 'idle', message: '' });
         const [confirmReset, setConfirmReset] = React.useState(false);
         const [capabilities, setCapabilities] = React.useState(() => feed.getState().snapshot?.capabilities || null);
-        // M10: reminder / board keys (§4.9.2), kept apart from the M4 keys in src/settings.js.
-        const [rdraft, setRdraft] = React.useState(null);
-        const [rinitial, setRinitial] = React.useState(null);
-        // 0.2.x: rule learning keys (FR-38).
-        const [ldraft, setLdraft] = React.useState(null);
-        const [linitial, setLinitial] = React.useState(null);
-        const [hostSettings, setHostSettings] = React.useState(() => feed.getState().snapshot?.settings || null);
-        const [projects, setProjects] = React.useState(() => feed.getState().snapshot?.projects || []);
-        const [learnSummary, setLearnSummary] = React.useState(() => feed.getState().snapshot?.learnSummary || null);
+        // 0.3.2: 决策模型 keys of the 边聊边记 card.
+        const [ddraft, setDdraft] = React.useState(null);
+        const [dinitial, setDinitial] = React.useState(null);
+        const [autoLedger, setAutoLedger] = React.useState(() => feed.getState().snapshot?.autoLedger || null);
+        const [decisionModel, setDecisionModel] = React.useState(() => feed.getState().snapshot?.decisionModel || null);
         const [savedMinRev, setSavedMinRev] = React.useState(0);
-        const reduced = useDockReducedMotion();
 
         React.useEffect(() => (form?.subscribe ? form.subscribe(() => setSnapshot(form.getSnapshot())) : undefined), [form]);
         React.useEffect(() => {
           const sync = () => {
             const snap = feed.getState().snapshot;
             setCapabilities(snap?.capabilities || null);
-            setHostSettings(snap?.settings || null);
-            setProjects(Array.isArray(snap?.projects) ? snap.projects : []);
-            setLearnSummary(snap?.learnSummary || null);
+            setAutoLedger(snap?.autoLedger || null);
+            setDecisionModel(snap?.decisionModel || null);
           };
           const unsubscribe = feed.subscribe(sync);
           sync();
@@ -6388,15 +4607,10 @@ function SlateStatusOverlay({
             if (!current || !draft || JSON.stringify(draft) === JSON.stringify(current)) setDraft(next);
             return next;
           });
-          const nextR = resolveRemindDraft(snapshot.value);
-          setRinitial((current) => {
-            if (!current || !rdraft || JSON.stringify(rdraft) === JSON.stringify(current)) setRdraft(nextR);
-            return nextR;
-          });
-          const nextL = settingsResolveLearnDraft(snapshot.value);
-          setLinitial((current) => {
-            if (!current || !ldraft || JSON.stringify(ldraft) === JSON.stringify(current)) setLdraft(nextL);
-            return nextL;
+          const nextD = settingsResolveDecisionDraft(snapshot.value);
+          setDinitial((current) => {
+            if (!current || !ddraft || JSON.stringify(ddraft) === JSON.stringify(current)) setDdraft(nextD);
+            return nextD;
           });
         }, [snapshot, savedMinRev]);
 
@@ -6408,12 +4622,12 @@ function SlateStatusOverlay({
         }, [state]);
 
         const header = h('div', null, h('h3', { className: 'slate-title' }, t('settings.title')), h('p', { className: 'slate-sub' }, t('settings.subtitle')));
-        if (!form || !draft || !initial || !rdraft || !rinitial || !ldraft || !linitial) {
+        if (!form || !draft || !initial || !ddraft || !dinitial) {
           return h('div', { className: 'slate-page', 'data-slate-settings': 'true', lang: locale }, header, h('p', { className: 'slate-sub' }, t('settings.loading')));
         }
 
         const writable = snapshot.writable !== false;
-        const dirty = JSON.stringify(draft) !== JSON.stringify(initial) || remindSaveOps(rdraft, rinitial).length > 0 || settingsLearnSaveOps(ldraft, linitial).length > 0;
+        const dirty = JSON.stringify(draft) !== JSON.stringify(initial) || settingsDecisionSaveOps(ddraft, dinitial).length > 0;
         const clearStatus = () => {
           setState({ phase: 'idle', message: '' });
           setResetState({ phase: 'idle', message: '' });
@@ -6422,25 +4636,21 @@ function SlateStatusOverlay({
           setDraft({ ...draft, [key]: value });
           clearStatus();
         };
-        const setR = (next) => {
-          setRdraft(next);
-          clearStatus();
-        };
-        const setL = (next) => {
-          setLdraft(next);
+        const setD = (next) => {
+          setDdraft(next);
           clearStatus();
         };
         const discard = () => {
           setDraft(initial);
-          setRdraft(rinitial);
-          setLdraft(linitial);
+          setDdraft(dinitial);
           clearStatus();
         };
 
         const save = async () => {
-          const baseOps = [...settingsSaveOps(draft, initial), ...remindSaveOps(rdraft, rinitial)];
-          const ops = settingsDedupeOps([...baseOps, ...settingsLearnSaveOps(ldraft, linitial)]);
-          if (!ops.length) return;
+          const changes = [...settingsSaveOps(draft, initial), ...settingsDecisionSaveOps(ddraft, dinitial)];
+          if (!changes.length) return;
+          // Stored keys of removed settings cards go with the first save.
+          const ops = settingsDedupeOps([...changes, ...settingsLegacyDropOps(snapshot.value)]);
           setResetState({ phase: 'idle', message: '' });
           setState({ phase: 'saving', message: '' });
           const revAtSave = snapshot?.revision;
@@ -6449,8 +4659,7 @@ function SlateStatusOverlay({
             if (accepted) {
               if (typeof revAtSave === 'number') setSavedMinRev(revAtSave + 1);
               setInitial({ ...draft });
-              setRinitial(normalizeRemindDraft(rdraft));
-              setLinitial({ ...ldraft });
+              setDinitial({ ...ddraft });
             }
             setState(accepted ? { phase: 'saved', message: SETTINGS_NEEDS_RESTART ? `${t('settings.saved')} · ${t('settings.restartHint')}` : t('settings.saved') } : { phase: 'error', message: t('settings.saveFailed') });
           } catch {
@@ -6468,15 +4677,13 @@ function SlateStatusOverlay({
           setResetState({ phase: 'saving', message: '' });
           const revAtReset = snapshot?.revision;
           try {
-            const accepted = await form.mutate(settingsDedupeOps([...settingsResetOps(), ...remindResetOps(), ...settingsLearnResetOps()]), revAtReset);
+            const accepted = await form.mutate(settingsDedupeOps(settingsResetOps()), revAtReset);
             if (accepted) {
               if (typeof revAtReset === 'number') setSavedMinRev(revAtReset + 1);
               setDraft({ ...DEFAULT_SETTINGS });
               setInitial({ ...DEFAULT_SETTINGS });
-              setRdraft(remindDefaultDraft());
-              setRinitial(remindDefaultDraft());
-              setLdraft({ ...SETTINGS_LEARN_DEFAULTS });
-              setLinitial({ ...SETTINGS_LEARN_DEFAULTS });
+              setDdraft(settingsResolveDecisionDraft({}));
+              setDinitial(settingsResolveDecisionDraft({}));
             }
             setResetState(accepted ? { phase: 'saved', message: t('settings.resetDone') } : { phase: 'error', message: t('settings.saveFailed') });
           } catch {
@@ -6491,32 +4698,8 @@ function SlateStatusOverlay({
           'div',
           { className: 'slate-page', 'data-slate-settings': 'true', lang: locale },
           header,
-          // Card order (§4.9.2 + FR-38): remind → rule learning → board → refresh → status bar → works with.
-          h(SlateRemindCard, { t, rdraft, setR, writable, reduced, hasRelay: caps.strataLines === true, envLevel: remindSnapshotEnvLevel(hostSettings), notLoaded: known && caps.remind === false }),
-          h(SlateLearnCard, { t, locale, ctx, ldraft, setL, writable, hostSettings, caps, learnSummary, callRpc, api, openSession }),
-          h(SlateBoardCard, { t, rdraft, setR, writable, projects, callRpc }),
-          h(
-            'section',
-            { className: 'slate-card', 'data-slate-refresh': 'true' },
-            h('h4', { className: 'slate-card-title' }, t('settings.card.refresh')),
-            h(SlateSegments, {
-              label: t('settings.refreshSeconds'),
-              value: draft.refreshSeconds,
-              choices: SETTINGS_REFRESH_CHOICES,
-              labelOf: (choice) => t(`settings.refresh.${choice}`),
-              onChange: set('refreshSeconds'),
-              disabled: !writable,
-            }),
-            h('p', { className: 'slate-hint' }, t('settings.refreshHint')),
-            h(SlateSegments, {
-              label: t('settings.recentDoneHours'),
-              value: draft.recentDoneHours,
-              choices: SETTINGS_RECENT_CHOICES,
-              labelOf: (choice) => t(`settings.recent.${choice}`),
-              onChange: set('recentDoneHours'),
-              disabled: !writable,
-            })
-          ),
+          // Card order (0.3.2): 边聊边记 → status bar → works with.
+          h(SlateLedgerCard, { t, ddraft, setD, writable, autoLedger, decisionModel, callRpc }),
           h(
             'section',
             { className: 'slate-card', 'data-slate-dock': 'true' },

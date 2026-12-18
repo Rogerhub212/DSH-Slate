@@ -1,11 +1,14 @@
 /**
- * M3 optional decision-model project-rule extractor.
+ * Corrections in a manual fold summary → 边聊边记 project memories.
  *
- * Focuses strictly on extracting concrete project-scoped rules from user
- * corrections, explicit prohibitions ("don't do this"), or manual fold summaries.
- * Strictly zero LLM calls when `learnEnabled !== true`, when no correction cues
- * appear (including questions/inquiries), or during automatic Strata folds (`auto !== false`).
- * Reuses `src/learn/runner.js` activeSource / decision model selection + custom endpoint support.
+ * 0.3.2: this used to keep its own "project rules". It now writes only through the 边聊边记 ledger
+ * (`applyLedgerOps`), so a correction is one project memory: undoable from the undo bar, eligible
+ * for 写入全局记忆, and never stored a second time when the chat line already recorded it.
+ *
+ * What it adds over the chat-line ledger: a manual Strata fold summary is longer than one chat line
+ * and states corrections in the AI's own words, so it gets one model call that sees the existing
+ * memories. Strictly zero LLM calls when 边聊边记 is off, when no correction cues appear (including
+ * questions), or during automatic Strata folds (the caller passes manual folds only).
  * Never calls `ctx.llm` or `.stream(` directly (gate X22).
  */
 
@@ -14,10 +17,12 @@ import { sanitizeExportText } from '../slate-context.js';
 import {
   completeCustomLearningJson,
   completeLearningJson,
-  defaultModel,
-  inspectLearnModelEnvironment,
   resolveLlmServicesFromCtx,
+  resolveRuleLearningTarget,
 } from './llm.js';
+import { applyLedgerOps, bigramCoverage, validateLedgerOps } from '../ledger/auto-ledger.js';
+
+export { resolveRuleLearningTarget };
 
 const CORRECTION_CUE_RE = /(?:不要(?:再|默认|使用|直接)?|别(?:再|用|默认|动|这么)|禁止|严禁|记住(?:以后)?|以后(?:都|别|不要|记住|必须|统一|一律)|始终(?:使用|先|走)|必须先|切勿|don['’]?t\s+(?:use|default|run|modify|edit|assume)|do\s+not\s+(?:use|default|run|modify|edit|assume)|never\s+(?:use|run|commit|modify)|stop\s+(?:using|running)|from\s+now\s+on|always\s+(?:use|run|check)|remember\s+(?:not\s+to|to))/i;
 
@@ -52,47 +57,21 @@ export function looksLikeRuleCorrection(text) {
   return CORRECTION_CUE_RE.test(withoutQuoted);
 }
 
-function normRuleText(text) {
-  return String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+/** A candidate that restates an active memory in other words (0..1 bigram overlap either way). */
+export const NEAR_DUPLICATE_COVERAGE = 0.7;
+
+export function isNearDuplicateMemory(text, memories = []) {
+  for (const m of memories) {
+    if (!m || m.active === false || !m.text) continue;
+    if (Math.max(bigramCoverage(text, m.text), bigramCoverage(m.text, text)) >= NEAR_DUPLICATE_COVERAGE) return true;
+  }
+  return false;
 }
 
 /**
- * Align model routing directly with `src/learn/runner.js` (`activeSource`, `detectedDecision`,
- * `custom-decision`, `host-decision`, and `agentDefaultModel` fallback).
- */
-export function resolveRuleLearningTarget(services, settings = {}, env) {
-  const modelEnv = inspectLearnModelEnvironment(services, settings, env);
-  const canUseHostLlm = Boolean(services?.llm && typeof services.llm.stream === 'function');
-  const hostDefaultModel = defaultModel(services?.agentDefaultModel);
-
-  if (modelEnv.activeSource === 'custom-decision') {
-    return {
-      kind: 'custom',
-      baseUrl: settings.learnDecisionBaseUrl,
-      model: settings.learnDecisionModel,
-      apiKey: settings.learnDecisionApiKey,
-    };
-  }
-  if (modelEnv.activeSource === 'host-decision' && canUseHostLlm && modelEnv.detectedDecision) {
-    return {
-      kind: 'host',
-      provider: modelEnv.detectedDecision.provider,
-      model: modelEnv.detectedDecision.model,
-    };
-  }
-  if (canUseHostLlm && hostDefaultModel) {
-    return {
-      kind: 'default',
-      provider: hostDefaultModel.provider,
-      model: hostDefaultModel.model,
-    };
-  }
-  return null;
-}
-
-/**
- * Extract concrete project rules from a user message or manual fold summary using the
- * optional out-of-session decision model. Returns `{ ok, skipped?, added, llmCalls, targetKind? }`.
+ * Turn the corrections in `text` (a manual fold summary) into 边聊边记 project memories.
+ * Returns `{ ok, skipped?, added, activities, llmCalls, targetKind? }`; `added` are the memory texts.
+ * `deps` are the ledger deps (`isPromoted`, `emitSuperseded`) passed on to `applyLedgerOps`.
  */
 export async function extractProjectRulesFromText({
   ctx,
@@ -100,51 +79,57 @@ export async function extractProjectRulesFromText({
   projectId,
   text,
   existingRules = [],
-  source = 'decision-learned',
   managedStore = null,
+  sessionId = '',
+  deps = {},
   seenHashes = null,
-  now = Date.now,
   env,
   fetchImpl,
 } = {}) {
-  if (settings?.learnEnabled !== true) {
-    return { ok: true, skipped: 'learn-disabled', added: [], llmCalls: 0 };
-  }
+  const skip = (reason) => ({ ok: true, skipped: reason, added: [], activities: [], llmCalls: 0 });
+  if (managedStore?.getPrefsSync?.().autoLedger === false) return skip('auto-ledger-off');
   const pid = typeof projectId === 'string' ? projectId.trim() : '';
-  if (!pid) {
-    return { ok: true, skipped: 'no-project', added: [], llmCalls: 0 };
-  }
-  if (!looksLikeRuleCorrection(text)) {
-    return { ok: true, skipped: 'no-correction-cue', added: [], llmCalls: 0 };
-  }
+  if (!pid) return skip('no-project');
+  if (!looksLikeRuleCorrection(text)) return skip('no-correction-cue');
   const safeText = sanitizeExportText(text, 1200);
-  if (!safeText) {
-    return { ok: true, skipped: 'empty-text', added: [], llmCalls: 0 };
-  }
+  if (!safeText) return skip('empty-text');
   const digest = createHash('sha256').update(`${pid}:${safeText}`).digest('hex').slice(0, 16);
-  if (seenHashes?.has(digest)) {
-    return { ok: true, skipped: 'deduped', added: [], llmCalls: 0 };
-  }
+  if (seenHashes?.has(digest)) return skip('deduped');
 
   const services = resolveLlmServicesFromCtx(ctx);
   const target = resolveRuleLearningTarget(services, settings, env);
-  if (!target) {
-    return { ok: true, skipped: 'no-model', added: [], llmCalls: 0 };
-  }
+  if (!target) return skip('no-model');
 
   if (seenHashes) {
     seenHashes.add(digest);
     while (seenHashes.size > 400) seenHashes.delete(seenHashes.keys().next().value);
   }
 
+  let memories = Array.isArray(existingRules) ? existingRules : [];
+  if (managedStore?.readProject) {
+    try {
+      memories = (await managedStore.readProject(pid)).rules || memories;
+    } catch {
+      // Keep the caller's list.
+    }
+  }
+  const active = memories.filter((m) => m && m.active !== false && m.text);
+
   const system = [
     'Extract only concrete, project-specific engineering rules stated as explicit user corrections, prohibitions, or persistent preferences.',
-    'Do NOT invent generic coding advice. If no concrete project rule is stated, return {"rules":[]}.',
+    'Do NOT invent generic coding advice. Do NOT repeat a rule that one of the existing project memories already states, even in other words.',
+    'If no new concrete project rule is stated, return {"rules":[]}.',
     'Output strict JSON: {"rules":[{"text":"<concise rule <=120 chars, no file system paths or secrets>"}]}.',
   ].join('\n');
 
-  const prompt = `User feedback / session correction (redacted):\n${safeText}`;
+  const prompt = [
+    'Existing project memories:',
+    ...(active.length ? active.slice(-30).map((m) => `- ${sanitizeExportText(m.text, 120)}`) : ['(none)']),
+    '',
+    `User feedback / session correction (redacted):\n${safeText}`,
+  ].join('\n');
 
+  let rawRules;
   try {
     const res = target.kind === 'custom'
       ? await completeCustomLearningJson({
@@ -169,35 +154,25 @@ export async function extractProjectRulesFromText({
             : undefined,
           providerWaitMs: 250,
         });
-
-    const rawRules = Array.isArray(res?.json?.rules) ? res.json.rules : [];
-    const existingSet = new Set(
-      (Array.isArray(existingRules) ? existingRules : [])
-        .map((r) => normRuleText(r?.text))
-        .filter(Boolean),
-    );
-    const added = [];
-    for (const candidate of rawRules.slice(0, 3)) {
-      const clean = sanitizeExportText(
-        typeof candidate === 'string' ? candidate : candidate?.text,
-        160,
-      );
-      if (!clean || clean.length < 6 || GENERIC_PLATITUDE_RE.test(clean)) continue;
-      const key = normRuleText(clean);
-      if (!key || existingSet.has(key)) continue;
-      existingSet.add(key);
-      if (managedStore?.addRule) {
-        await managedStore.addRule(pid, {
-          text: clean,
-          active: true,
-          source,
-          createdAt: now(),
-        });
-      }
-      added.push(clean);
-    }
-    return { ok: true, added, llmCalls: 1, targetKind: target.kind };
+    rawRules = Array.isArray(res?.json?.rules) ? res.json.rules : [];
   } catch {
-    return { ok: false, added: [], llmCalls: 1, targetKind: target.kind, reason: 'llm-error' };
+    return { ok: false, added: [], activities: [], llmCalls: 1, targetKind: target.kind, reason: 'llm-error' };
+  }
+
+  const candidates = [];
+  for (const candidate of rawRules.slice(0, 3)) {
+    const clean = sanitizeExportText(typeof candidate === 'string' ? candidate : candidate?.text, 160);
+    if (!clean || clean.length < 6 || GENERIC_PLATITUDE_RE.test(clean)) continue;
+    if (isNearDuplicateMemory(clean, [...active, ...candidates.map((c) => ({ text: c.text }))])) continue;
+    candidates.push({ op: 'add_memory', text: clean });
+  }
+  const ops = validateLedgerOps(candidates, { memories: active });
+  if (!ops.length) return { ok: true, added: [], activities: [], llmCalls: 1, targetKind: target.kind };
+  if (!managedStore) return { ok: true, added: ops.map((o) => o.text), activities: [], llmCalls: 1, targetKind: target.kind };
+  try {
+    const activities = await applyLedgerOps({ managedStore, projectId: pid, sessionId, ops, deps });
+    return { ok: true, added: activities.map((a) => a.text), activities, llmCalls: 1, targetKind: target.kind };
+  } catch {
+    return { ok: false, added: [], activities: [], llmCalls: 1, targetKind: target.kind, reason: 'write-failed' };
   }
 }

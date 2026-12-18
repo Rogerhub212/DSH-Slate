@@ -1,308 +1,44 @@
-// DSH-Slate 0.2.x UI, Settings Page & Bilingual Dictionary tests (FR-33, FR-36, FR-38, AC-45, AC-50).
+// DSH-Slate 0.2.x UI, Settings Page & Bilingual Dictionary tests (FR-33, AC-45, AC-50; 0.3.2 边聊边记 card).
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { createTranslator, en, zh } from '../src/i18n/index.js';
-import {
-  SB_WRONG_REASONS,
-  sbCanReportWrong,
-  sbFormatTokenCount,
-  sbHumanGlobTarget,
-  sbLearnPlainText,
-  sbProjectModeInfo,
-  sbRuleSummaryText,
-  sbRuleTechDetail,
-  sbWrongQuickParams,
-  sbWrongReasonKey,
-} from '../src/ui/model.js';
+import { en, zh } from '../src/i18n/index.js';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const tZh = createTranslator('zh');
-const tEn = createTranslator('en');
 
 function extractPlaceholders(template) {
   return [...new Set(Array.from(String(template).matchAll(/\{([a-zA-Z0-9_]+)\}/g), (m) => m[1]))].sort();
 }
 
-test('sbProjectModeInfo resolves auto, detectedMode, manual overrides, and effectiveMode', () => {
-  assert.deepEqual(sbProjectModeInfo({ mode: 'auto', detectedMode: 'general', effectiveMode: 'general' }), {
-    mode: 'auto',
-    detectedMode: 'general',
-    effectiveMode: 'general',
-    isAuto: true,
-    isGeneral: true,
-    hasModeData: true,
-  });
-
-  assert.deepEqual(sbProjectModeInfo({ mode: 'auto', detectedMode: 'code', effectiveMode: 'code' }), {
-    mode: 'auto',
-    detectedMode: 'code',
-    effectiveMode: 'code',
-    isAuto: true,
-    isGeneral: false,
-    hasModeData: true,
-  });
-
-  // Manual override beats detectedMode
-  assert.deepEqual(sbProjectModeInfo({ mode: 'general', detectedMode: 'code' }), {
-    mode: 'general',
-    detectedMode: 'code',
-    effectiveMode: 'general',
-    isAuto: false,
-    isGeneral: true,
-    hasModeData: true,
-  });
-
-  assert.deepEqual(sbProjectModeInfo({ mode: 'code', detectedMode: 'general' }), {
-    mode: 'code',
-    detectedMode: 'general',
-    effectiveMode: 'code',
-    isAuto: false,
-    isGeneral: false,
-    hasModeData: true,
-  });
-
-  // Auto mode with a learned rule setting effectiveMode = general
-  assert.deepEqual(sbProjectModeInfo({ mode: 'auto', detectedMode: 'code', effectiveMode: 'general' }), {
-    mode: 'auto',
-    detectedMode: 'code',
-    effectiveMode: 'general',
-    isAuto: true,
-    isGeneral: true,
-    hasModeData: true,
-  });
-
-  // Missing / legacy project snapshot defaults safely
-  assert.deepEqual(sbProjectModeInfo(null), {
-    mode: 'auto',
-    detectedMode: 'code',
-    effectiveMode: 'code',
-    isAuto: true,
-    isGeneral: false,
-    hasModeData: false,
-  });
-});
-
-test('sbFormatTokenCount formats integers cleanly without currency', () => {
-  assert.equal(sbFormatTokenCount(0), '0');
-  assert.equal(sbFormatTokenCount(-10), '0');
-  assert.equal(sbFormatTokenCount(NaN), '0');
-  assert.equal(sbFormatTokenCount(null), '0');
-  assert.equal(sbFormatTokenCount(42), '42');
-  assert.equal(sbFormatTokenCount(999), '999');
-  assert.equal(sbFormatTokenCount(1000), '1k');
-  assert.equal(sbFormatTokenCount(1500), '1.5k');
-  assert.equal(sbFormatTokenCount(4000), '4k');
-  assert.equal(sbFormatTokenCount(12000), '12k');
-  assert.equal(sbFormatTokenCount(60000), '60k');
-  assert.equal(sbFormatTokenCount(412000), '412k');
-  assert.equal(sbFormatTokenCount(999900), '1M');
-  assert.equal(sbFormatTokenCount(1500000), '1.5M');
-  assert.equal(sbFormatTokenCount(2000000), '2M');
-});
-
-test('sbCanReportWrong and sbWrongQuickParams handle active and handled entries', () => {
-  assert.equal(sbCanReportWrong({ causeId: 'c0123456789abcdef', response: 'pending' }), true);
-  assert.equal(sbCanReportWrong({ causeId: 'c0123456789abcdef', response: 'ok' }), true);
-  assert.equal(sbCanReportWrong({ causeId: 'c0123456789abcdef', response: 'acknowledged' }), true);
-  assert.equal(sbCanReportWrong({ causeId: '' }), false);
-  assert.equal(sbCanReportWrong({ causeId: '   ' }), false);
-  assert.equal(sbCanReportWrong({}), false);
-  assert.equal(sbCanReportWrong(null), false);
-
-  for (const r of SB_WRONG_REASONS) {
-    const key = sbWrongReasonKey(r);
-    assert.ok(zh[key], `missing zh key for reason ${r}: ${key}`);
-    assert.ok(en[key], `missing en key for reason ${r}: ${key}`);
-  }
-
-  assert.deepEqual(
-    sbWrongQuickParams({
-      kind: 'stale',
-      summary: '改了 report.pdf，还在用改动前 python -m py_compile a.py 的通过结果',
-    }),
-    { files: 'report.pdf', cmd: 'python -m py_compile a.py' }
-  );
-
-  assert.deepEqual(
-    sbWrongQuickParams({
-      kind: 'gap',
-      params: { files: ['out/chart.png', 'out/summary.pdf'] },
-    }),
-    { files: ['out/chart.png', 'out/summary.pdf'] }
-  );
-});
-
-test('sbRuleSummaryText summarizes all 6 declarative rule types in zh and en', () => {
-  const cases = [
-    {
-      rule: { type: 'pathClass', match: { glob: ['tmp/**'] }, effect: { class: 'ignore' } },
-      zh: '改 tmp/** 不再提醒跑测试',
-      en: "Edits to tmp/** won't trigger test reminders",
-    },
-    {
-      rule: { type: 'pathClass', match: { glob: ['**/*.pdf', '**/*.png'] }, effect: { class: 'doc' } },
-      zh: '改 **/*.pdf, **/*.png 按文档处理（不提醒跑测试）',
-      en: 'Treat **/*.pdf, **/*.png as docs/non-code (no test reminders)',
-    },
-    {
-      rule: { type: 'pathClass', match: { glob: ['scripts/*.sh'] }, effect: { class: 'code' } },
-      zh: '改 scripts/*.sh 按代码处理（改动后需验证）',
-      en: 'Treat scripts/*.sh as code (require checks after edits)',
-    },
-    {
-      rule: { type: 'verifyCommand', match: { exe: 'python', args: ['-m', 'py_compile'] }, effect: { tier: 'none' } },
-      zh: '运行 python -m py_compile 不算跑过测试',
-      en: "Running python -m py_compile doesn't count as a test check",
-    },
-    {
-      rule: { type: 'verifyCommand', match: { exe: 'npm', args: ['run', 'check'] }, effect: { tier: 'A' } },
-      zh: '运行 npm run check 算作正式验证',
-      en: 'Running npm run check counts as a full check',
-    },
-    {
-      rule: { type: 'verifyCommand', match: { exe: 'node', path: 'scripts/smoke.mjs' }, effect: { tier: 'B' } },
-      zh: '运行 node scripts/smoke.mjs 算作脚本验证',
-      en: 'Running node scripts/smoke.mjs counts as a script check',
-    },
-    {
-      rule: { type: 'probeCommand', match: { exe: 'rg', path: 'scripts/info.py' }, effect: { probe: true } },
-      zh: '把 rg scripts/info.py 当作只读查看命令（失败不报错）',
-      en: 'Treat rg scripts/info.py as a read-only probe (failures ignored)',
-    },
-    {
-      rule: { type: 'runnerCoverage', match: { runner: 'pytest' }, effect: { covers: ['**/*.py'] } },
-      zh: 'pytest 只覆盖 **/*.py 的改动',
-      en: 'pytest only covers changes in **/*.py',
-    },
-    {
-      rule: { type: 'fileDependency', match: { from: ['data/*.csv'] }, effect: { readBy: ['pytest'] } },
-      zh: '改 data/*.csv 后需要重跑 pytest',
-      en: 'Changes to data/*.csv require rerunning pytest',
-    },
-    {
-      rule: { type: 'projectMode', match: { project: true }, effect: { mode: 'general' } },
-      zh: '该项目按通用任务处理（不触发代码测试提醒）',
-      en: 'Treat this project as general tasks (no code-test reminders)',
-    },
-    {
-      rule: { type: 'projectMode', match: { project: true }, effect: { mode: 'code' } },
-      zh: '该项目按代码开发处理（开启代码测试提醒）',
-      en: 'Treat this project as a code project (enable code-test reminders)',
-    },
-  ];
-  for (const c of cases) {
-    assert.equal(sbRuleSummaryText(c.rule, tZh), c.zh);
-    assert.equal(sbRuleSummaryText(c.rule, tEn), c.en);
-  }
-  assert.equal(sbRuleSummaryText({ id: 'r-custom', label: 'Custom label' }, tEn), 'Custom label');
-  assert.equal(sbRuleSummaryText(null, tZh), '');
-});
-
-test('sbLearnPlainText and sbRuleTechDetail produce zero-jargon v2 headlines and technical details', () => {
-  assert.equal(sbHumanGlobTarget(['tmp/**'], tZh), 'tmp 文件夹');
-  assert.equal(sbHumanGlobTarget(['tmp/**'], tEn), 'the tmp folder');
-  assert.equal(sbHumanGlobTarget(['**/*.dat'], tZh), '.dat 文件');
-  assert.equal(sbHumanGlobTarget(['tmp/*.ps1'], tZh), 'tmp 里的 .ps1 文件');
-
-  const projPathRule = {
-    scope: 'project',
-    projectName: 'DemoRepo',
-    type: 'pathClass',
-    match: { glob: ['tmp/**'] },
-    effect: { class: 'ignore' },
-  };
-  const zhHeadline = sbLearnPlainText(projPathRule, tZh);
-  const enHeadline = sbLearnPlainText(projPathRule, tEn);
-  assert.equal(zhHeadline, '在 DemoRepo 里改 tmp 文件夹时，别再提醒我“没跑测试”');
-  assert.equal(enHeadline, "Don't remind me to run tests when editing the tmp folder in DemoRepo");
-  assert.equal(zhHeadline.includes('**'), false, 'plain headline must not expose raw glob wildcards');
-  assert.equal(enHeadline.includes('**'), false, 'plain headline must not expose raw glob wildcards');
-  assert.equal(sbRuleTechDetail(projPathRule), 'pathClass(tmp/**) → ignore');
-
-  const globalDocRule = {
-    scope: 'global',
-    projectName: null,
-    type: 'pathClass',
-    match: { glob: ['scratch/**'] },
-    effect: { class: 'doc' },
-  };
-  assert.equal(sbLearnPlainText(globalDocRule, tZh), '在所有项目里，改 scratch 文件夹时不当成改代码');
-  assert.equal(sbLearnPlainText(globalDocRule, tEn), "Don't treat edits to the scratch folder in any project as code changes");
-
-  const modeRule = {
-    scope: 'project',
-    projectName: 'DemoRepo',
-    type: 'projectMode',
-    match: { project: true },
-    effect: { mode: 'code' },
-  };
-  assert.equal(sbLearnPlainText(modeRule, tZh), '把 DemoRepo 当作代码项目，开启“改代码后提醒跑测试”');
-  assert.equal(sbLearnPlainText(modeRule, tEn), 'Treat DemoRepo as a code project (remind to run tests after code edits)');
-  assert.equal(sbRuleTechDetail(modeRule), 'projectMode → code');
-});
-
-test('0.2.x i18n keys exist in both zh and en with exact placeholder parity', () => {
+test('0.2.x / 0.3.2 i18n keys exist in both zh and en with exact placeholder parity', () => {
   const required = [
     'project.mode.general',
     'project.mode.code',
-    'project.mode.auto',
     'project.mode.switchToGeneral',
     'project.mode.switchToCode',
     'project.mode.resetAuto',
-    'project.mode.generalHint',
-    'remind.wrong',
-    'remind.wrong.title',
-    'remind.wrong.reason.notCode',
-    'remind.wrong.reason.isCheck',
-    'remind.wrong.reason.expectedFail',
-    'remind.wrong.reason.notSame',
-    'remind.wrong.reason.wrongMode',
-    'remind.wrong.reason.other',
-    'remind.wrong.notePlaceholder',
-    'remind.wrong.submit',
-    'remind.wrong.cancel',
-    'remind.wrong.quickTitle',
-    'remind.wrong.applied',
-    'remind.wrong.recorded',
-    'project.rules.btn',
-    'project.rules.suggestions',
-    'project.rules.empty',
-    'project.rules.adopt',
-    'project.rules.dismiss',
-    'project.rules.undo',
-    'project.rules.restore',
-    'project.rules.fileError',
-    'settings.learn.title',
-    'settings.learn.hint',
-    'settings.learn.enabled',
-    'settings.learn.model',
-    'settings.learn.modelDefault',
-    'settings.learn.modelNone',
-    'settings.learn.frequency',
-    'settings.learn.freq.daily',
-    'settings.learn.freq.3days',
-    'settings.learn.freq.weekly',
-    'settings.learn.freq.manual',
-    'settings.learn.caps',
-    'settings.learn.lastRun',
-    'settings.learn.neverRun',
-    'settings.learn.monthUsed',
-    'settings.learn.runNow',
-    'settings.learn.running',
-    'settings.learn.disableApplied',
-    'settings.learn.learnedHeader',
-    'settings.learn.summary',
-    'settings.learn.bugs',
-    'settings.learn.copyBugs',
-    'settings.learn.copied',
-    'settings.learn.mem0Note',
-    'settings.learn.empty',
+    'settings.card.ledger',
+    'settings.ledger.hint',
+    'settings.decision.title',
+    'settings.decision.desc',
+    'settings.decision.using.custom',
+    'settings.decision.using.host',
+    'settings.decision.using.default',
+    'settings.decision.using.none',
+    'settings.decision.test',
+    'settings.decision.testOk',
+    'settings.decision.testFail',
   ];
   assert.deepEqual(Object.keys(zh).sort(), Object.keys(en).sort());
+  // 0.3.2: the old rule-learning card and its assist dialog are gone from both dictionaries.
+  assert.deepEqual(Object.keys(zh).filter((k) => k.startsWith('settings.learn') || k.startsWith('project.rules.')), []);
+  assert.equal(zh['settings.decision.desc'], '边聊边记用哪个模型判断约定和待办；不填就用默认模型。');
+  assert.equal(en['settings.decision.desc'], 'The model Note as you chat uses to judge agreements and todos; leave it empty to use the default model.');
+  assert.equal(en['settings.card.ledger'], en['ledger.auto.switch']);
+  assert.equal(zh['settings.card.ledger'], '边聊边记');
   for (const key of required) {
     assert.equal(typeof zh[key], 'string', `missing zh['${key}']`);
     assert.equal(typeof en[key], 'string', `missing en['${key}']`);
@@ -312,26 +48,15 @@ test('0.2.x i18n keys exist in both zh and en with exact placeholder parity', ()
   }
 });
 
-test('client.js exposes all 12 new 0.2.x RPC helpers', async () => {
+test('client.js exposes the kept rule and 决策模型 RPC helpers, and none of the removed learn ones', async () => {
   const clientSrc = await readFile(join(root, 'src', 'client.js'), 'utf8');
-  const endpoints = [
-    'setProjectMode',
-    'reportWrongReminder',
-    'getQuickRules',
-    'applyQuickRule',
-    'getRules',
-    'revokeRule',
-    'restoreRule',
-    'revertRules',
-    'acceptSuggestion',
-    'dismissSuggestion',
-    'learnNow',
-    'getLearnState',
-  ];
-  for (const ep of endpoints) {
+  const kept = ['setProjectMode', 'getRules', 'revokeRule', 'restoreRule', 'revertRules', 'detectDecisionModels', 'testDecisionModel'];
+  for (const ep of kept) {
     assert.ok(clientSrc.includes(`${ep}:`), `client.js missing helper ${ep}`);
     assert.ok(clientSrc.includes(`'${ep}'`), `client.js missing RPC endpoint '${ep}'`);
   }
+  const removed = ['reportWrongReminder', 'getQuickRules', 'applyQuickRule', 'acceptSuggestion', 'dismissSuggestion', 'learnNow', 'getLearnState', 'detectLearnModels', 'prepareDecisionAssist', 'assistDecisionModelSetup'];
+  for (const ep of removed) assert.equal(clientSrc.includes(`'${ep}'`), false, `client.js still calls '${ep}'`);
 });
 
 test('Static gates X4, X5, X6, X7, X11 and M5 pass across all T-E UI files', async () => {
@@ -339,8 +64,6 @@ test('Static gates X4, X5, X6, X7, X11 and M5 pass across all T-E UI files', asy
     'src/i18n/zh.js',
     'src/i18n/en.js',
     'src/client.js',
-    'src/ui/model.js',
-    'src/ui/sidebar.js',
     'src/settings-page.js',
     'src/styles.css',
   ];
@@ -349,12 +72,7 @@ test('Static gates X4, X5, X6, X7, X11 and M5 pass across all T-E UI files', asy
 
   // ---- X4: banned words + 6-key token allowlist ----
   const X4_TOKEN_ALLOWED = new Set([
-    'settings.refreshHint',
     'settings.wake.warn',
-    'settings.learn.caps',
-    'settings.learn.lastRun',
-    'settings.learn.monthUsed',
-    'settings.learn.hint',
     'overlay.initModal.estimatedChars',
   ]);
   const X4_BANNED = [/0\s*Token/i, /零\s*Token/i, /\btight\b/i, /\bcritical\b/i, /紧/, /危/, /自动状态机/, /本日省/, /已省/, /倒计时/];
@@ -438,35 +156,12 @@ test('Static gates X4, X5, X6, X7, X11 and M5 pass across all T-E UI files', asy
   assert.deepEqual(failures, [], `Static gates failed:\n${failures.join('\n')}`);
 });
 
-test('Learn error codes have bilingual zh/en copy and settings-page filters learned rules strictly', async () => {
-  const codes = ['MAX_TOKENS', 'TIMEOUT', 'BAD_JSON', 'ABORTED', 'NO_MODEL', 'NO_SERVICE', 'MONTHLY_CAP', 'TOKEN_CAP', 'LLM_FAILED', 'INSECURE_URL'];
-  for (const code of codes) {
-    const key = `settings.learn.err.${code}`;
-    assert.equal(typeof zh[key], 'string', `missing zh key ${key}`);
-    assert.equal(typeof en[key], 'string', `missing en key ${key}`);
-    assert.ok(zh[key].trim().length > 0, `empty zh key ${key}`);
-    assert.ok(en[key].trim().length > 0, `empty en key ${key}`);
-  }
-  assert.match(zh['settings.learn.err.MAX_TOKENS'], /思考|推理/);
-  assert.match(en['settings.learn.err.MAX_TOKENS'], /reasoning|thinking/i);
-  assert.match(zh['settings.learn.err.MAX_TOKENS'], /插件配置文件/);
-  assert.match(en['settings.learn.err.MAX_TOKENS'], /plugin config file/i);
-  assert.equal(zh['settings.learn.err.MAX_TOKENS'].includes('learnRunOutputCap'), false);
-  assert.equal(en['settings.learn.err.MAX_TOKENS'].includes('learnRunOutputCap'), false);
-  assert.ok(zh['settings.learn.runPartial'] && en['settings.learn.runPartial']);
-  assert.ok(zh['settings.learn.scopeGlobal'] && en['settings.learn.scopeGlobal']);
-
+test('settings page (0.3.2): the 边聊边记 card has only the switch and 决策模型; the learn card and assist dialog are gone', async () => {
   const pageSrc = await readFile(join(root, 'src', 'settings-page.js'), 'utf8');
-  assert.ok(
-    pageSrc.includes(".filter((r) => r?.source?.kind === 'learned')"),
-    'settings-page.js must filter learned list to source.kind === learned',
-  );
-  assert.ok(
-    pageSrc.includes("r.enabled !== false && r.source?.kind === 'learned'"),
-    'appliedCount fallback must only count enabled learned rules',
-  );
-  assert.ok(
-    pageSrc.includes('settingsFormatLearnError(t, res.errorCode, res.error)'),
-    'runNow must format structured errorCode via settingsFormatLearnError',
-  );
+  for (const gone of ['SlateLearnCard', 'SlateAssistDialog', 'learnNow', 'prepareDecisionAssist', 'assistDecisionModelSetup', 'learnFrequency', 'learnDisableApplied', 'settings.learn.']) {
+    assert.equal(pageSrc.includes(gone), false, `settings-page.js still mentions ${gone}`);
+  }
+  assert.ok(pageSrc.includes("callRpc('setAutoLedger'"), 'the 边聊边记 switch writes through setAutoLedger');
+  assert.ok(pageSrc.includes("'data-slate-decision-model'"), '决策模型 item is on the card');
+  assert.ok(pageSrc.includes("t('settings.decision.desc')"), '决策模型 shows its description');
 });

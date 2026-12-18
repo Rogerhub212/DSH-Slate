@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { parseTestCounts } from './evidence.js';
 import { classifyCheckKind, countsAsCheck, createShellPairer, runnerSigOf, shellCommandOf, resultCallIdOf } from './observer.js';
 import { redactLine } from './redact.js';
+import { stripInlineMarkdown } from './plain-text.js';
 import { sanitizeUserMessageText, USER_MESSAGE_CACHE_LIMIT, USER_MESSAGE_MAX_CHARS } from './docs/user-messages.js';
 
 export const STATES = Object.freeze(['error', 'approval', 'question', 'failing', 'interrupted', 'running', 'done', 'idle']);
@@ -40,44 +41,14 @@ export const TRACKED_EVENT_TYPES = Object.freeze(new Set([
   'session/title',
 ]));
 
-/**
- * Escalation flag (§2.7.1): not a ninth state but a mark on any state, meaning "Slate
- * reminded up to the limit and got no response; it is yours now". An escalated session
- * needs attention whatever its state; inside the attention group it sorts with its own
- * state's priority, and after `interrupted` when its state is not an attention state.
- */
-export const ESCALATED_RANK = 5.5;
-
-/** Set or clear the escalation flag. Returns whether it changed. */
-export function setEscalated(rec, on, at = Date.now()) {
-  const value = Boolean(on);
-  if (Boolean(rec.escalated) === value) return false;
-  rec.escalated = value;
-  rec.escalatedAt = value ? at : 0;
-  return true;
+/** Whether a session needs the user: an attention state. */
+export function needsAttention(state) {
+  return ATTENTION_STATES.has(state);
 }
 
-/**
- * Whether a session needs the user: an attention state, or the escalation flag.
- * `owned` (0.2.2, user 2026-12-05 「先注入，处理不了再升级」): the reminder engine is handling
- * this session's `failing` (it held the turn open with a reminder, or the user acknowledged
- * it). Such a `failing` needs the user only once it escalated; one the engine could not
- * remind (reminders off, the kind off, a session it cannot reach, no turn-stopping this
- * turn) needs the user right away, as before.
- */
-export function needsAttention(state, escalated, owned = false) {
-  if (state === 'failing' && owned && !escalated) return false;
-  return ATTENTION_STATES.has(state) || Boolean(escalated);
-}
-
-/**
- * Sort rank inside the lists: the state's priority, escalated non-attention states after
- * `interrupted`; a `failing` the engine handles (not escalated) sorts with `done`.
- */
-export function displayRank(state, escalated, owned = false) {
-  if (state === 'failing' && owned && !escalated) return STATE_PRIORITY.done;
-  if (ATTENTION_STATES.has(state)) return STATE_PRIORITY[state];
-  return escalated ? ESCALATED_RANK : (STATE_PRIORITY[state] ?? 99);
+/** Sort rank inside the lists: the state's priority. */
+export function displayRank(state) {
+  return STATE_PRIORITY[state] ?? 99;
 }
 
 export const MACHINE_SESSION_RE = /^\[dsh-[a-z0-9-]+:delegated\s+[a-z0-9_-]+\]/i;
@@ -110,11 +81,6 @@ export function createRecord(id) {
     toolCalls: new Map(),
     ratio: null,
     source: 'live',
-    escalated: false,
-    escalatedAt: 0,
-    /** The reminder engine handles this turn's `failing` (set at `turn/end`, cleared at `turn/start`). */
-    slateOwnedFailing: false,
-    takenOverBy: null,
   };
 }
 
@@ -143,7 +109,7 @@ function textOf(content) {
 
 /** First sentence of a reply (for the "progress" line). */
 export function firstSentence(text) {
-  const clean = String(text || '').replace(/\s+/g, ' ').trim();
+  const clean = stripInlineMarkdown(String(text || '')).replace(/\s+/g, ' ').trim();
   if (!clean) return '';
   const m = clean.match(/^(.+?[。！？!?]|.+?\.(?=\s|$))/);
   return (m ? m[1] : clean).trim();
@@ -234,7 +200,6 @@ export function applyEvent(rec, event, env = {}) {
       rec.doneAt = 0;
       rec.retryCount = 0;
       rec.turnChecks = [];
-      rec.slateOwnedFailing = false;
       setState(rec, 'running', at);
       return true;
     }

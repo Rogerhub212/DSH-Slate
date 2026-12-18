@@ -8,14 +8,12 @@ import { compactCommandTitle } from '../src/legacy.js';
 import { stripLeadingDirectoryCommands } from '../src/shell-command.js';
 import { resultCallIdOf } from '../src/observer.js';
 import { redactSecrets } from '../src/redact.js';
-import { createRemindStore } from '../src/remind/store.js';
 import * as H from './live-harness.mjs';
 
 const OUT = join(H.REPO_ROOT, 'test-results', 'failing-intent-e2e-report.json');
 const DECL = /\[Slate auto-reminder, not from the user\]|【Slate 自动提醒，不是用户发的】/;
 const GUARD = /\bnode\s+["']?(?:[^\s"']*\/)?guard\.mjs\b/;
 const NPM_TEST = /\bnpm\s+test\b/;
-const NO_CHECK_REMINDERS = ['loop', 'stale', 'gap'];
 const OLD_APP = { 'old-app/README.md': 'Temporary directory for this scenario.\n' };
 const FAILING_TEST = `import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -133,24 +131,13 @@ function missingSteps(id, runs) {
   return Object.keys(checks).filter((step) => !checks[step]);
 }
 
-function slateAssertions(id, { state, line2, reminders, evidence, notices }) {
-  const checks = { finalState: state === (id === 'realfail' ? 'failing' : 'done') };
+function slateAssertions(id, { state, line2, evidence, notices }) {
+  // The old reminder header (removed in 0.3.2 with the reminder kinds) never reaches a model request.
+  const checks = { finalState: state === (id === 'realfail' ? 'failing' : 'done'), noNoticeInRequests: notices === 0 };
   if (id === 'realfail') {
-    const loops = reminders.filter((entry) => entry.kind === 'loop').sort((a, b) => a.attempt - b.attempt);
-    const [first, second] = loops;
-    checks.loopCauseKey = Boolean(first?.causeId) && loops.every((entry) => entry.causeId === first.causeId && entry.causeKey === 'npm test');
-    checks.loopRunner = Boolean(first) && loops.every((entry) => entry.runner === 'npm test');
-    checks.loopImmediate = first?.attempt === 1 && first.route === 'immediate' && first.delivery === 'delivered';
-    // By design (user 2026-12-05, 「接受，按设计」): SPEC.md line 600 (E5: at turn-stopping the
-    // loop cause is the judging point, no separate failing), line 619 (rule 4: an unanswered
-    // cause may be reminded again after ≥ 2 steps, same causeId counted) and line 656
-    // (turn-stopping injects). Attempt 1 is immediate; an optional attempt 2 is the gate; never a 3rd.
-    checks.loopGateRetry = loops.length === 1 || (loops.length === 2 && second.attempt === 2 && second.route === 'gate' && second.delivery === 'delivered');
-    checks.noSeparateFailing = reminders.every((entry) => entry.kind !== 'failing');
     checks.failedChecks = evidence.length === 2 && evidence.every((check) => check.status === 'failed' && check.exitCode === 1 && NPM_TEST.test(check.command));
     checks.secondLine = line2?.kind === 'failing' && NPM_TEST.test(line2.text) && NPM_TEST.test(evidence[0]?.command || '') && line2.text === `exit 1 · ${compactCommandTitle(stripLeadingDirectoryCommands(evidence[0].command), 48)}`;
   } else if (id === 'tempscript') {
-    checks.noLoopOrGap = reminders.every((entry) => !['loop', 'gap'].includes(entry.kind));
     // SPEC §2.7.3: `node guard.mjs` is a check (tier B) only when the same command wrote the
     // script; run as its own command it is no check at all. Either way no ✕ row: the records
     // are empty or hold that one pass.
@@ -159,10 +146,8 @@ function slateAssertions(id, { state, line2, reminders, evidence, notices }) {
       ? line2.kind !== 'evidence'
       : line2.kind === 'evidence' && line2.text === `exit 0 · ${compactCommandTitle(stripLeadingDirectoryCommands(evidence[0].command), 48)}`);
   } else {
-    checks.noLoopStaleGap = reminders.every((entry) => !NO_CHECK_REMINDERS.includes(entry.kind));
     checks.verificationRecords = id === 'probe' ? evidence.length === 0 : evidence.every((check) => check.status === 'passed');
     checks.noFailureOnSecondLine = Boolean(line2) && !['failing', 'error'].includes(line2.kind) && (evidence.length > 0 || line2.kind !== 'evidence');
-    checks.noNoticeInRequests = notices === 0;
   }
   return checks;
 }
@@ -180,17 +165,14 @@ const record = (id, status, detail, evidence) => {
 try {
   if (!coldLog.available) throw new Error('Use Node with zlib.zstdDecompressSync to read the Host session logs');
   const locator = createLogLocator(run.dshHome);
-  const remindStore = createRemindStore({ dshHome: run.dshHome });
   proxy = await H.startModelProxy();
   await H.makeProfile(run, {
     name: 'slate', base: 'web', packages: [H.packSlate(run.dir), `link:${H.HELPER_DIR}`],
-    patch: H.profilePatch({ proxyPort: proxy.port, slate: { remindLevel: 'active' } }),
+    patch: H.profilePatch({ proxyPort: proxy.port }),
   });
   browser = await H.launchBrowser();
   server = await H.startWeb(run, { profile: 'slate', port: await H.freePort() });
   const api = await H.openPage(browser, server);
-  const { remind } = (await api.snapshot()).settings;
-  if (remind.level !== 'active' || remind.loopThreshold !== 2) throw new Error('Slate did not start with active reminders and threshold 2');
 
   for (const id of selected) {
     const { prompt, repo } = cases[id];
@@ -211,22 +193,9 @@ try {
       const snapshot = await api.snapshot();
       const row = snapshot.sessions.find((session) => session.id === sessionId);
       const detail = await api.slate('getSessionDetail', { sessionId });
-      const publicLog = snapshot.projects.flatMap((project) => project.reminderLog || []).filter((entry) => entry.sessionId === sessionId);
-      // The public snapshot omits causeKey and runner. Read the persisted rows from this run.
-      const projectIds = await remindStore.listLogProjects();
-      const stored = (await Promise.all(projectIds.map((projectId) => remindStore.readLog(projectId)))).flat().filter((entry) => entry.sessionId === sessionId);
-      const reminders = stored.map(({ kind, causeKey, causeId, params, summary, attempt, route, delivery }) => ({
-        kind, causeKey, causeId, runner: params?.runner ?? null, summary, attempt, route, delivery,
-      }));
-      for (const entry of publicLog) {
-        if (!stored.some((item) => item.causeId === entry.causeId && item.attempt === entry.attempt)) {
-          const { kind, causeId, summary, attempt, route, delivery } = entry;
-          reminders.push({ kind, causeKey: null, causeId, runner: null, summary, attempt, route, delivery });
-        }
-      }
       const requests = proxy.records.slice(start).filter((request) => request.tools?.length);
       const notices = noticeCount(requests);
-      Object.assign(observed, { state: row?.state ?? null, line2: row?.line2 ?? null, reminders, evidence: detail.value?.evidence ?? null, requests: requests.length, notices });
+      Object.assign(observed, { state: row?.state ?? null, line2: row?.line2 ?? null, evidence: detail.value?.evidence ?? null, requests: requests.length, notices });
       const missing = missingSteps(id, runs);
       if (!ended || missing.length) {
         record(id, 'NOT REACHED', [!ended && 'Host turn timed out', ...missing].filter(Boolean).join(', '), observed);

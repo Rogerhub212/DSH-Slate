@@ -11,7 +11,7 @@
 
 Project docs (`Spec`, `Context`, `Decision`, `Progress`), quiet first-turn handoffs, and session status for DeepSeek Harness (DSH).
 
-Slate maintains per-project documents in managed storage by default without altering files in your workspace, or optionally syncs them into your repository's `docs/` folder via a guided 5-step setup wizard. When a new session starts, it quietly passes a compact handoff brief and sits right next to the composer as a status bar icon with a 4-tab overlay.
+Slate keeps a per-project ledger (progress recap, project memory, todos) in managed storage by default without altering files in your workspace; repository `docs/` mode is optional. New chats quietly start with that progress, and a status bar icon next to the composer opens the project ledger overlay.
 
 Repository: <https://github.com/light-cheng/DSH-Slate> · npm: [`@lightcheng/dsh-slate`](https://www.npmjs.com/package/@lightcheng/dsh-slate)
 
@@ -26,92 +26,60 @@ Repository: <https://github.com/light-cheng/DSH-Slate> · npm: [`@lightcheng/dsh
 
 ![4-second handoff light toast above the status bar dock in English dark mode](plugin/assets/screenshots/05-handoff-toast-en-dark.png)
 
-## 4-tab status bar overlay
+## Status bar overlay: project ledger
 
-Starting in 0.3.x, Slate replaces the old right-sidebar panel with a compact 4-tab overlay anchored directly above the composer status bar icon (`Overview` / `Docs` / `Rules` / `Links`). Opening it never crowds your workspace editor or terminal.
+Click the status bar icon to open one compact overlay above the composer. The top bar holds the project switcher (`project name ▾`), 🔍 search, **Copy summary**, and ×. There are no side panels or full-height drawers.
 
-### Overview
+### Progress recap, project memory and todos
 
-![4-tab status bar overlay Overview tab in English light mode: pending edit approvals, parallel edit warning, unsynced handoff backfill, and quick jumps](plugin/assets/screenshots/01-overlay-overview-en-light.png)
+![Project ledger overlay in English light mode: synced-from-another-chat line, progress recap, New chat with progress, project memory, and the Note as you chat switch](plugin/assets/screenshots/01-overlay-ledger-en-light.png)
 
-![4-tab status bar overlay Overview tab in English dark mode: pending edit approvals, parallel edit warning, unsynced handoff backfill, and quick jumps](plugin/assets/screenshots/01-overlay-overview-en-dark.png)
+![Project ledger overlay in English dark mode: synced-from-another-chat line, progress recap, New chat with progress, project memory, and the Note as you chat switch](plugin/assets/screenshots/01-overlay-ledger-en-dark.png)
 
-- **Needs attention:** Pending doc edit proposals (in `Ask every time` mode or sensitive spec edits), parallel file edit warnings across running sessions, and sessions awaiting approval, answer, or error review.
-- **Unsynced handoff backfills:** When a >24h handoff auto-fills commit progress, sync it back to `Progress` or dismiss it right from Overview.
-- **Recent handoff & quick jumps:** See the latest handoff summary and jump straight to `Docs`, `Rules`, or `Settings`.
+- **Progress recap** for the current chat. With DSH-Strata, **Fold summary** opens the folded summaries in place.
+- **Note as you chat** (footer switch, on by default): new agreements, changed decisions, new todos and confirmed completions are updated while you chat. A changed decision replaces the old item; with DSH-Mem0 the old global memory entry is marked outdated. The icon flashes `+1`, every automatic change can be undone, and small talk is never noted.
+- **Synced from a parallel chat:** when another chat in the same project notes something new, the next turn here quietly carries it once. A grey line under your message says so, and the overlay shows which chat it came from with a jump to it.
 
-### Docs
+### Search across chats
 
-![Docs tab in English light mode: edit mode switcher, expandable red/green diff lines, user quote source, and one-click Approve/Reject/Undo](plugin/assets/screenshots/02-overlay-docs-en-light.png)
+![Search in English light mode: query box, search scope, and results from fold summaries, todos and project memory, newest first](plugin/assets/screenshots/02-overlay-search-en-light.png)
 
-![Docs tab in English dark mode: edit mode switcher, expandable red/green diff lines, user quote source, and one-click Approve/Reject/Undo](plugin/assets/screenshots/02-overlay-docs-en-dark.png)
+![Search in English dark mode: query box, search scope, and results from fold summaries, todos and project memory, newest first](plugin/assets/screenshots/02-overlay-search-en-dark.png)
 
-- **Three edit modes & optional in-repo `docs/` mode:** Switch per project between `Auto` (apply updates automatically), `Default` (spec changes verify a user quote; context/decision updates apply directly), and `Ask every time` (hold all proposals for your one-click review). Stay in zero-clutter managed storage by default, or use the 5-step `docs/` setup wizard (`docs/.slate.json`, protected by a one-time `slate_init` token) to keep `SPEC.md`, `CONTEXT.md`, `PROGRESS.md`, `RULES.md`, and `docs/adr/` in git while preserving your handwritten Markdown sections.
-- **Expandable red/green diffs, `old → new` supersede summaries & external edit guard:** Inspect exact added/removed lines, `old → new` decision replacements, and the verified user quote behind any spec change, then **Approve**, **Reject**, or **Undo**. Both undo and `docs/` sync detect external edits first and pause without overwriting until you review and acknowledge them.
-- **Full project docs modal:** Open a clean read-only full-screen modal showing `Spec`, `Context`, `Decision`, and `Progress` side by side with copy and quick edit actions.
+🔍 searches project memory (including replaced items), todos and, with DSH-Strata, the fold summaries of every chat in the project. A result opens in place and links back to the chat it came from. With Slate alone, the scope line explains that fold summaries are not included.
 
-![Read-only full project docs modal in English light mode](plugin/assets/screenshots/10-doc-modal-en-light.png)
+### New chat with progress
 
-![Read-only full project docs modal in English dark mode](plugin/assets/screenshots/10-doc-modal-en-dark.png)
+![New chat that carried progress in English light mode: what was carried, back to the original chat](plugin/assets/screenshots/03-overlay-relay-en-light.png)
 
-### Rules
+![New chat that carried progress in English dark mode: what was carried, back to the original chat](plugin/assets/screenshots/03-overlay-relay-en-dark.png)
 
-![Rules tab in English light mode: recent handoff and reminder feed with Resend, Save as rule, Mute, and manual project rules](plugin/assets/screenshots/03-overlay-rules-en-light.png)
+When a chat's context gets full (with DSH-Strata the status icon glows softly), **New chat with progress** starts a clean chat whose first turn quietly carries the fold summary (or Slate's two-line progress recap with Slate alone), project memory and open todos. The original chat stays as it is, and **What was carried** shows exactly what went along.
 
-![Rules tab in English dark mode: recent handoff and reminder feed with Resend, Save as rule, Mute, and manual project rules](plugin/assets/screenshots/03-overlay-rules-en-dark.png)
+### Fold summaries
 
-- **Two sources for project rules & persistent mute:** Add or toggle rules manually anytime, turn on optional out-of-session decision-model correction learning (0 model calls when off or when no correction cues appear), or promote/delete rules with one click (syncing `docs/RULES.md` in `docs/` mode). Muting a reminder persists across sessions via `meta.mutedRules` and can be restored anytime from the Rules tab (handoff logs stay unmutable).
-- **Cross-project Mem0 promotion & recent feeds:** Re-send a recent handoff or reminder, promote a log entry to a rule, or review rules seen across multiple projects and confirm **Promote to Mem0 global** (`ADD`/`DEDUP`). Rules are stored under `$DSH_HOME/storages/dsh-slate/v3/docs/<projectId>/rules.json` (plus optional `<project>/docs/RULES.md` or read-only `<project>/.dsh/slate-rules.json`), never using regular expressions.
+![Fold summary page in English light mode: topic, compressed stage summary, source excerpt, and a jump to the source chat](plugin/assets/screenshots/04-overlay-fold-en-light.png)
 
-### Links
+![Fold summary page in English dark mode: topic, compressed stage summary, source excerpt, and a jump to the source chat](plugin/assets/screenshots/04-overlay-fold-en-dark.png)
 
-![Links tab in English light mode: live coordination status for DSH-Strata and DSH-Mem0](plugin/assets/screenshots/04-overlay-links-en-light.png)
-
-![Links tab in English dark mode: live coordination status for DSH-Strata and DSH-Mem0](plugin/assets/screenshots/04-overlay-links-en-dark.png)
-
-Shows live compatibility contracts (`strataBudget` v2, `strataArchive` v1, `mem0Context` v1, `mem0Sync` v1), linked archive counts, decision-replacement sync counts, and promoted rule counts for **DSH-Strata** and **DSH-Mem0**, or clearly explains when an optional companion plugin is not installed or paused. Includes direct read-only inspection of linked Strata conversation archives.
+DSH-Strata fold summaries open page by page inside the overlay, with the source excerpt on demand and a jump to the source chat. The entry is hidden when the project has none.
 
 ## Status bar icon
 
-![Status bar icon states next to the composer in English light mode: ready, running, new error, waiting for you, reminder for you, done in ice blue, and unavailable](plugin/assets/screenshots/06-dock-states-en-light.png)
+![Status bar icon states next to the composer in English light mode: ready, running, new error, waiting for you, done in ice blue, and unavailable](plugin/assets/screenshots/06-dock-states-en-light.png)
 
-![Status bar icon states next to the composer in English dark mode: ready, running, new error, waiting for you, reminder for you, done in ice blue, and unavailable](plugin/assets/screenshots/07-dock-states-en-dark.png)
+![Status bar icon states next to the composer in English dark mode: ready, running, new error, waiting for you, done in ice blue, and unavailable](plugin/assets/screenshots/07-dock-states-en-dark.png)
 
-Next to the composer, Slate shows one compact status (`1 error`, `1 to approve`, `1 to answer`, `1 failing`, `1 stopped`, `1 for you`, `1 pending`, `2 running`, or `Ready`). Pending doc edits, file conflicts, or unsynced handoffs also light the status bar glyph red; clicking opens the 4-tab overlay, and a 4-second handoff light toast pops up when a new session receives its brief.
+Next to the composer, Slate shows one compact status (`1 error`, `1 to approve`, `1 to answer`, `1 failing`, `1 stopped`, `1 pending`, `2 running`, or `Ready`). Pending doc edits, file conflicts, or unsynced handoffs also light the status bar glyph red; clicking opens the project ledger overlay, and a 4-second handoff light toast pops up when a new session receives its brief.
 
 - **Glyph & colours:** Three tracks and a node matching DSH-Mem0 and DSH-Strata—foreground colour when ready, running, or waiting; red on errors or failing checks that need you; ice blue for 8 seconds after a session completes. No yellow.
 - **Motion:** A subtle light sweeps while sessions run, lifts hollow when waiting on your action, and honors `prefers-reduced-motion`.
 
-## Process reminders (off by default in 0.3.x)
-
-In 0.3.x, **Remind the model** defaults to **off** so Slate runs quietly with zero model calls of its own and without interrupting turns unless you enable it under **Plugins → Slate**. When enabled:
-
-| Level | Behaviour |
-|---|---|
-| **Off** | Quiet mode. Problems only show in the overlay and status bar. |
-| **Light** | Holds a turn open once before ending if code changed without tests or checks are failing; never wakes stopped sessions (max 2 per problem). |
-| **Standard** | Everything in Light, plus end-of-turn progress checklist reminders and in-run alerts. |
-| **Active** | Everything in Standard, plus bounded wake-ups for stopped sessions with backoff and hourly caps. |
-| **Custom** | Toggle individual reminder types (untested edits, failing tests, repeated failures, parallel file edits, stale retest, hand-off timing) and caps. |
-
-### Turning reminders off anytime
-
-1. Keep **Remind the model** toggled off (0.3.x default) or pick **Off** on the level bar.
-2. Start DSH with `DSH_SLATE_REMINDERS=off` (`restrained`, `standard`, and `active` are also supported and override the settings page).
-
 ## Settings
 
-![Settings page, Remind the model card in English light mode: Off / Light / Standard / Active reminder level bar](plugin/assets/screenshots/08-settings-strength-en-light.png)
+![Settings page in English light mode: the Note as you chat card with its switch and the Decision model in use, address, model ID and API key](plugin/assets/screenshots/11-settings-ledger-en-light.png)
 
-![Settings page, Remind the model card in English dark mode: Off / Light / Standard / Active reminder level bar](plugin/assets/screenshots/09-settings-strength-en-dark.png)
-
-![Settings page, Rule learning card in English light mode: decision model selector, frequency picker, and plain-language What Slate learned](plugin/assets/screenshots/11-settings-learn-en-light.png)
-
-![Settings page, Rule learning card in English dark mode: decision model selector, frequency picker, and plain-language What Slate learned](plugin/assets/screenshots/12-settings-learn-en-dark.png)
-
-![Decision-model setup dialog in English light mode: workspace selector, grouped model picker, and prompt preview](plugin/assets/screenshots/13-settings-learn-assist-en-light.png)
-
-![Decision-model setup dialog in English dark mode: workspace selector, grouped model picker, and prompt preview](plugin/assets/screenshots/14-settings-learn-assist-en-dark.png)
+![Settings page in English dark mode: the Note as you chat card with its switch and the Decision model in use, address, model ID and API key](plugin/assets/screenshots/12-settings-ledger-en-dark.png)
 
 ![Settings page in English light mode: Status bar and Works with cards, Restore defaults button, and floating save bar](plugin/assets/screenshots/15-settings-savebar-en-light.png)
 
@@ -121,21 +89,13 @@ In DSH, **Plugins → Slate**:
 
 | Card | Setting | Values | Default |
 |---|---|---|---|
-| Remind the model | Remind the model (switch) | on / off | off |
-| | Reminder level | Off / Light / Standard / Active, plus Custom | Standard (when enabled) |
-| | When another session has a problem | Board only / Send to that session / Start a new session | Send to that session |
-| Rule learning | Enable rule learning (switch) | on / off (no model calls when off) | off |
-| | Frequency | Daily / Every 3 days / Weekly / Manual only | Daily |
-| | Run now & Pause learned rules | Manual trigger, pause switch, and expandable **What Slate learned** (**Undo** / **Restore**, **Apply** / **Dismiss**) | — |
-| Board | Show a summary when you come back | on / off | on |
-| | Checklist | Per-project custom checklist file with **Clear**; **Restore all checklist hints** | — |
-| Refresh | Refresh | 10 s / 30 s / 60 s / 5 min / Manual | 60 s |
-| | Keep done for | 2 hours / 24 hours / 3 days | 24 hours |
+| Note as you chat | Note as you chat (switch) | on / off (off: no model calls) | on |
+| | Decision model | The model Note as you chat uses to judge agreements and todos: an OpenAI-compatible address, model ID and API key, with **Check again** and **Test connection**; left empty, DSH's decision model or the default model is used | empty |
 | Status bar | Show in status bar | on / off | on |
 | | Show details in the status bar | on / off | off |
 | Works with | Status lines for DSH-Strata and DSH-Mem0 | Read-only status (**Linked**, Installed, or Not installed) | — |
 
-Changes apply immediately after clicking **Save settings** without restarting DSH.
+Changes apply immediately after clicking **Save settings** without restarting DSH. Slate checks all sessions every 60 seconds (approvals, errors and turn ends show up right away), and a finished session stays marked as done for 24 hours; neither is a setting.
 
 ## Works with DSH-Strata and DSH-Mem0
 
@@ -159,7 +119,7 @@ To try a local build, install its tarball:
 ```sh
 cd plugin
 npm pack
-dsh plugin --profile web add ./lightcheng-dsh-slate-0.3.1.tgz
+dsh plugin --profile web add ./lightcheng-dsh-slate-0.3.2.tgz
 ```
 
 A `link:` install cannot load the settings page's schema (the optional `@deepseek-ai/schemastery` peer is not resolved from a linked folder), so settings fall back to the defaults. Use the tarball or the npm package.
@@ -168,7 +128,7 @@ If `dsh` is not on your `PATH`: macOS `"/Applications/DeepSeek Harness.app/Conte
 
 ## How it works
 
-State and project documents live under `$DSH_HOME/storages/dsh-slate/v3/` (`docs/<projectId>/` for managed `Spec` / `Context` / `Decision` / `Progress` alongside `rules.json`, `edits.json`, `handoffs.json`, and `injections.json`; `learn/` for optional rule-learning state; plus session and reminder logs). By default Slate never writes into your workspace directory; projects that opt into repository `docs/` mode via the 5-step setup wizard keep `docs/.slate.json` and Slate-managed blocks inside `docs/{SPEC,CONTEXT,PROGRESS,RULES}.md` and `docs/adr/` while leaving your handwritten Markdown sections intact. The status bar icon and 4-tab overlay communicate with DSH through signed-in `/api` routes.
+State and project documents live under `$DSH_HOME/storages/dsh-slate/v3/` (`docs/<projectId>/` for managed `Spec` / `Context` / `Decision` / `Progress` alongside `rules.json`, `edits.json`, `handoffs.json`, and `injections.json`; plus session and reminder logs). By default Slate never writes into your workspace directory; projects that opt into repository `docs/` mode keep `docs/.slate.json` and Slate-managed blocks inside `docs/{SPEC,CONTEXT,PROGRESS,RULES}.md` and `docs/adr/` while leaving your handwritten Markdown sections intact. The status bar icon and overlay communicate with DSH through signed-in `/api` routes.
 
 ## Development
 
@@ -177,7 +137,7 @@ cd plugin
 npm run build            # src/ → lib/client.js
 npm run verify           # build, i18n key parity, static gates, unit tests
 npm run test:ui-stress   # headless Chromium on a real DSH web: 360/420/600/1440 px × zh/en × light/dark
-node scripts/dock-ui-test.mjs   # status bar, 4-tab overlay, and settings page on a temporary DSH
+node scripts/dock-ui-test.mjs   # status bar, overlay, and settings page on a temporary DSH
 npm pack --dry-run
 ```
 

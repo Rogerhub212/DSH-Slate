@@ -88,7 +88,7 @@ test('parseArchiveRef rejects traversal, invalid encodings, query strings, and o
   }
 });
 
-test('decision-model rule learning: 0 LLM when disabled or without correction cues; extracts rule when enabled', async () => {
+test('corrections in a fold summary (0.3.2, via 边聊边记): 0 LLM when 边聊边记 is off or without correction cues; one call stores a project memory', async () => {
   const dir = mkdtempSync(join(TMP_HOME, 'learn-pr-'));
   const store = createManagedDocStore({ dshHome: dir });
   const pid = 'paabbccdd11223344';
@@ -138,7 +138,7 @@ test('decision-model rule learning: 0 LLM when disabled or without correction cu
   ]) {
     const qRes = await extractProjectRulesFromText({
       ctx,
-      settings: { learnEnabled: true },
+      settings: {},
       projectId: pid,
       text: questionText,
       managedStore: store,
@@ -148,21 +148,24 @@ test('decision-model rule learning: 0 LLM when disabled or without correction cu
   }
   assert.equal(llmCalls, 0);
 
-  // Disabled -> 0 LLM calls even with explicit correction cue.
+  // 边聊边记 off -> 0 LLM calls even with explicit correction cue.
+  await store.setPrefs({ autoLedger: false });
   const disabled = await extractProjectRulesFromText({
     ctx,
-    settings: { learnEnabled: false },
+    settings: {},
     projectId: pid,
     text: '不要默认使用 offset 分页',
     managedStore: store,
   });
   assert.equal(disabled.llmCalls, 0);
+  assert.equal(disabled.skipped, 'auto-ledger-off');
   assert.equal(llmCalls, 0);
+  await store.setPrefs({ autoLedger: true });
 
   // Enabled without correction cue -> 0 LLM calls.
   const nonCue = await extractProjectRulesFromText({
     ctx,
-    settings: { learnEnabled: true },
+    settings: {},
     projectId: pid,
     text: '今天先修一下首页按钮边距',
     managedStore: store,
@@ -173,7 +176,7 @@ test('decision-model rule learning: 0 LLM when disabled or without correction cu
   // Enabled with correction cue -> 1 LLM call, writes project rule cleanly.
   const enabled = await extractProjectRulesFromText({
     ctx,
-    settings: { learnEnabled: true },
+    settings: {},
     projectId: pid,
     text: '不要默认使用 offset 分页，接口列表路径 C:\\Users\\bob\\api 用 cursor',
     managedStore: store,
@@ -183,7 +186,8 @@ test('decision-model rule learning: 0 LLM when disabled or without correction cu
   assert.equal(llmCalls, 1);
   assert.equal(enabled.added.length, 1);
   const snap = store.getSnapshot(pid);
-  assert.ok(snap.rules.some((r) => r.text.includes('cursor') && r.source === 'decision-learned'));
+  assert.ok(snap.rules.some((r) => r.text.includes('cursor') && r.source === 'auto'));
+  assert.equal(enabled.activities.length, 1, 'one undoable 边聊边记 activity');
 });
 
 test('persistent mute policy genuinely suppresses future rule reminders across sessions and can be unmuted', async () => {

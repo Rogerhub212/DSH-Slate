@@ -1,4 +1,4 @@
-// SPEC §4.12 static gates for the reminder engine (M8): X2 (new), X18, X20.
+// SPEC §4.12 static gates for the step hooks (M8): X2 (new), X18, X20.
 // Shared by scripts/verify.mjs and test/remind-gates.test.mjs (which also feeds it probe
 // text to prove each gate fires, AC-21 reverse check).
 //
@@ -16,9 +16,7 @@ import { join } from 'node:path';
 export const DELIVER_FILE = join('src', 'remind', 'deliver.js');
 export const WRITE_TOOLS_FILE = join('src', 'docs', 'write-tools.js');
 export const LLM_FILE = join('src', 'learn', 'llm.js');
-export const LEARN_RUNNER_FILE = join('src', 'learn', 'runner.js');
 export const RULES_STORE_FILE = join('src', 'rules', 'store.js');
-export const LEARN_STORE_FILE = join('src', 'learn', 'store.js');
 
 const X2_TOOLS_REGISTER = [/tools\.register/, 'tools.register'];
 const X2_ANYWHERE = [
@@ -26,8 +24,8 @@ const X2_ANYWHERE = [
   [/system-prompt\/assemble/, 'system-prompt/assemble'],
   [/\bsteer\(/, 'steer('],
   [/\bsend\([^)\n]*['"`]next-turn['"`]/, "send(…'next-turn')"],
-  // 2026-11-30 (SPEC §2.4.1): reminders reach a step only through the pre-step decision, where
-  // they step aside for another plugin's notice; tool results carry none.
+  // 2026-11-30 (SPEC §2.4.1): Slate's notices reach a step only through the pre-step decision,
+  // where they step aside for another plugin's notice; tool results carry none.
   [/additionalContexts/, 'additionalContexts'],
 ];
 const X2_OUTSIDE_DELIVER = [
@@ -71,9 +69,7 @@ export function checkRemindGates(files) {
     const isDeliver = rel === DELIVER_FILE || norm === 'src/remind/deliver.js';
     const isWriteTools = rel === WRITE_TOOLS_FILE || norm === 'src/docs/write-tools.js';
     const isLlm = rel === LLM_FILE || norm === 'src/learn/llm.js';
-    const isLearnRunner = rel === LEARN_RUNNER_FILE || norm === 'src/learn/runner.js';
     const isRulesStore = rel === RULES_STORE_FILE || norm === 'src/rules/store.js';
-    const isLearnStore = rel === LEARN_STORE_FILE || norm === 'src/learn/store.js';
 
     if (!isWriteTools && X2_TOOLS_REGISTER[0].test(text)) out.push(`X2 ${rel}: ${X2_TOOLS_REGISTER[1]} outside ${WRITE_TOOLS_FILE}`);
     for (const [re, label] of X2_ANYWHERE) if (re.test(text)) out.push(`X2 ${rel}: ${label}`);
@@ -332,7 +328,7 @@ export function checkRemindGates(files) {
       for (const [re, label] of X22_STREAM) {
         if (re.test(code)) out.push(`X22 ${rel}: ${label} outside ${LLM_FILE}`);
       }
-      if (!isLearnRunner && X22_GET_LLM.test(code)) {
+      if (X22_GET_LLM.test(code)) {
         out.push(`X22 ${rel}: get('llm') outside ${LLM_FILE}`);
       }
     } else {
@@ -345,12 +341,13 @@ export function checkRemindGates(files) {
       }
     }
 
-    // X23: v3/rules and v3/learn writes only in their dedicated stores.
+    // X23: v3/rules writes only in the rules store; v3/learn (old rule learning, removed in
+    // 0.3.2) is read by nobody and written by nobody.
     if (!isRulesStore && X23_RULES_PATH.test(code) && X23_WRITE.test(code)) {
       out.push(`X23 ${rel}: v3/rules write outside ${RULES_STORE_FILE}`);
     }
-    if (!isLearnStore && X23_LEARN_PATH.test(code) && X23_WRITE.test(code)) {
-      out.push(`X23 ${rel}: v3/learn write outside ${LEARN_STORE_FILE}`);
+    if (X23_LEARN_PATH.test(code) && X23_WRITE.test(code)) {
+      out.push(`X23 ${rel}: v3/learn write (old rule learning was removed in 0.3.2)`);
     }
 
     // X24: zero dynamic regex in src/rules/.

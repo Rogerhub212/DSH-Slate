@@ -1,4 +1,4 @@
-/* Slate v3 Invisible Project Ledger, Recap Capsule, Strata Drawer & Export/MCP Modal (0.3.2).
+/* Slate v3 Invisible Project Ledger, Recap Capsule, Strata Drawer & Copy Summary (0.3.2).
  *
  * Client-only script fragment bundled by scripts/build.mjs inside the closure
  * after src/client.js and src/ui/overlay-model.js, sharing `React`, `h`, and
@@ -139,7 +139,7 @@ function SlateRecapCapsule({
   const title = awayMinutes >= 3
     ? t('ledger.recapCap.titleAway', { m: awayMinutes })
     : t('ledger.recapCap.titleManual');
-  const summaryText = [recapNow || t('ledger.recap.emptyNow'), recapNext || ''].filter(Boolean).join(' ');
+  const summaryText = [recapNow || t('ledger.recap.emptyNow'), recapNext || ''].filter(Boolean).map((x) => stripInlineMarkdown(x)).join(' ');
 
   return renderInBodyPortal(
     h(
@@ -218,222 +218,6 @@ function ovIsImeEvent(e, composingRef, compEndedAtRef) {
   );
 }
 
-function SlateExportModal({
-  open,
-  projectId,
-  projectName,
-  ledger,
-  api,
-  onBriefToggled,
-  onClose,
-  locale,
-  t,
-}) {
-  const cardRef = React.useRef(null);
-  const closeBtnRef = React.useRef(null);
-  const [tab, setTab] = React.useState('summary');
-  const [mcpTool, setMcpTool] = React.useState('claude');
-  const [mcpSetup, setMcpSetup] = React.useState(null);
-  const [copiedFlag, setCopiedFlag] = React.useState('');
-  const [briefBusy, setBriefBusy] = React.useState(false);
-
-  useFocusTrap(open, cardRef, closeBtnRef, onClose);
-
-  React.useEffect(() => {
-    if (!open || !api?.getMcpSetup) return undefined;
-    let cancelled = false;
-    setCopiedFlag('');
-    api.getMcpSetup({ projectId: projectId || undefined }).then((res) => {
-      if (!cancelled) setMcpSetup(res || null);
-    }).catch(() => {
-      if (!cancelled) setMcpSetup(null);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [open, projectId, api]);
-
-  if (!open) return null;
-
-  const summaryText = ovBuildPlainSummaryText(t, { projectName, ledger });
-  const cfgs = ovFormatMcpConfigs({
-    command: mcpSetup?.command || 'node',
-    scriptPath: mcpSetup?.scriptPath || 'dsh-slate-mcp',
-    projectId: projectId || '',
-  });
-  const briefEnabled = ledger?.briefEnabled === true;
-
-  const copyText = (kind, val) => {
-    try {
-      if (navigator?.clipboard?.writeText) navigator.clipboard.writeText(val).catch(() => {});
-    } catch {}
-    setCopiedFlag(kind);
-    setTimeout(() => setCopiedFlag((prev) => (prev === kind ? '' : prev)), 1400);
-  };
-
-  const toggleBrief = async () => {
-    if (!projectId || !api?.setBriefSync || briefBusy) return;
-    setBriefBusy(true);
-    try {
-      const res = await api.setBriefSync({ projectId, enabled: !briefEnabled });
-      onBriefToggled?.(res);
-    } finally {
-      setBriefBusy(false);
-    }
-  };
-
-  return renderInBodyPortal(
-    h(
-      'div',
-      {
-        className: 'sl-v3-modal-backdrop',
-        'data-slate-export-modal': 'true',
-        lang: locale,
-        onClick: (e) => {
-          if (e.target === e.currentTarget) onClose();
-        },
-      },
-      h(
-        'div',
-        {
-          ref: cardRef,
-          className: 'sl-v3-modal-card',
-          role: 'dialog',
-          'aria-modal': 'true',
-          'aria-labelledby': 'sl-v3-export-title',
-          tabIndex: -1,
-        },
-        h(
-          'div',
-          { className: 'sl-v3-modal-head' },
-          h('h3', { id: 'sl-v3-export-title', className: 'sl-v3-modal-title' }, t('ledger.export.title')),
-          h('button', { ref: closeBtnRef, type: 'button', className: 'sl-v3-close-x', 'data-slate-export-close': 'true', 'aria-label': t('ledger.action.close'), onClick: onClose }, '×')
-        ),
-        h(
-          'div',
-          { className: 'sl-v3-modal-tabs-row' },
-          h(
-            'div',
-            { className: 'sl-v3-seg', role: 'tablist' },
-            h(
-              'button',
-              {
-                type: 'button',
-                role: 'tab',
-                'aria-selected': tab === 'summary' ? 'true' : 'false',
-                className: `sl-v3-seg-btn ${tab === 'summary' ? 'is-active' : ''}`,
-                'data-slate-export-tab': 'summary',
-                onClick: () => setTab('summary'),
-              },
-              t('ledger.export.tabSummary')
-            ),
-            h(
-              'button',
-              {
-                type: 'button',
-                role: 'tab',
-                'aria-selected': tab === 'mcp' ? 'true' : 'false',
-                className: `sl-v3-seg-btn ${tab === 'mcp' ? 'is-active' : ''}`,
-                'data-slate-export-tab': 'mcp',
-                onClick: () => setTab('mcp'),
-              },
-              t('ledger.export.tabMcp')
-            )
-          ),
-          h('span', { style: { fontSize: '11.5px', color: 'var(--sl-text-3)' } }, projectName || '')
-        ),
-        h(
-          'div',
-          { className: 'sl-v3-modal-body' },
-          tab === 'summary'
-            ? [
-                h(
-                  'div',
-                  { key: 'hdr', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' } },
-                  h('span', { style: { fontSize: '12px', color: 'var(--sl-text-2)' } }, t('ledger.export.summaryDesc')),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'sl-v3-mini-btn is-pri',
-                      'data-slate-copy-summary': 'true',
-                      onClick: () => copyText('summary', summaryText),
-                    },
-                    copiedFlag === 'summary' ? t('ledger.export.copied') : t('ledger.export.copySummary')
-                  )
-                ),
-                h('div', { key: 'txt', className: 'sl-v3-modal-plain', 'data-slate-export-summary-text': 'true' }, summaryText),
-              ]
-            : [
-                h(
-                  'div',
-                  { key: 'mbar', style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' } },
-                  h(
-                    'div',
-                    { className: 'sl-v3-seg' },
-                    ['claude', 'codex', 'cursor'].map((toolKey) =>
-                      h(
-                        'button',
-                        {
-                          key: toolKey,
-                          type: 'button',
-                          className: `sl-v3-seg-btn ${mcpTool === toolKey ? 'is-active' : ''}`,
-                          'data-slate-mcp-tool': toolKey,
-                          onClick: () => setMcpTool(toolKey),
-                        },
-                        toolKey === 'claude' ? 'Claude Code' : (toolKey === 'codex' ? 'Codex' : 'Cursor')
-                      )
-                    )
-                  ),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      className: 'sl-v3-mini-btn',
-                      'data-slate-copy-mcp': 'true',
-                      onClick: () => copyText('mcp', cfgs[mcpTool]),
-                    },
-                    copiedFlag === 'mcp' ? t('ledger.export.copied') : t('ledger.export.copyConfig')
-                  )
-                ),
-                h('pre', { key: 'mpre', className: 'sl-v3-modal-pre', 'data-slate-mcp-pre': 'true' }, cfgs[mcpTool]),
-                h(
-                  'div',
-                  { key: 'sw', className: 'sl-v3-switch-row' },
-                  h('span', null, t('ledger.export.briefToggle')),
-                  h(
-                    'button',
-                    {
-                      type: 'button',
-                      role: 'switch',
-                      'aria-checked': briefEnabled ? 'true' : 'false',
-                      'aria-label': t('ledger.export.briefToggle'),
-                      disabled: briefBusy || !projectId,
-                      className: 'sl-v3-toggle-pill',
-                      'data-slate-brief-toggle': 'true',
-                      onClick: toggleBrief,
-                    },
-                    h('span', null)
-                  )
-                ),
-                h(
-                  'div',
-                  { key: 'shint', style: { fontSize: '12px', color: briefEnabled ? 'var(--sl-text-2)' : 'var(--sl-text-3)' } },
-                  briefEnabled ? t('ledger.export.briefOn') : t('ledger.export.briefOff')
-                ),
-              ]
-        ),
-        h(
-          'div',
-          { className: 'sl-v3-modal-foot' },
-          h('span', null, tab === 'summary' ? t('ledger.export.footSummary') : t('ledger.export.footMcp')),
-          h('button', { type: 'button', className: 'sl-v3-mini-btn is-pri', onClick: onClose }, t('ledger.export.done'))
-        )
-      )
-    )
-  );
-}
-
 function SlateStatusOverlay({
   open,
   initialProjectId = null,
@@ -460,7 +244,15 @@ function SlateStatusOverlay({
   const [foldShowRaw, setFoldShowRaw] = React.useState(false);
   const [foldRawLoading, setFoldRawLoading] = React.useState(false);
   const [foldRawResult, setFoldRawResult] = React.useState(null);
-  const [exportOpen, setExportOpen] = React.useState(false);
+  const [summaryCopied, setSummaryCopied] = React.useState(false);
+  const [searchOpen, setSearchOpen] = React.useState(false);
+  const [searchQuery, setSearchQuery] = React.useState('');
+  const [searchTerm, setSearchTerm] = React.useState('');
+  const [searchRes, setSearchRes] = React.useState(null);
+  const [searchLoading, setSearchLoading] = React.useState(false);
+  const [searchDetail, setSearchDetail] = React.useState(null);
+  const [relayView, setRelayView] = React.useState(false);
+  const [dismissedSyncAt, setDismissedSyncAt] = React.useState(0);
   const [busy, setBusy] = React.useState(false);
   const [loadErrorKey, setLoadErrorKey] = React.useState('');
   const [boxStyle, setBoxStyle] = React.useState(null);
@@ -468,7 +260,6 @@ function SlateStatusOverlay({
   const cardRef = React.useRef(null);
   const todoInputRef = React.useRef(null);
   const foldOpenRef = React.useRef(false);
-  const exportOpenRef = React.useRef(false);
   const memComposingRef = React.useRef(false);
   const memCompEndedAtRef = React.useRef(0);
   const todoComposingRef = React.useRef(false);
@@ -476,10 +267,16 @@ function SlateStatusOverlay({
   const reqSeqRef = React.useRef(0);
   const projectEpochRef = React.useRef(0);
   const wasOpenRef = React.useRef(false);
+  const autoSeqRef = React.useRef(null);
+  const infoTimerRef = React.useRef(null);
+  const searchInputRef = React.useRef(null);
+  const searchComposingRef = React.useRef(false);
+  const searchSeqRef = React.useRef(0);
+  const searchStateRef = React.useRef({ open: false, detail: false });
   const snapshot = feedState?.snapshot || null;
 
   foldOpenRef.current = Boolean(foldViewRef);
-  exportOpenRef.current = exportOpen;
+  searchStateRef.current = { open: searchOpen, detail: Boolean(searchDetail), relay: relayView };
 
   const fetchState = React.useCallback(async (explicitPid) => {
     if (!api?.getOverlayState) return;
@@ -510,8 +307,15 @@ function SlateStatusOverlay({
     if (!open) {
       wasOpenRef.current = false;
       setFoldViewRef(null);
-      setExportOpen(false);
+      setSummaryCopied(false);
       setAddingTodo(false);
+      setSearchOpen(false);
+      setSearchQuery('');
+      setSearchTerm('');
+      setSearchRes(null);
+      setSearchDetail(null);
+      setRelayView(false);
+      searchComposingRef.current = false;
       memComposingRef.current = false;
       todoComposingRef.current = false;
       return;
@@ -594,17 +398,30 @@ function SlateStatusOverlay({
     if (!open || typeof document === 'undefined') return undefined;
     const onKeyDown = (e) => {
       if (e.key !== 'Escape') return;
-      if (exportOpenRef.current) return;
+      if (e.isComposing || e.keyCode === 229 || searchComposingRef.current) return;
       if (foldOpenRef.current) {
         setFoldViewRef(null);
+        return;
+      }
+      if (searchStateRef.current.relay) {
+        setRelayView(false);
+        return;
+      }
+      if (searchStateRef.current.detail) {
+        setSearchDetail(null);
+        return;
+      }
+      if (searchStateRef.current.open) {
+        setSearchOpen(false);
+        setSearchQuery('');
+        setSearchTerm('');
+        setSearchRes(null);
         return;
       }
       onClose();
     };
     const onPointerDown = (e) => {
-      if (exportOpenRef.current) return;
       const target = e.target;
-      if (target?.closest?.('.sl-v3-modal-backdrop')) return;
       if (target && !document.contains(target)) return;
       if (cardRef.current?.contains(target)) return;
       if (anchorRef?.current?.contains(target)) return;
@@ -617,6 +434,65 @@ function SlateStatusOverlay({
       document.removeEventListener('mousedown', onPointerDown);
     };
   }, [open, onClose, anchorRef]);
+
+  // ④ 边聊边记: a new auto-ledger activity shows the latest-operation revert strip (no popup).
+  const autoInfo = overlayState?.v3Ledger?.autoLedger || null;
+  React.useEffect(() => {
+    if (!open || !autoInfo) return;
+    const seq = Number(autoInfo.seq) || 0;
+    const prevSeq = autoSeqRef.current;
+    autoSeqRef.current = seq;
+    const latest = autoInfo.latest;
+    if (!latest || !latest.id) return;
+    const isNew = prevSeq === null
+      ? Date.now() - (Number(latest.at) || 0) < 10 * 60_000
+      : seq > prevSeq;
+    if (!isNew) return;
+    setUndoBar((cur) => (cur && cur.type !== 'auto' && cur.type !== 'info' ? cur : {
+      type: 'auto',
+      activityId: latest.id,
+      // Text is rendered at paint time (see undoBarText) so a language switch updates it.
+      render: (tt, trio) => ovAutoActivityText(tt, latest, trio),
+      btnKey: 'ledger.action.recall',
+    }));
+  }, [open, autoInfo?.seq, overlayState?.projectId]);
+
+  React.useEffect(() => () => {
+    if (infoTimerRef.current) clearTimeout(infoTimerRef.current);
+  }, []);
+
+  // ③ 跨会话历史秒查: debounced search over this project's memory (incl. stopped), folds and todos.
+  React.useEffect(() => {
+    if (!open || !searchOpen) return undefined;
+    const q = searchTerm.trim();
+    const activePid = selectedProjectId || overlayState?.projectId || null;
+    const seq = ++searchSeqRef.current;
+    if (!q || !activePid || !api?.searchLedger) {
+      setSearchRes(null);
+      setSearchLoading(false);
+      return undefined;
+    }
+    setSearchLoading(true);
+    const timer = setTimeout(() => {
+      api.searchLedger({ projectId: activePid, query: q }).then((res) => {
+        if (seq === searchSeqRef.current) setSearchRes(res && res.ok ? res : { ok: false, results: [], total: 0 });
+      }).catch(() => {
+        if (seq === searchSeqRef.current) setSearchRes({ ok: false, results: [], total: 0 });
+      }).finally(() => {
+        if (seq === searchSeqRef.current) setSearchLoading(false);
+      });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [open, searchOpen, searchTerm, selectedProjectId, overlayState?.projectId, api]);
+
+  // The expanded original carries server-localized speaker labels: a language switch folds it
+  // back so the next expand loads it in the new language.
+  React.useEffect(() => {
+    if (foldRawResult && foldRawResult.locale && foldRawResult.locale !== locale) {
+      setFoldRawResult(null);
+      setFoldShowRaw(false);
+    }
+  }, [locale]);
 
   if (!open) return null;
 
@@ -646,12 +522,71 @@ function SlateStatusOverlay({
     || (memories.length > 0 && !ledger?.hasActiveSession ? t('ledger.recap.emptyWithRules') : t('ledger.recap.emptyNow'));
   const recapNext = ledger?.progressRecap?.next || t('ledger.recap.emptyNext');
 
+  /** @param {(tt: Function, trio: boolean) => string} render translated at paint time */
+  const showInfo = (render) => {
+    if (infoTimerRef.current) clearTimeout(infoTimerRef.current);
+    setUndoBar({ type: 'info', render });
+    infoTimerRef.current = setTimeout(() => {
+      setUndoBar((cur) => (cur && cur.type === 'info' ? null : cur));
+    }, 3000);
+  };
+
+  const handleUndoActivity = async (activityId) => {
+    if (!activePid || !activityId || !api?.undoLedgerActivity || busy) return;
+    setBusy(true);
+    try {
+      const res = await api.undoLedgerActivity({ projectId: activePid, activityId, ...(sessionId ? { sessionId } : {}) });
+      if (res?.overlayState) {
+        autoSeqRef.current = Number(res.overlayState?.v3Ledger?.autoLedger?.seq) || autoSeqRef.current;
+        setOverlayState(res.overlayState);
+      }
+      if (res?.ok) {
+        setLoadErrorKey('');
+        showInfo((tt, trio) => ovAutoUndoneText(tt, res, trio));
+      } else {
+        setUndoBar(null);
+        setLoadErrorKey('overlay.actionFailed');
+      }
+    } catch {
+      setUndoBar(null);
+      setLoadErrorKey('overlay.actionFailed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleAutoLedger = async () => {
+    if (!api?.setAutoLedger || busy) return;
+    const next = !(ledger?.autoLedger?.enabled !== false);
+    setBusy(true);
+    try {
+      const res = await api.setAutoLedger({ enabled: next });
+      if (res?.ok) {
+        setOverlayState((cur) => (cur?.v3Ledger ? {
+          ...cur,
+          v3Ledger: { ...cur.v3Ledger, autoLedger: { ...(cur.v3Ledger.autoLedger || {}), enabled: res.enabled } },
+        } : cur));
+        showInfo((tt) => tt(res.enabled ? 'ledger.auto.switchOn' : 'ledger.auto.switchOff'));
+      } else {
+        setLoadErrorKey('overlay.actionFailed');
+      }
+    } catch {
+      setLoadErrorKey('overlay.actionFailed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleProjectChange = (nextPid) => {
+    autoSeqRef.current = null;
     projectEpochRef.current += 1;
     setSelectedProjectId(nextPid);
     setFoldViewRef(null);
     setUndoBar(null);
     setAddingTodo(false);
+    setSearchRes(null);
+    setSearchDetail(null);
+    setRelayView(false);
     setMemInput('');
     setTodoInput('');
     fetchState(nextPid);
@@ -688,8 +623,8 @@ function SlateStatusOverlay({
         setLoadErrorKey('');
         setUndoBar({
           type: 'delete',
-          text: res?.mem0Superseded === true ? t('ledger.undo.deletedTrio') : t('ledger.undo.deletedSolo'),
-          btnLabel: t('ledger.action.undo'),
+          render: (tt) => tt(res?.mem0Superseded === true ? 'ledger.undo.deletedTrio' : 'ledger.undo.deletedSolo', { text: m.text }),
+          btnKey: 'ledger.action.undo',
           payload: res.undo,
         });
       } else {
@@ -717,10 +652,13 @@ function SlateStatusOverlay({
         if (res.event !== 'DEDUP') {
           setUndoBar({
             type: 'promote',
-            text: t('ledger.undo.promoted'),
-            btnLabel: t('ledger.action.recall'),
+            render: (tt) => tt('ledger.undo.promoted'),
+            btnKey: 'ledger.action.recall',
             payload: { projectId: activePid, memoryId: res.memoryId || m.id },
           });
+        } else {
+          // Already in global memory: still say so, nothing to take back.
+          showInfo((tt) => tt('ledger.undo.promotedDedup'));
         }
       } else {
         setLoadErrorKey(ovActionFailureSpec(res)?.key || 'overlay.actionFailed');
@@ -732,6 +670,10 @@ function SlateStatusOverlay({
 
   const handleUndo = async () => {
     if (!undoBar || busy) return;
+    if (undoBar.type === 'auto') {
+      handleUndoActivity(undoBar.activityId);
+      return;
+    }
     setBusy(true);
     try {
       let res = null;
@@ -741,7 +683,8 @@ function SlateStatusOverlay({
         res = await api.unpromoteLedgerMemory({ ...undoBar.payload, ...(sessionId ? { sessionId } : {}) });
       }
       if (res?.overlayState) setOverlayState(res.overlayState);
-      setUndoBar(null);
+      if (undoBar.type === 'delete' && res?.ok) showInfo((tt) => tt('ledger.undo.restoredDelete'));
+      else setUndoBar(null);
     } finally {
       setBusy(false);
     }
@@ -779,6 +722,54 @@ function SlateStatusOverlay({
     }
   };
 
+  const handleStartRelay = async () => {
+    if (!sessionId || !api?.startRelaySession || busy) return;
+    setBusy(true);
+    try {
+      const res = await api.startRelaySession({ sessionId, locale });
+      if (res?.ok && res.sessionId) {
+        setLoadErrorKey('');
+        onClose();
+        onJumpSession?.(res.sessionId);
+      } else {
+        setLoadErrorKey('ledger.relay.failed');
+      }
+    } catch {
+      setLoadErrorKey('ledger.relay.failed');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openSearch = () => {
+    setSearchOpen(true);
+    setSearchDetail(null);
+    setTimeout(() => searchInputRef.current?.focus?.(), 0);
+  };
+
+  const closeSearch = () => {
+    setSearchOpen(false);
+    setSearchQuery('');
+    setSearchTerm('');
+    setSearchRes(null);
+    setSearchDetail(null);
+  };
+
+  const searchTypeLabel = (r) => {
+    if (r.type === 'fold') return t('ledger.search.typeFold');
+    if (r.type === 'todo') return r.done ? t('ledger.search.typeTodoDone') : t('ledger.search.typeTodoOpen');
+    return r.active === false ? t('ledger.search.typeMemoryStopped') : t('ledger.search.typeMemoryActive');
+  };
+
+  const openSearchResult = (r) => {
+    if (!r) return;
+    if (r.type === 'fold') {
+      openFoldDetail(r.foldId, r.archiveRef, r);
+      return;
+    }
+    setSearchDetail(r);
+  };
+
   const openFoldDetail = (foldId, archiveRef, fallbackFold = null) => {
     setFoldDetail(null);
     setFoldShowRaw(false);
@@ -796,10 +787,8 @@ function SlateStatusOverlay({
     : (activeFold?.summary ? [activeFold.summary] : []);
   const activeFoldArchiveRef = activeFold?.archiveRef || foldViewRef?.archiveRef || null;
 
-  const toggleFoldRaw = async () => {
-    const next = !foldShowRaw;
-    setFoldShowRaw(next);
-    if (!next || foldRawResult || !activeFoldArchiveRef || !activePid || !api?.readStrataFoldDetail) return;
+  const loadFoldRaw = async () => {
+    if (!activeFoldArchiveRef || !activePid || !api?.readStrataFoldDetail) return;
     setFoldRawLoading(true);
     try {
       const res = await api.readStrataFoldDetail({
@@ -807,14 +796,23 @@ function SlateStatusOverlay({
         ...(activeFold?.foldId ? { foldId: activeFold.foldId } : {}),
         archiveRef: activeFoldArchiveRef,
         includeRaw: true,
+        locale,
       });
-      setFoldRawResult(res?.rawArchive || { ok: false, status: 'unavailable' });
+      // Speaker labels are localized on the server: remember which language they are in.
+      setFoldRawResult({ ...(res?.rawArchive || { ok: false, status: 'unavailable' }), locale });
     } catch {
-      setFoldRawResult({ ok: false, status: 'error' });
+      setFoldRawResult({ ok: false, status: 'error', locale });
     } finally {
       setFoldRawLoading(false);
     }
   };
+  const toggleFoldRaw = async () => {
+    const next = !foldShowRaw;
+    setFoldShowRaw(next);
+    if (!next || (foldRawResult && foldRawResult.locale === locale)) return;
+    await loadFoldRaw();
+  };
+
 
   const renderFoldRawBody = () => {
     if (foldRawLoading) return h('div', { className: 'sl-v3-strata-meta' }, t('ledger.drawer.loadingRaw'));
@@ -831,6 +829,187 @@ function SlateStatusOverlay({
       return h('div', { className: 'sl-v3-strata-meta' }, t(map[foldRawResult.status] || 'overlay.archive.error'));
     }
     return h('pre', { className: 'sl-v3-raw-pre sl-v3-fold-raw', 'data-slate-fold-raw-text': 'true' }, foldRawResult.content || '');
+  };
+
+  const renderSearchList = () => {
+    const q = searchTerm.trim();
+    const results = Array.isArray(searchRes?.results) ? searchRes.results : [];
+    let status = null;
+    if (!q) status = h('div', { className: 'sl-v3-empty-guide', 'data-slate-search-hint': 'true' }, t('ledger.search.hint'));
+    else if (searchLoading && !searchRes) status = h('div', { className: 'sl-v3-strata-meta' }, t('ledger.search.loading'));
+    else if (searchRes && results.length === 0) status = h('div', { className: 'sl-v3-empty-guide', 'data-slate-search-empty': 'true' }, t('ledger.search.empty', { q }));
+    return [
+      h(
+        'div',
+        { key: 'search-body', className: 'sl-v3-pop-body', 'data-slate-search-view': 'true' },
+        h(
+          'div',
+          { className: 'sl-v3-strata-meta', 'data-slate-search-scope': isTrio ? 'trio' : 'solo' },
+          isTrio ? t('ledger.search.scopeTrio', { project: projectName }) : t('ledger.search.scopeSolo', { project: projectName })
+        ),
+        q && results.length > 0
+          ? h('div', { className: 'sl-v3-strata-meta', 'data-slate-search-count': String(searchRes?.total || results.length) }, t('ledger.search.count', { n: searchRes?.total || results.length }))
+          : null,
+        status,
+        q && results.length > 0
+          ? h(
+              'div',
+              { className: 'sl-v3-search-list' },
+              results.map((r, i) =>
+                h(
+                  'button',
+                  {
+                    key: `${r.type}:${r.id || r.foldId || i}`,
+                    type: 'button',
+                    className: `sl-v3-search-row${r.type === 'memory' && r.active === false ? ' is-stopped' : ''}${r.type === 'todo' && r.done ? ' is-done' : ''}`,
+                    'data-slate-search-result': r.type,
+                    onClick: () => openSearchResult(r),
+                  },
+                  h(
+                    'span',
+                    { className: 'sl-v3-search-row-meta' },
+                    h('span', { className: `sl-v3-search-type is-${r.type}` }, searchTypeLabel(r)),
+                    h('span', null, ovFormatTime(r.at || r.createdAt))
+                  ),
+                  h('span', { className: 'sl-v3-search-row-text' }, r.type === 'fold' ? (r.topic || r.summary || '') : r.text),
+                  r.type === 'fold' && r.topic && r.summary ? h('span', { className: 'sl-v3-search-row-sub' }, r.summary) : null
+                )
+              )
+            )
+          : null
+      ),
+    ];
+  };
+
+  const relayInfo = ledger?.relay || null;
+  const crossSync = ledger?.crossSync || null;
+  const relayIncoming = relayInfo?.incoming || null;
+
+  const renderRelayCard = () => {
+    if (!relayIncoming) return null;
+    const subKey = relayIncoming.stageKind === 'fold' ? 'ledger.relay.cardSubFold' : 'ledger.relay.cardSubRecap';
+    return h(
+      'div',
+      { key: 'relay-card', className: 'sl-v3-relay-card', 'data-slate-relay-card': relayIncoming.delivered ? 'delivered' : 'pending' },
+      h(
+        'div',
+        { className: 'sl-v3-relay-card-head' },
+        h('span', { className: 'sl-v3-jump-dot', 'aria-hidden': 'true' }),
+        h('span', null, relayIncoming.delivered
+          ? t('ledger.relay.cardDone', { title: relayIncoming.fromTitle })
+          : t('ledger.relay.cardPending', { title: relayIncoming.fromTitle }))
+      ),
+      h('div', { className: 'sl-v3-relay-card-sub' }, t(subKey, { m: relayIncoming.memories.length, t: relayIncoming.todos.length })),
+      h(
+        'div',
+        { className: 'sl-v3-relay-card-acts' },
+        h('button', { type: 'button', className: 'sl-v3-mini-btn', 'data-slate-relay-view': 'true', onClick: () => setRelayView(true) }, t('ledger.relay.view')),
+        relayIncoming.fromSessionId
+          ? h('button', {
+              type: 'button',
+              className: 'sl-v3-mini-btn',
+              'data-slate-relay-source': 'true',
+              onClick: () => {
+                onClose();
+                onJumpSession?.(relayIncoming.fromSessionId);
+              },
+            }, t('ledger.relay.backToSource'))
+          : null
+      )
+    );
+  };
+
+  const renderRelayView = () => {
+    const p = relayIncoming;
+    const list = (items) => h('ul', { className: 'sl-v3-strata-bullets' }, items.length > 0 ? items.map((x, i) => h('li', { key: i }, x)) : h('li', null, t('ledger.relay.none')));
+    return [
+      h(
+        'div',
+        { key: 'relay-body', className: 'sl-v3-pop-body', 'data-slate-relay-page': p.stageKind },
+        h(
+          'div',
+          { className: 'sl-v3-sec-head' },
+          h('span', { className: 'sl-v3-sec-title' }, t('ledger.relay.pageFrom', { title: p.fromTitle })),
+          h('span', { className: 'sl-v3-strata-meta' }, ovFormatTime(p.at))
+        ),
+        h(
+          'div',
+          { className: 'sl-v3-fold-layer' },
+          h('div', { className: 'sl-v3-strata-card-title' }, p.stageKind === 'fold' ? t('ledger.relay.stageFold') : t('ledger.relay.stageRecap')),
+          h('div', { className: 'sl-v3-strata-card' }, p.stageText || t('ledger.relay.none'))
+        ),
+        h(
+          'div',
+          { className: 'sl-v3-fold-layer' },
+          h('div', { className: 'sl-v3-strata-card-title' }, t('ledger.relay.memories', { n: p.memories.length })),
+          list(p.memories)
+        ),
+        h(
+          'div',
+          { className: 'sl-v3-fold-layer' },
+          h('div', { className: 'sl-v3-strata-card-title' }, t('ledger.relay.todos', { n: p.todos.length })),
+          list(p.todos)
+        )
+      ),
+      h(
+        'div',
+        { key: 'relay-foot', className: 'sl-v3-fold-foot' },
+        h('span', null, t('ledger.relay.keep')),
+        p.fromSessionId
+          ? h('button', {
+              type: 'button',
+              className: 'sl-v3-mini-btn is-pri',
+              'data-slate-relay-source-link': 'true',
+              onClick: () => {
+                onClose();
+                onJumpSession?.(p.fromSessionId);
+              },
+            }, t('ledger.relay.backToSourceLink'))
+          : null
+      ),
+    ];
+  };
+
+  const renderSearchDetail = () => {
+    const r = searchDetail;
+    const lines = [];
+    if (r.sessionTitle) lines.push(r.auto ? t('ledger.search.notedInAuto', { title: r.sessionTitle }) : t('ledger.search.notedIn', { title: r.sessionTitle }));
+    else if (r.auto) lines.push(t('ledger.search.notedAuto'));
+    if (r.type === 'memory' && r.active === false && r.replacedByText) lines.push(t('ledger.search.stoppedFor', { text: r.replacedByText }));
+    if (r.type === 'memory' && r.replacesText) lines.push(t('ledger.search.replacedFrom', { text: r.replacesText }));
+    if (r.globalExpired) lines.push(t('ledger.search.globalExpired'));
+    if (r.at || r.createdAt) lines.push(t('ledger.search.at', { time: ovFormatTime(r.at || r.createdAt) }));
+    return [
+      h(
+        'div',
+        { key: 'search-detail', className: 'sl-v3-pop-body', 'data-slate-search-detail': r.type },
+        h('div', { className: 'sl-v3-strata-card-title' }, searchTypeLabel(r)),
+        h('div', { className: 'sl-v3-strata-card sl-v3-search-detail-text' }, r.text),
+        lines.length > 0
+          ? h('ul', { className: 'sl-v3-search-detail-lines' }, lines.map((line, i) => h('li', { key: i }, line)))
+          : null
+      ),
+      r.sessionId
+        ? h(
+            'div',
+            { key: 'search-detail-foot', className: 'sl-v3-fold-foot' },
+            h('span', null, r.sessionTitle || ''),
+            h(
+              'button',
+              {
+                type: 'button',
+                className: 'sl-v3-mini-btn is-pri',
+                'data-slate-search-jump': 'true',
+                onClick: () => {
+                  onClose();
+                  onJumpSession?.(r.sessionId);
+                },
+              },
+              t('ledger.drawer.jumpSource')
+            )
+          )
+        : null,
+    ];
   };
 
   const hasStrataFolds = folds.length > 0;
@@ -853,6 +1032,7 @@ function SlateStatusOverlay({
           className: 'sl-v3-pop',
           'data-slate-overlay': 'true',
           ...(foldViewRef ? { 'data-slate-fold-detail': 'true' } : {}),
+          ...(searchOpen ? { 'data-slate-search-mode': 'true' } : {}),
           role: 'dialog',
           'aria-label': t('ledger.dialogLabel'),
           lang: locale,
@@ -872,6 +1052,49 @@ function SlateStatusOverlay({
                 },
                 t('ledger.drawer.back')
               )
+            : relayView
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'sl-v3-back-btn',
+                    'data-slate-relay-back': 'true',
+                    onClick: () => setRelayView(false),
+                  },
+                  t('ledger.drawer.back')
+                )
+            : searchDetail
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'sl-v3-back-btn',
+                    'data-slate-search-back': 'true',
+                    onClick: () => setSearchDetail(null),
+                  },
+                  t('ledger.drawer.back')
+                )
+            : searchOpen
+              ? h('input', {
+                  ref: searchInputRef,
+                  type: 'search',
+                  className: 'sl-v3-search-input',
+                  'data-slate-search-input': 'true',
+                  'aria-label': t('ledger.search.open'),
+                  placeholder: isTrio ? t('ledger.search.placeholder') : t('ledger.search.placeholderSolo'),
+                  value: searchQuery,
+                  maxLength: 80,
+                  autoFocus: true,
+                  onChange: (e) => {
+                    setSearchQuery(e.target.value);
+                    if (!searchComposingRef.current && !e.nativeEvent?.isComposing) setSearchTerm(e.target.value);
+                  },
+                  onCompositionStart: () => { searchComposingRef.current = true; },
+                  onCompositionEnd: (e) => {
+                    searchComposingRef.current = false;
+                    setSearchTerm(e.target.value);
+                  },
+                })
             : h(
                 'select',
                 {
@@ -894,16 +1117,48 @@ function SlateStatusOverlay({
           h(
             'div',
             { className: 'sl-v3-pop-top-right' },
-            !foldViewRef
+            searchOpen && !searchDetail && !foldViewRef
+              ? h('span', { className: 'sl-v3-search-esc', 'data-slate-search-esc': 'true' }, t('ledger.search.esc'))
+              : null,
+            !foldViewRef && !searchOpen && !relayView
+              ? h(
+                  'button',
+                  {
+                    type: 'button',
+                    className: 'sl-v3-icon-btn',
+                    'data-slate-search-open': 'true',
+                    title: t('ledger.search.open'),
+                    'aria-label': t('ledger.search.open'),
+                    disabled: !activePid || !api?.searchLedger,
+                    onClick: openSearch,
+                  },
+                  '🔍'
+                )
+              : null,
+            !foldViewRef && !searchOpen && !relayView
               ? h(
                   'button',
                   {
                     type: 'button',
                     className: 'sl-v3-ghost-btn',
-                    'data-slate-export-open': 'true',
-                    onClick: () => setExportOpen(true),
+                    'data-slate-copy-summary': 'true',
+                    disabled: !ledger,
+                    onClick: () => {
+                      const text = ovBuildPlainSummaryText(t, { projectName, ledger });
+                      if (!text) return;
+                      const copied = () => {
+                        setSummaryCopied(true);
+                        setTimeout(() => setSummaryCopied(false), 1500);
+                      };
+                      try {
+                        if (!navigator?.clipboard?.writeText) throw new Error('no clipboard');
+                        navigator.clipboard.writeText(text).then(copied, () => setLoadErrorKey('overlay.actionFailed'));
+                      } catch {
+                        setLoadErrorKey('overlay.actionFailed');
+                      }
+                    },
                   },
-                  t('ledger.action.exportConnect')
+                  summaryCopied ? t('ledger.summary.copied') : t('ledger.summary.copy')
                 )
               : null,
             h(
@@ -939,7 +1194,7 @@ function SlateStatusOverlay({
                   'div',
                   { className: 'sl-v3-fold-layer' },
                   h('div', { className: 'sl-v3-strata-card-title' }, t('ledger.drawer.topicLabel')),
-                  h('div', { className: 'sl-v3-fold-topic' }, activeFold?.topic || t('ledger.drawer.title'))
+                  h('div', { className: 'sl-v3-fold-topic' }, activeFold?.topic || (activeFold?.autoCount ? t('ledger.drawer.autoTopic', { n: activeFold.autoCount }) : t('ledger.drawer.title')))
                 ),
                 h(
                   'div',
@@ -975,7 +1230,7 @@ function SlateStatusOverlay({
               h(
                 'div',
                 { key: 'fold-foot', className: 'sl-v3-fold-foot' },
-                h('span', null, isTrio ? t('ledger.drawer.footTrio') : t('ledger.drawer.footSolo')),
+                h('span', null, isTrio ? t('ledger.drawer.footTrio', { n: Math.max(Number(searchRes?.foldCount) || 0, folds.length, activeFold ? 1 : 0) }) : t('ledger.drawer.footSolo')),
                 activeFold?.sessionId
                   ? h(
                       'button',
@@ -993,7 +1248,42 @@ function SlateStatusOverlay({
                   : null
               ),
             ]
+          : relayView && relayInfo?.incoming
+            ? renderRelayView()
+          : searchDetail
+            ? renderSearchDetail()
+          : searchOpen
+            ? renderSearchList()
           : [
+        renderRelayCard(),
+        crossSync && crossSync.at !== dismissedSyncAt
+          ? h(
+              'div',
+              { key: 'cross-sync', className: 'sl-v3-jump-strip sl-v3-sync-strip', 'data-slate-cross-sync': 'true', title: t('ledger.crossSync.title') },
+              h(
+                'div',
+                { className: 'sl-v3-jump-left' },
+                h('span', { className: 'sl-v3-jump-dot is-quiet', 'aria-hidden': 'true' }),
+                h('span', null, t('ledger.crossSync.strip', { title: crossSync.fromTitle }))
+              ),
+              crossSync.fromSessionId
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'sl-v3-mini-btn',
+                      'data-slate-cross-sync-jump': 'true',
+                      onClick: () => {
+                        setDismissedSyncAt(crossSync.at);
+                        onClose();
+                        onJumpSession?.(crossSync.fromSessionId);
+                      },
+                    },
+                    t('ledger.drawer.jumpSource')
+                  )
+                : null
+            )
+          : null,
         showPendingBar
           ? h(
               'div',
@@ -1067,7 +1357,31 @@ function SlateStatusOverlay({
               { className: 'sl-v3-recap-box' },
               h('div', null, loading && !overlayState ? t('shell.loading') : recapNow),
               h('div', { className: 'sl-v3-recap-muted' }, recapNext)
-            )
+            ),
+            relayInfo?.canStart && sessionId && api?.startRelaySession
+              ? h(
+                  'div',
+                  { className: 'sl-v3-relay-row', 'data-slate-relay-row': relayInfo.contextHigh ? 'high' : (relayInfo.strataOn ? 'trio' : 'solo') },
+                  h(
+                    'span',
+                    { className: `sl-v3-relay-hint${relayInfo.contextHigh ? ' is-accent' : ''}` },
+                    relayInfo.contextHigh
+                      ? t('ledger.relay.hintHigh', { n: relayInfo.turns })
+                      : (relayInfo.strataOn ? t('ledger.relay.hintTrio') : t('ledger.relay.hintSolo'))
+                  ),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: `sl-v3-mini-btn${relayInfo.contextHigh ? ' is-pri' : ''}`,
+                      'data-slate-relay-start': 'true',
+                      disabled: busy,
+                      onClick: handleStartRelay,
+                    },
+                    t('ledger.relay.start')
+                  )
+                )
+              : null
           ),
           h(
             'section',
@@ -1088,9 +1402,35 @@ function SlateStatusOverlay({
                     isTrio && m.global
                       ? h('span', { className: 'sl-v3-mem-global-tag' }, t('ledger.memory.globalTag'))
                       : null,
+                    m.activity
+                      ? h(
+                          'span',
+                          {
+                            className: 'sl-v3-auto-tag',
+                            'data-slate-auto-tag': m.activity.kind,
+                            title: m.activity.kind === 'replace_memory' && m.activity.oldText ? t('ledger.tag.replacedTitle', { old: m.activity.oldText }) : '',
+                          },
+                          m.activity.kind === 'replace_memory' ? t('ledger.tag.replaced') : t('ledger.tag.autoAdded')
+                        )
+                      : null,
                     h(
                       'span',
                       { className: 'sl-v3-mem-acts' },
+                      m.activity
+                        ? h(
+                            'button',
+                            {
+                              type: 'button',
+                              className: 'sl-v3-row-act',
+                              'data-slate-activity-undo': m.activity.id,
+                              onClick: (e) => {
+                                e.stopPropagation();
+                                handleUndoActivity(m.activity.id);
+                              },
+                            },
+                            t('ledger.action.recall')
+                          )
+                        : null,
                       isTrio && (m.strataRef || m.archiveRef)
                         ? h(
                             'button',
@@ -1187,7 +1527,30 @@ function SlateStatusOverlay({
                       'data-slate-todo-checkbox': td.id,
                       onChange: () => handleToggleTodo(td),
                     }),
-                    h('span', null, td.text)
+                    h('span', { className: 'sl-v3-todo-text' }, td.text),
+                    td.activity
+                      ? h(
+                          'span',
+                          { className: 'sl-v3-auto-tag', 'data-slate-auto-tag': td.activity.kind },
+                          td.activity.kind === 'done_todo' ? t('ledger.tag.autoDone') : t('ledger.tag.autoAdded')
+                        )
+                      : null,
+                    td.activity
+                      ? h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'sl-v3-row-act',
+                            'data-slate-activity-undo': td.activity.id,
+                            onClick: (e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleUndoActivity(td.activity.id);
+                            },
+                          },
+                          t('ledger.action.recall')
+                        )
+                      : null
                   )
                 ),
             addingTodo
@@ -1239,41 +1602,47 @@ function SlateStatusOverlay({
           ? h(
               'div',
               { key: 'undo', className: 'sl-v3-undo-strip', 'data-slate-undo-bar': 'true' },
-              h('span', null, undoBar.text),
-              h(
-                'button',
-                {
-                  type: 'button',
-                  className: 'sl-v3-undo-btn',
-                  'data-slate-undo-btn': 'true',
-                  onClick: handleUndo,
-                },
-                undoBar.btnLabel
-              )
+              h('span', null, typeof undoBar.render === 'function' ? undoBar.render(t, Boolean(overlayState?.v3Ledger?.trioActive)) : ''),
+              undoBar.type !== 'info'
+                ? h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'sl-v3-undo-btn',
+                      'data-slate-undo-btn': 'true',
+                      onClick: handleUndo,
+                    },
+                    t(undoBar.btnKey || 'ledger.action.undo')
+                  )
+                : null
             )
           : null,
-        isTrio
-          ? h(
-              'div',
-              { key: 'foot', className: 'sl-v3-pop-foot', 'data-slate-pop-foot': 'true' },
-              h('span', null, t('ledger.footer.trio'))
+        h(
+          'div',
+          { key: 'foot', className: 'sl-v3-pop-foot', 'data-slate-pop-foot': isTrio ? 'trio' : 'solo' },
+          h('span', { className: 'sl-v3-pop-foot-text' }, isTrio ? t('ledger.footer.trio') : t('ledger.footer.solo')),
+          h(
+            'span',
+            { className: 'sl-v3-switch-inline', title: t('ledger.auto.switchTitle') },
+            h('span', null, t('ledger.auto.switch')),
+            h(
+              'button',
+              {
+                type: 'button',
+                role: 'switch',
+                className: 'sl-v3-toggle-pill',
+                'data-slate-auto-ledger-toggle': 'true',
+                'aria-checked': ledger?.autoLedger?.enabled !== false ? 'true' : 'false',
+                'aria-label': t('ledger.auto.switch'),
+                disabled: busy || !ledger,
+                onClick: handleToggleAutoLedger,
+              },
+              h('span', null)
             )
-          : null
+          )
+        )
         ]
-      ),
-      h(SlateExportModal, {
-        open: exportOpen,
-        projectId: activePid,
-        projectName,
-        ledger,
-        api,
-        onBriefToggled: (res) => {
-          if (res?.overlayState) setOverlayState(res.overlayState);
-        },
-        onClose: () => setExportOpen(false),
-        locale,
-        t,
-      })
+      )
     )
   );
 }

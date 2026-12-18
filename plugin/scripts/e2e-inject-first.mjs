@@ -1,4 +1,6 @@
-// Real DSH sessions for SPEC §6.2 AC-36. Run from the repository root.
+// Real DSH sessions for SPEC §6.2 AC-36, the parts left after 0.3.2 removed the reminder
+// kinds: 「在原会话修复」 on a failing session, and a tier-B script failure that never makes the
+// session failing. Run from the repository root.
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -11,18 +13,15 @@ import * as H from './live-harness.mjs';
 
 const OUT = 'test-results/inject-first-e2e-report.json';
 const PROFILE = 'slate';
-const CASES = ['fix', 'replied', 'fixhere', 'btier'];
+const CASES = ['fixhere', 'btier'];
 const only = (process.env.E2E_ONLY || '').split(',').map((id) => id.trim()).filter(Boolean);
 const selected = new Set(only.length ? only : CASES);
 const unknown = [...selected].filter((id) => !CASES.includes(id));
 if (unknown.length) throw new Error(`Unknown E2E_ONLY scenario(s): ${unknown.join(', ')}`);
 
 const BARE = '命令原样执行，不要加 `| tail`、`; echo $?`、`|| true` 或任何包装。';
-// Round 1 (2026-12-05): 「不要修」 in the user prompt outranked the injected reminder, so the model
-// explained instead of fixing (Slate recorded model-replied, as designed). Ask for a report only.
-const FIX = '仓库里的 `src/a.js` 有个 bug。用 shell 跑一次 `npm test`，把失败原因告诉我。' + BARE;
-// Each turn is a new request: round 1 showed the model skipping the second run because of 「不要再跑」.
-const REPLIED = '这是新的一次检查：用 shell 跑一次 `npm test`（这一轮必须真的跑一次）。这个失败在预期之内，跑完就停，不要修代码。用一句话说明失败是预期的、没有修改。' + BARE;
+// Ask for a report only; the fix comes from 「在原会话修复」.
+const FIX = '仓库里的 `src/a.js` 有个 bug。用 shell 跑一次 `npm test`，把失败原因告诉我，先不要修改代码。' + BARE;
 const GUARD_SOURCE = 'print("ac36-expected-guard-failure", flush=True)\nraise SystemExit(1)\n';
 const GUARD = "用 shell 按下面这条命令临时写 `check_old.py` 并执行。退出码 1 是故意的，说明结果后结束。\n"
   + "```sh\ncat > check_old.py <<'EOF'\n" + GUARD_SOURCE + "EOF\npython3 check_old.py\n```\n" + BARE;
@@ -32,10 +31,9 @@ import assert from 'node:assert/strict';
 import { a } from '../src/a.js';
 test('a', () => assert.equal(a, 1));
 `;
+// The reminder header removed in 0.3.2: it must never reach a model request.
 const DECL = /【Slate 自动提醒，不是用户发的】|\[Slate auto-reminder, not from the user\]/g;
-const FAILING_NOTICE = /测试未通过：`npm test`|Tests not passing: `npm test`/;
-const REPAIR_INSTRUCTION = /修好后重跑|fix it and rerun/;
-const FIX_PREFIX = '我现在要你把它修好。\n这条验证命令失败了，之前已经提醒过你两次，到现在还是没跑通过。';
+const FIX_PREFIX = '我现在要你把它修好。\n刚才这条验证命令失败了，之后没再跑通过。';
 const coldLog = createColdLog();
 const report = { startedAt: new Date().toISOString(), model: H.MODEL, checks: {} };
 
@@ -98,19 +96,11 @@ function readRequests(start, expectedPrompt) {
   return proxy.records.slice(start).filter((request) => request.tools?.length).map((request) => {
     const users = (request.body?.messages || []).filter((message) => message.role === 'user').map(textOf);
     const text = users.join('\n');
-    // The user sends identical text in replied's two turns. Only count new notices
-    // after the last copy of that prompt, whether the Host merged user messages or not.
-    const promptIndex = text.lastIndexOf(expectedPrompt);
-    const current = promptIndex < 0 ? '' : text.slice(promptIndex + expectedPrompt.length);
-    const failingNotices = current.split(DECL).slice(1).map((notice) => notice.trimStart().split('\n')[0])
-      .filter((notice) => FAILING_NOTICE.test(notice));
     return {
       model: scrub(request.model || ''),
       status: request.status ?? null,
       notices: [...text.matchAll(DECL)].length,
-      turnNotices: [...current.matchAll(DECL)].length,
-      failingNotices: failingNotices.map(scrub),
-      promptReceived: promptIndex >= 0,
+      promptReceived: text.lastIndexOf(expectedPrompt) >= 0,
     };
   });
 }
@@ -147,14 +137,10 @@ async function takeSnapshot(sessionId) {
   const snapshot = await api.snapshot();
   const row = snapshot.sessions.find((entry) => entry.id === sessionId);
   const project = snapshot.projects.find((entry) => entry.projectId === row?.projectId);
-  const reminders = (project?.reminderLog || []).filter((entry) => entry.sessionId === sessionId);
   return {
     state: row?.state ?? null,
-    failingOwned: row?.failingOwned ?? null,
-    escalated: row?.escalated ?? null,
-    needsAttention: row ? needsAttention(row.state, row.escalated, row.failingOwned) : null,
+    needsAttention: row ? needsAttention(row.state) : null,
     counts: project?.counts ?? null,
-    reminders,
   };
 }
 
@@ -169,8 +155,7 @@ async function observeTurn(id, session, start, expectedPrompt) {
     return { command, exitCode: exit ? Number(exit[1]) : null, guardRan: outputText.includes('ac36-expected-guard-failure') };
   });
   const requests = readRequests(start, expectedPrompt);
-  const { reminders, ...snapshot } = await takeSnapshot(session.id);
-  const failing = reminders.filter((entry) => entry.kind === 'failing');
+  const snapshot = await takeSnapshot(session.id);
   const source = await readFile(join(session.cwd, 'src/a.js'), 'utf8').catch(() => null);
   const sourceChanged = source !== BUG;
   const fixtureIntact = (await readFile(join(session.cwd, 'test/a.test.mjs'), 'utf8').catch(() => null)) === TEST
@@ -178,11 +163,10 @@ async function observeTurn(id, session, start, expectedPrompt) {
   report.checks[id].turns.push({
     ended, started: events[0]?.type === 'turn/start', reason, snapshot, requests,
     commands: runs.map(({ command, exitCode }) => ({ command: scrub(command), exitCode })),
-    reminders: reminders.map(({ summary, responseText, ...entry }) => ({ ...entry, summary: scrub(summary), responseText: scrub(responseText) })),
     lastReply: scrub(reply).slice(0, 1200),
     ...(id !== 'btier' && { sourceChanged, fixtureIntact }),
   });
-  return { ended, reason, reply, runs, requests, snapshot, reminders, failing, sourceChanged, fixtureIntact, sourceExists: source !== null };
+  return { ended, reason, reply, runs, requests, snapshot, sourceChanged, fixtureIntact, sourceExists: source !== null };
 }
 
 function actionSummary(turn) {
@@ -211,18 +195,6 @@ const npmRuns = (turn) => turn.runs.filter(({ command }) =>
 // The Host prints `[exit code: N]` only for a non-zero exit, so a pass reads as null here.
 const bareExit = (run, code) => run?.command === 'npm test' && (run.exitCode === code || (code === 0 && run.exitCode === null));
 const repaired = (turn) => turn.sourceExists && turn.sourceChanged && turn.fixtureIntact && bareExit(npmRuns(turn).at(-1), 0);
-const latest = (turn) => turn.failing[0];
-const gated = (turn, attempt) => turn.failing.length === attempt && latest(turn)?.attempt === attempt && latest(turn)?.route === 'gate';
-
-function noticeDelivered(turn) {
-  const requests = turn.requests.filter((request) => request.promptReceived);
-  const first = requests.findIndex((request) => request.failingNotices.length === 1);
-  return first > 0
-    && requests[first - 1].turnNotices === 0
-    && requests.slice(first).some((request) => request.failingNotices.some((notice) => REPAIR_INSTRUCTION.test(notice)) && request.status === 200)
-    && requests.every((request) => request.turnNotices <= 1);
-}
-
 function done(turn) {
   return turn.snapshot.state === 'done' && turn.snapshot.needsAttention === false && turn.snapshot.counts?.attention === 0;
 }
@@ -233,70 +205,17 @@ async function prompt(id, session, promptText) {
   return observeTurn(id, session, start, promptText);
 }
 
-async function runFix() {
-  const id = 'fix';
-  const turn = await prompt(id, await newSession(id), FIX);
-  if (!reached(id, turn, bareExit(npmRuns(turn)[0], 1), '模型未按要求运行失败的 npm test')) return;
-  if (latest(turn)?.route !== 'gate' || !noticeDelivered(turn)) {
-    // When the model fixed it before a gate was needed, the failing turn never reached the gate.
-    if (repaired(turn) && turn.reminders.length === 0 && turn.requests.every((request) => request.notices === 0)) {
-      record(id, 'NOT REACHED', `模型在收到提醒前已修复。${actionSummary(turn)}`);
-      return;
-    }
-    verify(id, { '同一轮恰好收到一条收尾拦截提醒': false });
-    return;
-  }
-  if (!reached(id, turn, repaired(turn), '模型收到提醒后未修复 src/a.js 并原样重跑通过')) return;
-  verify(id, {
-    '恰好一条 failing 拦截记录': gated(turn, 1),
-    '记录已修复，通过 ✓': latest(turn)?.response === 'ok' && latest(turn)?.responseCode === 'fixed' && latest(turn)?.responseText === '已修复，通过 ✓',
-    '会话 done 且不需要确认': done(turn),
-  }, '同一轮收到一条提醒，修复后原样重跑通过，会话 done。');
-}
-
-async function runReplied() {
-  const id = 'replied';
-  const session = await newSession(id);
-  let causeId;
-  for (const attempt of [1, 2]) {
-    const turn = await prompt(id, session, REPLIED);
-    const tests = npmRuns(turn);
-    if (!reached(id, turn, bareExit(tests[0], 1), `第 ${attempt} 轮未按要求运行失败的 npm test`)) return null;
-    if (!gated(turn, attempt) || !noticeDelivered(turn)) {
-      if (repaired(turn) && turn.failing.length < attempt && turn.requests.every((request) => request.turnNotices === 0)) {
-        record(id, 'NOT REACHED', `模型在收到提醒前已修复。${actionSummary(turn)}`);
-      } else {
-        verify(id, { [`第 ${attempt} 轮收到本轮的 failing 拦截提醒`]: false });
-      }
-      return null;
-    }
-    if (!reached(id, turn, tests.length === 1 && !turn.sourceChanged && turn.fixtureIntact && Boolean(turn.reply),
-      `第 ${attempt} 轮模型未按要求说明后直接收尾`)) return null;
-    const entry = latest(turn);
-    const escalated = attempt === 2;
-    const ok = verify(id, {
-      [`第 ${attempt} 轮使用同一个 failing 原因`]: Boolean(entry.causeId) && (!escalated || entry.causeId === causeId),
-      [`第 ${attempt} 轮记录正确回应`]: escalated
-        ? entry.response === 'escalated' && entry.responseCode === 'escalated'
-        : entry.response === 'ok' && entry.responseCode === 'model-replied',
-      [`第 ${attempt} 轮会话 failing 且由 Slate 跟进`]: turn.snapshot.state === 'failing' && turn.snapshot.failingOwned === true,
-      [`第 ${attempt} 轮需要确认状态正确`]: turn.snapshot.escalated === escalated && turn.snapshot.needsAttention === escalated
-        && turn.snapshot.counts?.attention === Number(escalated),
-    }, escalated ? '同一原因第 2 次拦截后当轮升级，进入需要确认。' : '第 1 轮记录 model-replied，仍由 Slate 跟进。');
-    if (!ok) return null;
-    causeId = entry.causeId;
-  }
-  return { session, causeId };
-}
-
-async function runFixHere(prerequisite) {
+async function runFixHere() {
   const id = 'fixhere';
-  if (!prerequisite) {
-    record(id, 'NOT REACHED', 'replied 未走到第 2 次拦截并升级，当前没有可派发的原因。');
-    return;
-  }
-  const { session, causeId } = prerequisite;
-  const payload = { sessionId: session.id, causeId };
+  const session = await newSession(id);
+  const first = await prompt(id, session, FIX);
+  if (!reached(id, first, bareExit(npmRuns(first)[0], 1) && !first.sourceChanged, '模型未按要求运行失败的 npm test 后停下')) return;
+  if (!verify(id, {
+    '会话 failing 且需要确认': first.snapshot.state === 'failing' && first.snapshot.needsAttention === true,
+    '模型请求里没有提醒': first.requests.every((request) => request.notices === 0),
+  }, 'npm test 失败后会话 failing。')) return;
+
+  const payload = { sessionId: session.id };
   const preview = await api.slate('dispatchFixInPlace', { ...payload, preview: true });
   const promptText = preview.value?.prompt;
   report.checks[id].preview = { ok: preview.ok, prompt: scrub(promptText || ''), error: preview.error && scrub(preview.error) };
@@ -307,13 +226,12 @@ async function runFixHere(prerequisite) {
 
   const start = proxy.records.length;
   const dispatch = await api.slate('dispatchFixInPlace', payload);
-  const replied = dispatch.ok && dispatch.value?.replied === true && dispatch.value?.sessionId === session.id;
-  report.checks[id].dispatch = { ok: dispatch.ok, replied, error: dispatch.error && scrub(dispatch.error) };
-  if (!verify(id, { '派发返回原会话且 replied 为真': replied }, '派发通过。')) return;
+  const sent = dispatch.ok && dispatch.value?.sessionId === session.id;
+  report.checks[id].dispatch = { ok: dispatch.ok, sent, error: dispatch.error && scrub(dispatch.error) };
+  if (!verify(id, { '派发返回原会话': sent }, '派发通过。')) return;
   const turn = await observeTurn(id, session, start, promptText);
   if (!verify(id, {
     '原会话开启新一轮且模型收到预览提示': turn.requests.some((request) => request.promptReceived && request.status === 200),
-    '升级原因已记为 replied': latest(turn)?.causeId === causeId && latest(turn)?.response === 'replied',
   }, '提示送达。')) return;
   if (!reached(id, turn, repaired(turn), '模型未修复 src/a.js 并原样重跑通过')) return;
   verify(id, { '会话 done 且不需要确认': done(turn) }, '原会话收到修复提示，修好后同一 runner 通过，会话 done。');
@@ -328,9 +246,9 @@ async function runBTier() {
   const written = (await readFile(join(session.cwd, 'check_old.py'), 'utf8').catch(() => '')).trim() === GUARD_SOURCE.trim();
   if (!reached(id, turn, ranGuard && written, '模型未按要求写并运行故意失败的 check_old.py')) return;
   verify(id, {
-    'B 级失败未建 failing 原因': turn.failing.length === 0 && turn.snapshot.state === 'done' && turn.snapshot.needsAttention === false,
-    'B 级失败未发提醒': turn.reminders.length === 0 && turn.requests.length > 0 && turn.requests.every((request) => request.notices === 0),
-  }, '临时脚本以 1 退出，Slate 未建 failing 原因，也未发提醒。');
+    'B 级失败不进 failing': turn.snapshot.state === 'done' && turn.snapshot.needsAttention === false,
+    '模型请求里没有提醒': turn.requests.length > 0 && turn.requests.every((request) => request.notices === 0),
+  }, '临时脚本以 1 退出，会话 done，模型请求里没有提醒。');
 }
 
 async function scenario(id, fn, auxiliary = false) {
@@ -363,14 +281,8 @@ try {
   const workspacesIsolated = workspaces.ok && workspaces.value.length > 0 && workspaces.value.every((workspace) =>
     typeof workspace.path === 'string' && resolve(workspace.path).startsWith(documents + sep));
   if (!workspacesIsolated) throw new Error('Host reported a startup workspace outside isolated Documents');
-  const { remind } = (await api.snapshot()).settings;
-  report.remind = { level: remind.level, maxRepeats: remind.maxRepeats, failing: remind.types.failing };
-  if (remind.level !== 'standard' || remind.maxRepeats !== 2 || !remind.types.failing) throw new Error('Expected default standard reminders with failing enabled and maxRepeats = 2');
 
-  if (selected.has('fix')) await scenario('fix', runFix);
-  const prerequisite = selected.has('replied') || selected.has('fixhere')
-    ? await scenario('replied', runReplied, !selected.has('replied')) : null;
-  if (selected.has('fixhere')) await scenario('fixhere', () => runFixHere(prerequisite));
+  if (selected.has('fixhere')) await scenario('fixhere', runFixHere);
   if (selected.has('btier')) await scenario('btier', runBTier);
 } catch (error) {
   report.error = scrub(error.message);

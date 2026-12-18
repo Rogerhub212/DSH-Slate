@@ -21,52 +21,18 @@ const snap = (sessions, settings = {}) => ({ v: 3, revision: 1, settings: { ...D
 const ses = (id, state, at = T0, extra = {}) => ({ id, projectId: 'p3f9a1c0d2e4b6a8c', title: `Session ${id}`, state, stateAt: iso(at), lastActivityAt: iso(at), live: true, doneAt: state === 'done' ? iso(at) : null, ...extra });
 const observe = (memo, sessions, now) => M.dockObserve(memo, snap(sessions), { t: tz, now });
 
-// ---------------------------------------------------------------- §4.8.1 unanswered
+// ---------------------------------------------------------------- short order
 
-test('unanswered: short line after interrupted, before running; no double count; plural-free', () => {
-  const cases = [
-    [[ses('a', 'running', T0, { escalated: true }), ses('b', 'running')], '1 要你看', '1 for you'],
-    [[ses('a', 'interrupted'), ses('b', 'running', T0, { escalated: true })], '1 中断', '1 stopped'],
-    [[ses('a', 'idle', T0, { escalated: true }), ses('b', 'done', T0, { escalated: true }), ses('c', 'running')], '2 要你看', '2 for you'],
-    [[ses('a', 'approval', T0, { escalated: true }), ses('b', 'running')], '1 待审批', '1 to approve'],
-  ];
-  for (const [sessions, zhText, enText] of cases) {
-    const counts = M.dockCounts(sessions);
-    assert.equal(M.dockShort(tz, { counts }).text, zhText);
-    assert.equal(M.dockShort(te, { counts }).text, enText);
-  }
-  const counts = M.dockCounts([ses('a', 'failing', T0, { escalated: true }), ses('b', 'running', T0, { escalated: true })]);
-  assert.equal(counts.failing, 1);
-  assert.equal(counts.unanswered, 1, 'the failing one counts by its state only');
-  assert.equal(counts.running, 1, 'an escalated running session still counts as running');
-  assert.equal(M.dockAttentionTotal(counts), 2);
-  assert.deepEqual(M.DOCK_SHORT_ORDER, ['error', 'approval', 'question', 'failing', 'interrupted', 'unanswered', 'running']);
-  assert.ok(M.dockShortFits(tz('dock.short.unanswered', { n: 9999 }), 'zh'));
-  assert.ok(M.dockShortFits(te('dock.short.unanswered', { n: 9999 }), 'en'));
-});
-
-test('unanswered: full sentence, hover-card row word, dwell trigger on a new mark', () => {
-  const s = ses('a', 'running', T0, { escalated: true, title: '排查旧版单帧解压截断问题并补充回归测试用例' });
-  assert.equal(M.dockSessionSentence(tz, s), 'Slate · 排查旧版单帧解压截断问题并补充回… 要你看');
-  assert.equal(M.dockSessionSentence(te, { ...s, title: 'Fix login' }), 'Slate · Fix login needs a look from you');
-  const view = M.dockView(tz, { snapshot: snap([s, ses('b', 'running')]), now: T0 });
-  assert.equal(view.short, '1 要你看');
-  assert.equal(view.full, 'Slate · 排查旧版单帧解压截断问题并补充回… 要你看');
-  assert.equal(view.attentionRows.length, 1);
-  assert.match(view.attentionRows[0].text, /^要你看 · dsh-slate · /);
-
-  const first = observe(null, [ses('a', 'running'), ses('b', 'running')], T0);
-  const marked = observe(first.memo, [ses('a', 'running', T0, { escalated: true }), ses('b', 'running')], T0 + 60_000);
-  assert.equal(marked.trigger?.kind, 'unanswered', 'a live mark is fresh even though the state is old');
-  assert.equal(marked.trigger.text, 'Slate · Session a 要你看');
-  assert.equal(marked.motion, 'raise');
-  // Host-sent escalatedAt older than 15 s: recorded silently (reconnect).
-  const stale = observe(first.memo, [ses('a', 'running', T0, { escalated: true, escalatedAt: iso(T0) }), ses('b', 'running')], T0 + 60_000);
-  assert.equal(stale.trigger, null);
-  assert.equal(stale.motion, null);
-  // The trigger stays valid while the mark stays.
-  assert.equal(M.dockTriggerValid(marked.trigger, [ses('a', 'running', T0, { escalated: true })]), true);
-  assert.equal(M.dockTriggerValid(marked.trigger, [ses('a', 'running')]), false);
+test('short line order has no reminder kind; an escalated field from an older Host changes nothing', () => {
+  assert.deepEqual(M.DOCK_SHORT_ORDER, ['error', 'approval', 'question', 'failing', 'interrupted', 'running']);
+  const counts = M.dockCounts([ses('a', 'running', T0, { escalated: true }), ses('b', 'idle', T0, { escalated: true })]);
+  assert.equal(counts.running, 1);
+  assert.equal(M.dockAttentionTotal(counts), 0);
+  assert.equal('unanswered' in counts, false);
+  const first = observe(null, [ses('a', 'running')], T0);
+  const later = observe(first.memo, [ses('a', 'running', T0, { escalated: true })], T0 + 60_000);
+  assert.equal(later.trigger, null);
+  assert.equal(later.motion, null);
 });
 
 test('dwell: a notice whose session moved on gives way to the new one (error → approval keeps the approval)', () => {
@@ -89,7 +55,7 @@ test('appearance: red for error / failing; waiting kinds keep the foreground; un
   assert.deepEqual(look({ running: 2 }), { tone: 'fg', hollow: false, sweep: true });
   assert.equal(look({ error: 1 }).tone, 'error');
   assert.equal(look({ failing: 1 }).tone, 'error');
-  for (const kind of ['approval', 'question', 'interrupted', 'unanswered']) {
+  for (const kind of ['approval', 'question', 'interrupted']) {
     const value = look({ [kind]: 1, running: 1 });
     assert.equal(value.tone, 'fg', `${kind} does not change colour`);
     assert.equal(value.hollow, true, `${kind} makes the node hollow`);
@@ -151,9 +117,6 @@ test('cleared needs a category to reach 0; the node pop is decided by the glyph 
   const now = T0 + 20_000;
   assert.equal(observe(first.memo, [ses('a', 'running', now - 500), ses('b', 'approval')], now).motion, null, '2 → 1 is not cleared');
   assert.equal(observe(first.memo, [ses('a', 'running', now - 500), ses('b', 'running', now - 500)], now).motion, 'clear');
-  // The mark lifted (user answered) while the state stayed: cleared.
-  const marked = observe(null, [ses('a', 'idle', T0, { escalated: true })], T0);
-  assert.equal(observe(marked.memo, [ses('a', 'idle', T0)], T0 + 120_000).motion, 'clear');
 });
 
 // ---------------------------------------------------------------- §4.8.3 frames

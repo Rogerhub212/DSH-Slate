@@ -89,15 +89,13 @@ export const AWAY_FIXTURE = {
       { id: 'f1', projectId: 'p1', state: 'failing', stateAt: after },
       { id: 'f0', projectId: 'p1', state: 'failing', stateAt: before },
       { id: 'a1', projectId: 'p1', state: 'approval', stateAt: before },
-      { id: 'r1', projectId: 'p1', state: 'running', stateAt: after, escalated: true },
+      { id: 'r1', projectId: 'p1', state: 'running', stateAt: after },
       { id: 'x1', projectId: 'p2', state: 'done', doneAt: after, stateAt: after, verified: false },
       { id: 'x2', projectId: 'p2', state: 'error', stateAt: after },
     ],
     projects: [
-      { projectId: 'p1', checklist: { status: 'ok', done: 12, total: 30 }, reminderLog: [
-        { at: after, response: 'none' }, { at: after, response: 'ok' }, { at: before, response: 'none' },
-      ] },
-      { projectId: 'p2', checklist: null, reminderLog: [{ at: after, response: 'escalated' }] },
+      { projectId: 'p1', checklist: { status: 'ok', done: 12, total: 30 } },
+      { projectId: 'p2', checklist: null },
     ],
   },
 };
@@ -106,13 +104,12 @@ test('summary numbers: project view (with checklist a → b) and all projects (n
   const p1 = A.awaySummary(tz, AWAY_FIXTURE.snapshot, AWAY_FIXTURE.last, { projectId: 'p1' });
   assert.deepEqual(
     { ...p1, durationText: p1.durationText },
-    { sinceMs: SINCE, untilMs: UNTIL, durationText: '2 小时', done: 3, verified: 2, failing: 1, errors: 0, waiting: 2, checklistFrom: 9, checklistTo: 12, reminders: 2, unanswered: 1 }
+    { sinceMs: SINCE, untilMs: UNTIL, durationText: '2 小时', done: 3, verified: 2, failing: 1, errors: 0, waiting: 1, checklistFrom: 9, checklistTo: 12 }
   );
   const all = A.awaySummary(tz, AWAY_FIXTURE.snapshot, AWAY_FIXTURE.last, { projectId: null });
   assert.equal(all.done, 4);
   assert.equal(all.verified, 2);
   assert.equal(all.errors, 1);
-  assert.equal(all.reminders, 3);
   assert.equal(Number.isNaN(all.checklistFrom), true, 'all projects: no checklist');
   assert.equal(A.awaySummary(tz, AWAY_FIXTURE.snapshot, null), null, 'never away');
 });
@@ -122,17 +119,17 @@ test('checklist counts at departure come from the snapshot; unusable checklists 
   assert.deepEqual(A.awayChecklistCounts(null), {});
 });
 
-test('"waiting" (shown alongside, user 2026-12-01) counts everything that needs you now; done-then-escalated counts as done only', () => {
+test('"waiting" (shown alongside, user 2026-12-01) counts everything that needs you now; a done session counts as done only', () => {
   const since = SINCE;
   const snap = {
     sessions: [
       // needed you before you left and still does: counted
       { id: 'w-old', projectId: 'p1', state: 'question', stateAt: iso(since - 3 * 60 * MIN) },
       { id: 'w-int', projectId: 'p1', state: 'interrupted', stateAt: iso(since - 10 * MIN) },
-      // finished while you were away, then escalated: done, not waiting
-      { id: 'd-esc', projectId: 'p1', state: 'done', doneAt: iso(since + 10 * MIN), stateAt: iso(since + 10 * MIN), verified: false, escalated: true },
+      // finished while you were away: done, not waiting
+      { id: 'd-esc', projectId: 'p1', state: 'done', doneAt: iso(since + 10 * MIN), stateAt: iso(since + 10 * MIN), verified: false },
     ],
-    projects: [{ projectId: 'p1', checklist: null, reminderLog: [] }],
+    projects: [{ projectId: 'p1', checklist: null }],
   };
   const s = A.awaySummary(tz, snap, { since, until: UNTIL, checklist: {}, dismissed: false }, { projectId: 'p1' });
   assert.equal(s.waiting, 2);
@@ -143,7 +140,7 @@ test('"waiting" (shown alongside, user 2026-12-01) counts everything that needs 
 const later = iso(UNTIL + 3 * MIN);
 const quiet = (extra = {}) => ({
   sessions: [{ id: 'old', projectId: 'p1', state: 'done', doneAt: before, stateAt: before, verified: true }],
-  projects: [{ projectId: 'p1', checklist: { status: 'ok', done: 9, total: 30 }, reminderLog: [{ at: before, response: 'ok' }] }],
+  projects: [{ projectId: 'p1', checklist: { status: 'ok', done: 9, total: 30 } }],
   ...extra,
 });
 const LAST = { since: SINCE, until: UNTIL, checklist: { p1: 9 }, dismissed: false };
@@ -155,11 +152,11 @@ test('rule 1: nothing happened while away (Desktop closed and reopened) → no b
 
 test('rule 1: "waiting" alone never shows the banner; with a real event it rides along', () => {
   const snap = quiet();
-  snap.sessions.push({ id: 'ask', projectId: 'p1', state: 'approval', stateAt: before }, { id: 'esc', projectId: 'p1', state: 'running', stateAt: after, escalated: true });
+  snap.sessions.push({ id: 'ask', projectId: 'p1', state: 'approval', stateAt: before }, { id: 'run', projectId: 'p1', state: 'running', stateAt: after });
   assert.equal(A.awaySummary(tz, snap, LAST, { projectId: 'p1' }), null, 'only waiting');
   snap.sessions.push({ id: 'd', projectId: 'p1', state: 'done', doneAt: after, stateAt: after, verified: false });
   const s = A.awaySummary(tz, snap, LAST, { projectId: 'p1' });
-  assert.deepEqual([s.done, s.waiting], [1, 2]);
+  assert.deepEqual([s.done, s.waiting], [1, 1]);
 });
 
 test('rule 2: what happens after coming back never counts (the 12:46 return / 12:49 done case)', () => {
@@ -173,7 +170,7 @@ test('rule 2: what happens after coming back never counts (the 12:46 return / 12
       { id: 'lateFail', projectId: 'p1', state: 'failing', stateAt: doneLater },
       { id: 'lateErr', projectId: 'p1', state: 'error', stateAt: doneLater },
     ],
-    projects: [{ projectId: 'p1', checklist: { status: 'ok', done: 9, total: 30 }, reminderLog: [{ at: doneLater, response: 'none' }] }],
+    projects: [{ projectId: 'p1', checklist: { status: 'ok', done: 9, total: 30 } }],
   };
   assert.equal(A.awaySummary(tz, snap, { since, until, checklist: { p1: 9 }, dismissed: false }, { projectId: 'p1' }), null, 'nothing in the absence: no 「完成 1」');
   assert.equal(A.awaySummary(tz, snap, { since, until, checklist: { p1: 9 }, dismissed: false }, { projectId: null }), null);
@@ -184,7 +181,6 @@ test('rule 2: the banner stays fixed — later events and later checklist ticks 
   snap.sessions.push({ id: 'd', projectId: 'p1', state: 'done', doneAt: after, stateAt: after, verified: true });
   const first = A.awaySummary(tz, snap, LAST, { projectId: 'p1' });
   snap.sessions.push({ id: 'd2', projectId: 'p1', state: 'done', doneAt: later, stateAt: later, verified: true });
-  snap.projects[0].reminderLog.unshift({ at: later, response: 'none' });
   assert.deepEqual(A.awaySummary(tz, snap, LAST, { projectId: 'p1' }), first);
   // Checklist: counts when you left → the first snapshot after coming back.
   let state = { v: 1, windows: {}, last: { ...LAST } };
@@ -260,7 +256,7 @@ test('rule 3 signal (Host): only what the user does counts — never the model c
 
 test('checklist after coming back (user 2026-12-01 fix): a fresh Host start sends snapshots before the checklists load', () => {
   const left = { v: 1, windows: {}, last: { since: SINCE, until: UNTIL, checklist: { p1: 9, p2: 4 }, dismissed: false } };
-  const proj = (pid, checklist) => ({ projectId: pid, checklist, reminderLog: [] });
+  const proj = (pid, checklist) => ({ projectId: pid, checklist });
   // 1st snapshot: projects listed, checklists not loaded yet → nothing recorded, nothing to show.
   const first = { sessions: [], projects: [proj('p1', null)] };
   const s1 = A.awayOnBackSnapshot(left, first);

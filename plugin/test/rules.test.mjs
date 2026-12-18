@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import test from 'node:test';
-import { createRuleCompiler, quickRulesForReminder } from '../src/rules/compiler.js';
+import { createRuleCompiler } from '../src/rules/compiler.js';
 import {
   compileGlob,
   isOverbroadPathGlob,
@@ -745,130 +745,6 @@ test('AC-44 performance: 500 compiled rules single query < 0.5 ms', async () => 
     const perQueryMs = elapsedMs / (iterations * 4);
     assert.ok(perQueryMs < 0.5, `Expected single query < 0.5 ms, got ${perQueryMs.toFixed(4)} ms`);
   });
-});
-
-// ---------------------------------------------------------------------------
-// 6. Quick rules for reminders (AC-45 screenshot scenarios)
-// ---------------------------------------------------------------------------
-
-test('AC-45: quickRulesForReminder produces valid, immediately effective drafts for screenshot scenarios', async () => {
-  const scenarios = [
-    {
-      name: 'stale on *.pdf + py_compile',
-      entry: {
-        kind: 'stale',
-        causeKey: 'python -m py_compile',
-        params: {
-          files: ['report_final.pdf'],
-          cmd: 'python3 -m py_compile scripts/build_report.py',
-          runner: 'python -m py_compile',
-        },
-      },
-      expectPath: 'out/report_final.pdf',
-      expectCmd: 'python3 -m py_compile scripts/other.py',
-    },
-    {
-      name: 'stale on data/02_reports/04_报告图/*.png + scripts/build_report.py',
-      entry: {
-        kind: 'stale',
-        causeKey: 'python',
-        params: {
-          files: ['data/02_reports/04_报告图/fig1.png', 'data/02_reports/04_报告图/fig2.png'],
-          cmd: 'python3 scripts/build_report.py --all',
-        },
-      },
-      expectPath: 'data/02_reports/04_报告图/fig3.png',
-      expectCmd: 'python3 scripts/build_report.py --only 1',
-    },
-    {
-      name: 'gap on nested CJK report directory',
-      entry: {
-        kind: 'gap',
-        causeKey: 'gap:turn-3',
-        params: {
-          files: ['data/02_reports/04_报告图/chart.png'],
-        },
-      },
-      expectPath: 'data/02_reports/04_报告图/other.png',
-    },
-    {
-      name: 'failing on scripts/build_report.py',
-      entry: {
-        kind: 'failing',
-        causeKey: 'python',
-        params: {
-          cmd: 'python3 scripts/build_report.py',
-          runner: 'python',
-        },
-      },
-      expectCmd: 'python3 scripts/build_report.py',
-    },
-    {
-      name: 'regress on pytest',
-      entry: {
-        kind: 'regress',
-        causeKey: 'pytest',
-        params: { runner: 'pytest' },
-      },
-    },
-  ];
-
-  await withTempDir(async (dir) => {
-    const store = createRulesStore({ dshHome: join(dir, 'dsh-home') });
-
-    for (let idx = 0; idx < scenarios.length; idx++) {
-      const sc = scenarios[idx];
-      const draftsZh = quickRulesForReminder(sc.entry, 'zh');
-      const draftsEn = quickRulesForReminder(sc.entry, 'en');
-      assert.ok(draftsZh.length >= 1 && draftsZh.length <= 3, `${sc.name}: expected 1..3 drafts, got ${draftsZh.length}`);
-      assert.equal(draftsEn.length, draftsZh.length);
-
-      for (const d of [...draftsZh, ...draftsEn]) {
-        assert.equal(typeof d.id, 'string');
-        assert.equal(typeof d.label, 'string');
-        assert.ok(d.label.length > 0);
-        const check = validateRule(d.rule, { scope: 'project' });
-        assert.equal(check.ok, true, `${sc.name} draft "${d.label}" failed validation: ${check.error}`);
-      }
-
-      // Apply all generated drafts into a fresh project and verify immediate effect
-      const pid = `pscenario0000000${idx}`;
-      for (const d of draftsZh) {
-        await store.writeRule('project', pid, d.rule, { by: 'user' });
-      }
-      const compiler = createRuleCompiler({ store });
-      await compiler.compile(pid);
-      const q = compiler.queryFor(pid);
-
-      assert.equal(q.projectMode(), 'general', `${sc.name}: projectMode draft should set general`);
-      if (sc.expectPath) {
-        assert.equal(q.classifyPath(sc.expectPath), 'doc', `${sc.name}: pathClass draft should classify as doc`);
-      }
-      if (sc.expectCmd) {
-        const res = q.classifyCommand(sc.expectCmd);
-        assert.ok(res && res.tier === '', `${sc.name}: verifyCommand draft should demote command to tier ''`);
-      }
-    }
-  });
-
-  // Non-code reminder kinds return empty drafts
-  for (const kind of ['conflict', 'relay', 'recon', 'loop']) {
-    assert.deepEqual(quickRulesForReminder({ kind, causeKey: 'k', params: {} }, 'zh'), []);
-  }
-
-  // Unsafe/invalid paths in params.files are safely ignored; valid drafts still returned
-  const safeDrafts = quickRulesForReminder(
-    {
-      kind: 'gap',
-      causeKey: 'gap:1',
-      params: { files: '/etc/passwd, ../outside.txt, data/02_reports/out.pdf' },
-    },
-    'zh'
-  );
-  assert.ok(safeDrafts.length >= 1 && safeDrafts.length <= 3);
-  for (const d of safeDrafts) {
-    assert.equal(validateRule(d.rule, { scope: 'project' }).ok, true);
-  }
 });
 
 test('edge cases: revertTo(0), re-enable builtin override, history cap at 2000 lines', async () => {

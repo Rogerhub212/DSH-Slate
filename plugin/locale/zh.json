@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Slate",
-    "description": "通过 DSH 底部状态栏浮窗整理项目文档、开场交接与会话状态，跨工作区统一管理。",
+    "description": "按项目记下进度回顾、项目记忆和待办事项，开新对话时自动带上；输入框旁的图标点开就是项目账本浮窗。",
     "detail": "docs/plugin-page.zh-CN.md"
   }
 }

@@ -5,12 +5,12 @@
 //   - a failing probe, file operation or temp script never becomes a check (no failing / loop /
 //     regress, which all read `countsAsCheck` results keyed by `runnerSigOf`);
 //   - a failing real test / build / lint / typecheck is always a tier-A check.
-// A sample of combinations also runs through the reminder engine end to end.
+// A sample of combinations also runs through the session facts end to end.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyExecution, countsAsCheck, runnerSigOf, shellCheckTier } from '../src/observer.js';
 import { parseShellOutputStatus } from '../src/evidence.js';
-import { remindHost } from './helpers/remind-host.mjs';
+import { sessionHost } from './helpers/session-host.mjs';
 
 const FAILED = { status: 'failed' };
 const PASSED = { status: 'passed' };
@@ -185,7 +185,7 @@ test('[M4] a script written by the same command (heredoc / cat > / tee / Set-Con
 // ------------------------------------------------------------------ end to end sample
 
 async function failTwice(cmds) {
-  const h = await remindHost({ settings: { remindLoopThreshold: 2 } });
+  const h = await sessionHost();
   try {
     const s = h.session('s-m');
     s.turnStart();
@@ -197,7 +197,7 @@ async function failTwice(cmds) {
       await s.step();
     }
     s.turnEnd();
-    return { state: s.rec.state, loops: h.log().filter((e) => e.kind === 'loop') };
+    return { state: s.rec.state };
   } finally {
     await h.close();
   }
@@ -213,22 +213,20 @@ function sample(list, salt) {
   });
 }
 
-test('[M5] engine: two failing probes / file ops / temp scripts → done, no loop', async (t) => {
+test('[M5] engine: two failing probes / file ops / temp scripts → done', async (t) => {
   const cases = [...sample(PROBES.filter((c) => !c.startsWith('[')), 1), ...sample(FILE_OPS.filter((c) => !isHeredocCore(c)), 2), ...sample(TEMP_SCRIPTS, 3)];
   for (const pair of cases) {
     const r = await failTwice(pair);
     assert.equal(r.state, 'done', pair[0]);
-    assert.equal(r.loops.length, 0, pair[0]);
   }
   t.diagnostic(`engine cases: ${cases.length}`);
 });
 
-test('[M5] engine: a real check failing twice with changed args → failing and loop, under a sampled combination', async (t) => {
+test('[M5] engine: a real check failing twice with changed args → failing, under a sampled combination', async (t) => {
   const cases = sample(CHECKS.map((c) => c.cmd), 4);
   for (const pair of cases) {
     const r = await failTwice(pair);
     assert.equal(r.state, 'failing', pair[0]);
-    assert.equal(r.loops.length, 1, pair[0]);
   }
   t.diagnostic(`engine cases: ${cases.length}`);
 });

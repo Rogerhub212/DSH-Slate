@@ -1,29 +1,30 @@
 import { createHash } from 'node:crypto';
 import { registerRpc, createEngineEndpoints, MOUNTED_PROJECT_TTL_MS, MOUNTED_PROJECTS_MAX } from './src/rpc.js';
-import { effectiveRemind, resolveSettings } from './src/settings.js';
+import { resolveSettings } from './src/settings.js';
 import { createSlateStore, resolveStorageRoot } from './src/store.js';
 import { createColdLog } from './src/coldlog.js';
 import { createIdentityResolver, UNASSIGNED_ID } from './src/identity.js';
-import { interopCapabilities, mem0ProjectOf, mem0RecallCapabilities, normalizeFoldLandedFull, readRelay, strataLines } from './src/interop.js';
+import { interopCapabilities, mem0ProjectOf, mem0RecallCapabilities, normalizeFoldLandedFull } from './src/interop.js';
 import { hostVersion } from './src/host-version.js';
 import { createPresence, createReconciler, createScheduler } from './src/reconcile.js';
 import { redactBlock, redactSecrets, stripHostTempPaths } from './src/redact.js';
-import { buildSnapshotBody, createSnapshotHub, titleOf } from './src/snapshot.js';
+import { buildSnapshotBody, createSnapshotHub } from './src/snapshot.js';
 import { createRootResolver } from './src/files.js';
 import { detectProjectMode, effectiveProjectMode } from './src/project-mode.js';
 import { createRulesStore } from './src/rules/store.js';
 import { createRuleCompiler } from './src/rules/compiler.js';
-import { createLearnStore } from './src/learn/store.js';
-import { createLearnRunner } from './src/learn/runner.js';
-import { createReminderEngine } from './src/remind/engine.js';
-import { createDeliverer, mountReminderHooks } from './src/remind/deliver.js';
-import { buildNotice } from './src/remind/text.js';
+import { createDecisionModelService } from './src/learn/llm.js';
+import { createSessionFacts } from './src/remind/engine.js';
+import { createDeliverer, mountStepHooks } from './src/remind/deliver.js';
 import { createRemindStore } from './src/remind/store.js';
 import { effectiveState } from './src/state-machine.js';
 import { createOutputRing, createSessionIndex, createTracker } from './src/tracker.js';
 import { dshDefaultWorkspaces } from './src/vendor/project-scope.js';
-import { archivedSessionIds, listWorkspaces, workspacePathOf } from './src/discovery.js';
+import { listWorkspaces, workspacePathOf } from './src/discovery.js';
 import * as dispatch from './src/dispatch.js';
+import { createRelayPackStore } from './src/handoff/relay.js';
+import { createCrossSyncLog, createCrossSyncPlanner } from './src/ledger/cross-sync.js';
+import { createTurnEndLedgerQueue } from './src/ledger/auto-ledger.js';
 import { checklistSnapshot, checklistTextHash, createChecklistService, itemOrdinal } from './src/checklist.js';
 import { createChecklistEndpoints } from './src/checklist-rpc.js';
 import { createUserMessageCache } from './src/docs/user-messages.js';
@@ -31,7 +32,6 @@ import { createManagedDocStore } from './src/docs/managed-store.js';
 import { mountWriteTools } from './src/docs/write-tools.js';
 import { createExternalEditNoticePlanner, createHandoffPlanner, createRelayHandoffStager, createRuleNoticePlanner, detectParallelFileConflicts, isConflictDismissed } from './src/handoff/brief.js';
 import { parseTestCounts } from './src/evidence.js';
-import { extractProjectRulesFromText, looksLikeRuleCorrection } from './src/learn/project-rules.js';
 import { createSlateContext, SLATE_CONTEXT_SERVICE } from './src/slate-context.js';
 
 // The settings page's Config. Loaded apart so a schemastery failure leaves the
@@ -51,7 +51,7 @@ export const inject = [];
  * ready seconds after the plugin starts (§2.3).
  *
  * @param {object} ctx
- * @param {{ getSettings: () => ReturnType<typeof resolveSettings>, store?: ReturnType<typeof createSlateStore>, remindStore?: ReturnType<typeof createRemindStore>, dshHome?: string, now?: () => number, coldlog?: object, git?: Function, branchOf?: Function, listSessions?: Function, env?: object, defer?: Function, setTimer?: Function }} options
+ * @param {{ getSettings: () => ReturnType<typeof resolveSettings>, store?: ReturnType<typeof createSlateStore>, remindStore?: ReturnType<typeof createRemindStore>, dshHome?: string, now?: () => number, coldlog?: object, git?: Function, branchOf?: Function, listSessions?: Function, env?: object, defer?: Function }} options
  */
 export function createSlateEngine(ctx, options = {}) {
   const now = options.now || Date.now;
@@ -153,13 +153,14 @@ export function createSlateEngine(ctx, options = {}) {
     return [...new Set([...mains, ...trees])].slice(0, CHECKLIST_ROOTS_MAX);
   }
 
-  // ---- 0.2.x: project mode, declarative rules layer, and optional rule learning ----
+  // ---- 0.2.x: project mode and the declarative rules layer ----
   const rulesStore = options.rulesStore || createRulesStore({ dshHome: options.dshHome, now });
+  // 0.3.2: the rule learning that wrote `learned` rules was removed; rules it left on disk are
+  // kept as they are and no longer applied.
   const ruleCompiler = options.ruleCompiler || createRuleCompiler({
     store: rulesStore,
-    disableLearned: () => Boolean(getSettings()?.learnDisableApplied),
+    disableLearned: () => true,
   });
-  const learnStore = options.learnStore || createLearnStore({ dshHome: options.dshHome, now });
   /** projectId -> 'code' | 'general' (0-token local manifest detection). */
   const detectedModes = new Map();
   /** projectId -> 'auto' | 'code' | 'general' (persisted user override). */
@@ -287,7 +288,7 @@ export function createSlateEngine(ctx, options = {}) {
       const child = index.get(e.child);
       const at = typeof e.at === 'number' ? e.at : Date.parse(e.at || 0);
       if (!child) return Number.isFinite(at) && t - at < DISPATCH_UNKNOWN_CHILD_MS;
-      const state = effectiveState(child, t, getSettings().recentDoneHours, reminders.stateAckOf(child));
+      const state = effectiveState(child, t, getSettings().recentDoneHours, facts.stateAckOf(child));
       return state !== 'done' && state !== 'idle';
     });
   }
@@ -320,58 +321,30 @@ export function createSlateEngine(ctx, options = {}) {
     checklistTimers.set(projectId, timer);
   }
 
-  // Reminder engine (§2.11). Hooks mount with the engine (`mountHooks`); until they do, or
-  // when they cannot, reminders read as "off" (P21 fallback).
-  const deliverer = createDeliverer(ctx, options.setTimer ? { setTimer: options.setTimer } : {});
+  // Session facts (§2.11, §2.13): checks per runner, file changes, the language of the
+  // session's prompts and the user's 知道了 on a failing / error state. Step hooks mount
+  // with the engine (`mountHooks`).
+  const deliverer = createDeliverer(ctx);
   const remindStore = options.remindStore || createRemindStore({ dshHome: options.dshHome, now });
-  let hooksMounted = false;
-  const getRemind = () => {
-    const r = effectiveRemind(getSettings(), { env: options.env, strataLines: Boolean(strataLines(ctx)) });
-    if (hooksMounted) return r;
-    return { ...r, enabled: false, level: 'off', custom: false, types: Object.fromEntries(Object.keys(r.types).map((k) => [k, false])) };
-  };
-  const reminders = createReminderEngine({
+  const facts = createSessionFacts({
     index,
-    getRemind,
-    getSettings,
-    deliverer,
     store: remindStore,
     roots: createRootResolver({ now }),
-    titleOf,
-    // M9: the project's recognised checklist file (project-relative), for 清单对账.
-    checklistFileOf: (pid) => checklistFileOf(pid),
-    projectModeOf: (pid) => effectiveModeOf(pid),
     rulesFor: (pid) => ruleCompiler.queryFor(pid),
-    relay: { read: (session) => readRelay(ctx, session) },
-    dispatch,
-    dispatchCtx: ctx,
-    isArchived: (sid) => archivedSessionIds(ctx).has(sid),
     now,
     defer: options.defer,
     onChange: () => hub?.markDirty(),
   });
 
-  const learnRunner = createLearnRunner({
+  /** The settings page's 决策模型 item (model 边聊边记 uses): what is in use, rescan, connection test. */
+  const decisionModel = createDecisionModelService({
     ctx,
-    learnStore,
-    rulesStore,
-    ruleCompiler,
-    index,
-    projects,
-    reminders,
-    coldlog,
+    services: typeof options.llmServices === 'function' ? options.llmServices : (options.llmServices || null),
     getSettings,
-    projectRootsOf,
-    projectModeOf: effectiveModeOf,
-    detectedModeOf,
-    llmServices: options.llmServices,
-    now,
-    onChange: () => hub?.markDirty(),
   });
 
   const inFlightFolds = new Set();
   const seenFoldIds = new Set();
-  const seenRuleTextHashes = new Set();
   const FOLD_DECISION_CUE_RE = /(?:决定(?:使用|采用|改用)|已确定|确认(?:采用|使用|改用)|decided\s+to\s+(?:use|switch|adopt)|confirmed\s+(?:using|switching|to))/i;
   const relayStager = createRelayHandoffStager({
     ctx,
@@ -430,6 +403,11 @@ export function createSlateEngine(ctx, options = {}) {
         failureReason = foldPersistRes?.reason || 'fold-save-failed';
       } else {
         hub?.markDirty();
+        // 0.3.2: an automatic digest gets its topic and summary from the decision model, in the
+        // background, once (never awaited: the fold path stays free of model calls).
+        if (norm.auto !== false && typeof ledgerHooks.onAutoDigest === 'function') {
+          Promise.resolve(ledgerHooks.onAutoDigest(pid, norm)).catch(() => {});
+        }
       }
       if (wasManaged && norm.archiveRef) {
         const attachRes = await managedStore.attachArchiveRef(pid, {
@@ -459,20 +437,11 @@ export function createSlateEngine(ctx, options = {}) {
 
       const isFoldWriteOk = (res) => Boolean(res && (res.ok !== false || res.deduped === true || res.reason === 'duplicate'));
       const settings = getSettings();
-      const snap = managedStore.getSnapshot(pid);
-      if (settings?.learnEnabled === true && norm.summary && looksLikeRuleCorrection(norm.summary)) {
-        const learnRes = await extractProjectRulesFromText({
-          ctx,
-          settings,
-          projectId: pid,
-          text: norm.summary,
-          existingRules: snap?.rules || [],
-          source: 'fold-learned',
-          managedStore,
-          seenHashes: seenRuleTextHashes,
-          now,
-        });
-        if (!learnRes || (learnRes.ok === false && !learnRes.skipped && learnRes.reason !== 'duplicate')) {
+      // 0.3.2: corrections in a manual fold summary become 边聊边记 project memories (same switch,
+      // same undo bar, one memory per correction); see src/learn/project-rules.js.
+      if (norm.summary && typeof ledgerHooks.onFoldSummary === 'function') {
+        const learnRes = await ledgerHooks.onFoldSummary(pid, norm.sessionId, norm.summary);
+        if (!learnRes || (learnRes.ok === false && !learnRes.skipped)) {
           hadFailure = true;
           failureReason ||= learnRes?.reason || 'learn-failed';
         }
@@ -571,12 +540,23 @@ export function createSlateEngine(ctx, options = {}) {
     }
   }
 
+  /** Filled by createEngineEndpoints: 0.3.2 ④ 边聊边记 runner. */
+  const ledgerHooks = {};
+  // 边聊边记 judges a turn's chat lines after the reply (turn/end), one model call per turn.
+  const ledgerQueue = createTurnEndLedgerQueue({
+    run: (sessionId, text, entry) => (typeof ledgerHooks.onUserText === 'function' ? ledgerHooks.onUserText(sessionId, text, entry) : null),
+  });
+  /** 0.3.2 ① 带着进度开新对话: packs waiting for a new session's first turn. */
+  const relayPacks = createRelayPackStore({ now });
+  /** 0.3.2 ② 热汇流: the latest sync each chat received, for the overlay strip. */
+  const crossSyncLog = createCrossSyncLog({ now });
   const tracker = createTracker(ctx, {
     index,
     outputs,
     now,
     onEvent: (rec, event) => {
-      reminders.onEvent(rec, event);
+      facts.onEvent(rec, event);
+      if (event?.type === 'turn/end' && rec?.id) ledgerQueue.flush(rec.id);
       if (event?.type === 'turn/end' && rec?.id) {
         const pid = resolveSessionManagedProjectId(rec.id, rec);
         if (pid) {
@@ -585,33 +565,14 @@ export function createSlateEngine(ctx, options = {}) {
         }
       }
     },
-    onTurnDiff: (rec, paths) => reminders.onTurnDiff(rec, paths),
+    onTurnDiff: (rec, paths) => facts.onTurnDiff(rec, paths),
     onUserMessage: (sessionId, entry) => {
       userMessageCache.record(sessionId, entry);
-      const settings = getSettings();
-      if (settings?.learnEnabled === true && entry?.text && looksLikeRuleCorrection(entry.text)) {
-        const pid = resolveSessionManagedProjectId(sessionId);
-        if (pid) {
-          const snap = managedStore.getSnapshot(pid);
-          extractProjectRulesFromText({
-            ctx,
-            settings,
-            projectId: pid,
-            text: entry.text,
-            existingRules: snap?.rules || [],
-            source: 'decision-learned',
-            managedStore,
-            seenHashes: seenRuleTextHashes,
-            now,
-          }).then((r) => {
-            if (r?.added?.length) hub?.markDirty();
-          }, () => {});
-        }
-      }
+      // 0.3.2 ④: 边聊边记 is the only path from a chat line to project memory (corrections included).
+      const autoLedgerOn = managedStore.getPrefsSync?.().autoLedger !== false;
+      if (autoLedgerOn && entry?.text) ledgerQueue.push(sessionId, entry);
     },
-    onUserAction: (at, rec) => {
-      // Active-level waking: the user wrote to this session, so its wake count starts over.
-      if (rec?.id) reminders.onUserAction(rec.id);
+    onUserAction: (at) => {
       if (at > userActedAt) {
         userActedAt = at;
         hub.markDirty();
@@ -668,7 +629,6 @@ export function createSlateEngine(ctx, options = {}) {
     listSessions: options.listSessions,
     onUserMessages: (sessionId, entries) => userMessageCache.recordBatch(sessionId, entries, { persist: false }),
     onChange: () => {
-      reminders.sweep();
       hub.markDirty();
     },
     // Per cycle: one grouping pass, then a stat-only stamp check per project; a project's
@@ -686,10 +646,6 @@ export function createSlateEngine(ctx, options = {}) {
         if (roots.length > 0) await managedStore.refreshDocsPresence(pid, roots).catch(() => {});
         await refreshChecklist(pid, grouped);
         await refreshProjectModeAndRules(pid, grouped);
-      }
-      await learnRunner.refreshCache();
-      if (getSettings()?.learnEnabled === true) {
-        learnRunner.maybeRunIdle().catch(() => {});
       }
     },
   });
@@ -728,15 +684,15 @@ export function createSlateEngine(ctx, options = {}) {
         settings,
         capabilities: {
           ...interop,
-          learnLlm: learnRunner.hasLlm(),
+          ledgerLlm: decisionModel.hasLlm(),
           mem0ExcludesSlate,
           coldHistory: coldlog.available,
           dispatch: typeof gateway?.invoke === 'function',
-          remind: hooksMounted,
           // M11: pins the in-place approval adapter (src/inbox.js) to verified host versions.
           hostVersion: options.hostVersion !== undefined ? options.hostVersion : hostVersion(),
         },
-        learnSummary: learnRunner.getSummary(),
+        decisionModel: { modelEnv: decisionModel.getModelEnv() },
+        autoLedgerEnabled: managedStore.getPrefsSync?.().autoLedger !== false,
         projectMetaFor: (pid) => {
           const q = ruleCompiler.queryFor(pid);
           const mode = manualModeOf(pid);
@@ -751,15 +707,14 @@ export function createSlateEngine(ctx, options = {}) {
             detectedMode,
             effectiveMode,
             rulesCount: Array.isArray(q?.rules) ? q.rules.length : 0,
-            suggestionsCount: learnRunner.suggestionsCountFor(pid),
             rulesFileError: Boolean(q?.fileError),
             persistedName: persistedProjectNames.get(pid) || '',
             name: snap?.meta?.name || '',
             repoRoot,
+            ledgerSeq: Number(snap?.meta?.ledgerSeq) || 0,
           };
         },
-        reminders,
-        remind: getRemind(),
+        facts,
         now: tNow,
         reconciledAt: reconciler.stats.lastReconciledAt,
         eventAt,
@@ -781,6 +736,9 @@ export function createSlateEngine(ctx, options = {}) {
 
   const baseEndpoints = createEngineEndpoints({
     ctx,
+    ledgerHooks,
+    relayPacks,
+    crossSyncLog,
     store,
     index,
     outputs,
@@ -800,16 +758,15 @@ export function createSlateEngine(ctx, options = {}) {
     // temp paths (SPEC §5.6).
     redact: (text) => stripHostTempPaths(redactSecrets(text)),
     redactBlock,
-    effectiveState: (rec) => effectiveState(rec, now(), getSettings().recentDoneHours, reminders.stateAckOf(rec)),
+    effectiveState: (rec) => effectiveState(rec, now(), getSettings().recentDoneHours, facts.stateAckOf(rec)),
     // 0.2.2 「知道了」 on a state (`acknowledgeState`) checks the state as it is before the ack.
     rawState: (rec) => effectiveState(rec, now(), getSettings().recentDoneHours),
-    reminders,
+    facts,
     deliverer,
     managedStore,
     rulesStore,
     ruleCompiler,
-    learnStore,
-    learnRunner,
+    decisionModel,
     projectRootsOf,
     recompileRules,
     detectedModeOf,
@@ -872,17 +829,8 @@ export function createSlateEngine(ctx, options = {}) {
         while (mountedCwds.size > MOUNTED_PROJECTS_MAX) mountedCwds.delete(mountedCwds.keys().next().value);
       },
       dispatch,
-      effectiveState: (rec) => effectiveState(rec, now(), getSettings().recentDoneHours, reminders.stateAckOf(rec)),
+      effectiveState: (rec) => effectiveState(rec, now(), getSettings().recentDoneHours, facts.stateAckOf(rec)),
       getSettings,
-      // §2.12.5: a busy current session with "send to that session" gets the checklist
-      // request as a queued inject() (one notice, next step); false = not in this process.
-      remind: options.remind || {
-        queueText: (sessionId, text) => {
-          const lang = /[\u4e00-\u9fff]/.test(text) ? 'zh' : 'en';
-          const summary = lang === 'zh' ? 'Slate · 进度清单' : 'Slate · Progress checklist';
-          return deliverer.queue(sessionId, buildNotice({ kind: 'checklist', text, lang, summary }));
-        },
-      },
     }, baseEndpoints),
   };
 
@@ -901,11 +849,13 @@ export function createSlateEngine(ctx, options = {}) {
     refreshHostWorkspaces,
     endpoints,
     store,
-    reminders,
+    facts,
     deliverer,
-    getRemind,
     userMessageCache,
     managedStore,
+    ledgerHooks,
+    relayPacks,
+    crossSyncLog,
     slateContext,
     handleFoldLandedM3,
     relayStager,
@@ -920,7 +870,7 @@ export function createSlateEngine(ctx, options = {}) {
         now,
       });
     },
-    /** Register the reminder hooks (§2.4.1) on a context that has `connection`. */
+    /** Register the step hooks (§2.4.1) on a context that has `connection`. */
     mountHooks(hookCtx) {
       if (typeof hookCtx?.on !== 'function') return () => {};
       const handoffPlanner = createHandoffPlanner({
@@ -931,8 +881,12 @@ export function createSlateEngine(ctx, options = {}) {
         getSettings,
         isReady: () => preloaded || managedStore.isPreloaded?.(),
         now,
+        getRelay: (sid) => relayPacks.pending(sid),
+        onRelayDropped: (sid) => relayPacks.drop(sid),
         onHandoff: (brief) => {
           if (disposed) return;
+          if (brief.relayFrom !== undefined) relayPacks.markDelivered(brief.sessionId);
+          crossSyncPlanner.noteHandoff(brief.sessionId);
           latestHandoff = {
             id: brief.id,
             projectId: brief.projectId,
@@ -959,6 +913,27 @@ export function createSlateEngine(ctx, options = {}) {
             reason: brief.backfilled ? 'first-turn-backfill' : 'first-turn-handoff',
             muted: false,
             at: brief.at,
+          }).then(() => hub?.markDirty(), () => {});
+          hub?.markDirty();
+        },
+      });
+      const crossSyncPlanner = createCrossSyncPlanner({
+        managedStore,
+        identity,
+        index,
+        now,
+        onSynced: (info) => {
+          if (disposed) return;
+          crossSyncLog.record(info);
+          managedStore.appendInjection(info.projectId, {
+            id: info.id,
+            sessionId: info.sessionId,
+            kind: 'cross-sync',
+            summary: info.summary,
+            body: info.text,
+            reason: 'cross-session-sync',
+            muted: false,
+            at: info.at,
           }).then(() => hub?.markDirty(), () => {});
           hub?.markDirty();
         },
@@ -990,19 +965,16 @@ export function createSlateEngine(ctx, options = {}) {
           hub?.markDirty();
         },
       });
-      const off = mountReminderHooks(hookCtx, reminders, deliverer, {
+      const off = mountStepHooks(hookCtx, facts, deliverer, {
         handoffPlanner,
+        crossSyncPlanner,
         externalEditPlanner,
         ruleNoticePlanner,
         isReady: () => preloaded || managedStore.isPreloaded?.(),
         ensureReady: () => preloadPromise,
       });
-      hooksMounted = true;
       hub.markDirty();
-      return () => {
-        hooksMounted = false;
-        off();
-      };
+      return off;
     },
     checklists,
     refreshChecklist,
@@ -1010,8 +982,7 @@ export function createSlateEngine(ctx, options = {}) {
     remindStore,
     rulesStore,
     ruleCompiler,
-    learnStore,
-    learnRunner,
+    decisionModel,
     refreshProjectModeAndRules,
     effectiveModeOf,
     detectedModeOf,
@@ -1029,8 +1000,8 @@ export function createSlateEngine(ctx, options = {}) {
         preloaded = true;
       });
       scheduler.start();
-      reminders.load().catch(() => {});
-      learnRunner.refreshCache().catch(() => {});
+      facts.load().catch(() => {});
+      decisionModel.refreshModelEnv().catch(() => {});
     },
     whenReady: () => preloadPromise,
     dispose() {
@@ -1039,7 +1010,7 @@ export function createSlateEngine(ctx, options = {}) {
       checklistTimers.clear();
       tracker.dispose();
       scheduler.dispose();
-      reminders.flush().catch(() => {});
+      facts.flush().catch(() => {});
       userMessageCache.flush().catch(() => {});
       hub.dispose();
     },
@@ -1047,8 +1018,8 @@ export function createSlateEngine(ctx, options = {}) {
 }
 
 /**
- * DSH-Slate Host plugin (SPEC §2.2 / §2.3): 0 Token while nothing is wrong; one short
- * reminder (`notice`) appended at the end when something is (§2.11).
+ * DSH-Slate Host plugin (SPEC §2.2 / §2.3): 0 Token while nothing is wrong; short notices
+ * (first-turn handoff, parallel sync, project rules) appended at the end of a step.
  *
  * - Registers no tools, no system-prompt sections, no runtime context.
  * - Everything mounts inside `ctx.inject(['connection'], …)`; a Headless process
@@ -1102,12 +1073,12 @@ export default class DshSlate {
       } catch {
         // Strata is optional.
       }
-      // Reminder hooks (§2.4.1): only in a process with `connection`, only for its own sessions.
+      // Step hooks (§2.4.1): only in a process with `connection`, only for its own sessions.
       try {
-        if (typeof connCtx.effect === 'function') connCtx.effect(() => engine.mountHooks(connCtx), 'dsh-slate: reminder hooks');
+        if (typeof connCtx.effect === 'function') connCtx.effect(() => engine.mountHooks(connCtx), 'dsh-slate: step hooks');
         else engine.mountHooks(connCtx);
       } catch {
-        // Reminders stay off; the board still shows every problem.
+        // No step notices; the board still shows every problem.
       }
 
       // 0.3.0 M1 static project-doc write tools (`slate_propose`, `slate_record`).

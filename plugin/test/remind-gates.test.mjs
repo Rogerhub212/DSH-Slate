@@ -98,8 +98,8 @@ test('X20: Strata internals are caught', () => {
   assert.deepEqual(probe("ctx.get('strataBudget')"), []);
 });
 
-test('the real reminder sources pass the gates', async () => {
-  const files = ['index.js', 'src/remind/deliver.js', 'src/remind/engine.js', 'src/remind/text.js', 'src/remind/causes.js', 'src/remind/store.js', 'src/files.js', 'src/interop.js', 'src/tracker.js', 'src/dispatch.js', 'src/docs/write-tools.js', 'src/handoff/brief.js'];
+test('the real step-hook and session-fact sources pass the gates', async () => {
+  const files = ['index.js', 'src/remind/deliver.js', 'src/remind/engine.js', 'src/remind/store.js', 'src/notice.js', 'src/files.js', 'src/interop.js', 'src/tracker.js', 'src/dispatch.js', 'src/docs/write-tools.js', 'src/handoff/brief.js'];
   const sources = await Promise.all(files.map(async (rel) => [rel.split('/').join(sep), await readFile(join(ROOT, rel), 'utf8')]));
   assert.deepEqual(checkRemindGates(sources), []);
 });

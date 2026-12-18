@@ -8,7 +8,6 @@ import { createSlateEngine } from '../index.js';
 import { createRpcDispatcher } from '../src/rpc.js';
 import { createPresence } from '../src/reconcile.js';
 import { DEFAULT_SETTINGS } from '../src/settings.js';
-import { sbCurrentView, sbNormalizeDetail } from '../src/ui/model.js';
 import { fakeHost } from './helpers/session-log.mjs';
 
 async function withTwoRepos(fn) {
@@ -83,12 +82,6 @@ test('resolveProject: a live blank draft resolves to its project, which stays li
     assert.equal(set.ok, true, JSON.stringify(set));
     const ck = engine.hub.current().projects.find((p) => p.projectId === beta).checklist;
     assert.deepEqual([ck.status, ck.file, ck.section, ck.manual, ck.done, ck.total], ['ok', 'notes.md', 'Plan', true, 1, 2]);
-
-    // The Client view falls back to the resolved project.
-    const view = sbCurrentView(engine.hub.current(), 'session-draft', beta);
-    assert.equal(view.projectId, beta);
-    assert.equal(view.project.checklist.file, 'notes.md');
-    assert.equal(sbCurrentView(engine.hub.current(), 'session-a', beta).projectId, alpha, 'a listed session wins over the fallback');
   });
 });
 
@@ -147,19 +140,4 @@ test('engine.onSseOpen holds presence: timers keep a visible SSE-only window pas
   } finally {
     engine.dispose();
   }
-});
-
-test('sbNormalizeDetail reads the M2 getSessionDetail shape (changes.total / deleted / top, todo.items, folds)', () => {
-  const d = sbNormalizeDetail({
-    evidence: [{ id: 'e0123456789abcdef', status: 'failed', exitCode: 1, command: 'npm test', summary: '1 failing', counts: { passed: 4, total: 5 }, at: '2026-11-29T10:00:00.000Z', source: 'live' }],
-    folds: [{ tier: 'L2', topic: 'storage plan', at: '2026-11-29T09:00:00.000Z' }],
-    changes: { total: 3, added: 12, deleted: 4, top: ['src/a.js', 'src/b.js', 'README.md'] },
-    todo: { done: 1, total: 2, current: 'write tests', items: [{ content: 'plan', status: 'completed' }, { content: 'write tests', status: 'in_progress' }] },
-  });
-  assert.equal(d.evidence[0].id, 'e0123456789abcdef');
-  assert.deepEqual(d.evidence[0].counts, { passed: 4, total: 5 });
-  assert.equal(d.evidence[0].at, '2026-11-29T10:00:00.000Z');
-  assert.deepEqual(d.changes, { count: 3, added: 12, removed: 4, paths: ['src/a.js', 'src/b.js', 'README.md'] });
-  assert.deepEqual(d.todo, [{ text: 'plan', status: 'completed' }, { text: 'write tests', status: 'in_progress' }]);
-  assert.deepEqual(d.folds, ['storage plan']);
 });

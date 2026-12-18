@@ -3,6 +3,8 @@
  * Zero DOM / React dependencies; shared between the Client bundle and Node tests.
  */
 
+import { stripInlineMarkdown } from '../plain-text.js';
+
 export const OVERLAY_TABS = Object.freeze(['overview', 'docs', 'rules', 'eco']);
 export const OVERLAY_AUTONOMY_CHOICES = Object.freeze(['auto', 'default', 'confirm']);
 export const OVERLAY_DOC_SECTIONS = Object.freeze(['spec', 'context', 'decision', 'progress']);
@@ -369,7 +371,9 @@ export function ovSortedEdits(overlayState) {
 
 export function ovUnsyncedBackfills(overlayState) {
   const handoffs = Array.isArray(overlayState?.handoffs) ? overlayState.handoffs : [];
-  return handoffs.filter((h) => h && h.backfilled && !h.synced);
+  // 0.3.2: relay pre-saves (`relayPrepared`) are an internal step of 带着进度开新对话, not a
+  // decision for the user, so they never count as 待确认.
+  return handoffs.filter((h) => h && h.backfilled && !h.synced && !h.relayPrepared);
 }
 
 export function ovLatestHandoff(overlayState) {
@@ -457,7 +461,7 @@ export function ovFamilyRowInfo(caps, name) {
 }
 
 /**
- * Pure helpers for the v3 invisible project ledger, Recap capsule, Strata drawer & Export/MCP modal (0.3.2).
+ * Pure helpers for the v3 invisible project ledger, Recap capsule, Strata drawer & copy summary (0.3.2).
  */
 export const V3_RECAP_AWAY_MINUTES_MIN = 3;
 
@@ -503,55 +507,54 @@ export function ovDeterministicPendingSession({ snapshot = null, overlayState = 
   return doneCandidate;
 }
 
-export function ovFormatMcpConfigs({ command = 'node', scriptPath = '', projectId = '' } = {}) {
-  const cmd = command || 'node';
-  const args = [];
-  if (scriptPath) args.push(scriptPath);
-  if (projectId) args.push('--project', projectId);
-  const claudeObj = {
-    mcpServers: {
-      slate: {
-        command: cmd,
-        args,
-      },
-    },
-  };
-  const escapeToml = (v) => String(v ?? '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-  const tomlArgs = args.map((a) => `"${escapeToml(a)}"`).join(', ');
-  const codexToml = `[mcp_servers.slate]\ncommand = "${escapeToml(cmd)}"\nargs = [${tomlArgs}]`;
-  const jsonText = JSON.stringify(claudeObj, null, 2);
-  return {
-    claude: jsonText,
-    codex: codexToml,
-    cursor: jsonText,
-  };
-}
-
 export function ovBuildPlainSummaryText(t, { projectName = '', ledger = null } = {}) {
   if (!ledger) return '';
-  if (typeof ledger.summaryPlainText === 'string' && ledger.summaryPlainText.trim() && projectName === ledger.projectName) {
-    // Also support localized formatting cleanly below when locale copy is requested.
-  }
   const nowLine = ledger.progressRecap?.now || t('ledger.recap.emptyNow');
   const nextLine = ledger.progressRecap?.next || t('ledger.recap.emptyNext');
   const memories = Array.isArray(ledger.memories) ? ledger.memories : [];
   const openTodos = Array.isArray(ledger.todos) ? ledger.todos.filter((td) => td && !td.done) : [];
+  const none = `- ${t('ledger.summary.none')}`;
+  const md = (x) => stripInlineMarkdown(x).replace(/\s+/g, ' ').trim();
   const lines = [
-    t('ledger.export.projLine', { project: projectName || ledger.projectName || '' }),
+    t('ledger.summary.projLine', { project: projectName || ledger.projectName || '' }),
     '',
-    t('ledger.export.recapHeading'),
-    `- ${nowLine}`,
-    `- ${nextLine}`,
+    t('ledger.summary.recapHeading'),
+    `- ${md(nowLine)}`,
+    `- ${md(nextLine)}`,
     '',
-    t('ledger.export.memoryHeading'),
+    t('ledger.summary.memoryHeading'),
     ...(memories.length
-      ? memories.map((m) => `- ${m.text}${m.global && ledger.trioActive ? t('ledger.export.globalSuffix') : ''}`)
-      : [`- ${t('ledger.memory.empty')}`]),
+      ? memories.map((m) => `- ${md(m.text)}${m.global && ledger.trioActive ? t('ledger.summary.globalSuffix') : ''}`)
+      : [none]),
     '',
-    t('ledger.export.todoHeading'),
-    ...(openTodos.length
-      ? openTodos.map((td) => `- [ ] ${td.text}`)
-      : [`- ${t('ledger.todo.empty')}`]),
+    t('ledger.summary.todoHeading'),
+    ...(openTodos.length ? openTodos.map((td) => `- ${md(td.text)}`) : [none]),
   ];
   return lines.join('\n');
+}
+
+/** ④ 边聊边记: text for the latest auto-ledger operation strip. */
+export function ovAutoActivityText(t, activity, trioActive = false) {
+  const a = activity || {};
+  if (a.kind === 'replace_memory') {
+    return a.mem0Superseded && trioActive
+      ? t('ledger.auto.replaceTrio', { old: a.oldText || '' })
+      : t('ledger.auto.replace', { old: a.oldText || '' });
+  }
+  if (a.kind === 'add_todo') return t('ledger.auto.addTodo', { text: a.text || '' });
+  if (a.kind === 'done_todo') return t('ledger.auto.doneTodo', { text: a.text || '' });
+  return t('ledger.auto.addMemory', { text: a.text || '' });
+}
+
+/** ④ 边聊边记: text after an auto-ledger operation was reverted. */
+export function ovAutoUndoneText(t, res, trioActive = false) {
+  const r = res || {};
+  if (r.kind === 'replace_memory') {
+    return r.mem0Restored && trioActive
+      ? t('ledger.undone.replaceTrio', { old: r.oldText || '' })
+      : t('ledger.undone.replace', { old: r.oldText || '' });
+  }
+  if (r.kind === 'add_todo') return t('ledger.undone.addTodo', { text: r.text || '' });
+  if (r.kind === 'done_todo') return t('ledger.undone.doneTodo', { text: r.text || '' });
+  return t('ledger.undone.addMemory', { text: r.text || '' });
 }

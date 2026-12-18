@@ -129,16 +129,7 @@ for (const [rel, text] of gateSources) {
   if (/word-break\s*:\s*break-all/i.test(text)) gateFailures.push(`X6 ${rel}: word-break: break-all`);
 }
 // X4 (dictionary part): banned UI words in zh/en dictionaries and locale metadata.
-// M4: add the one settings-page note key that may say "Token" to X4_TOKEN_ALLOWED_KEYS.
-// M4: the refresh note on the settings page is the plugin's only mention of tokens (SPEC §4.9.2).
-// 2026-12-03: the user's own Active-level warning names tokens (settings.wake.warn).
 const X4_TOKEN_ALLOWED_KEYS = new Set([
-  'settings.refreshHint',
-  'settings.wake.warn',
-  'settings.learn.caps',
-  'settings.learn.lastRun',
-  'settings.learn.monthUsed',
-  'settings.learn.hint',
   'overlay.initModal.estimatedChars',
 ]);
 const X4_BANNED = [/0\s*Token/i, /零\s*Token/i, /\btight\b/i, /\bcritical\b/i, /紧/, /危/, /自动状态机/, /本日省/, /已省/, /倒计时/];
@@ -157,7 +148,7 @@ for (const [label, key, value] of x4Entries) {
 assert.deepEqual(gateFailures, [], `SPEC §4.12 static gates failed:\n${gateFailures.join('\n')}`);
 
 // ---- M8 block: SPEC §4.12 static gates X2 (new), X18, X20 (same file scope as above).
-// X16 and X21 are unit tests (test/remind-text.test.mjs, test/remind-deliver.test.mjs).
+// X21 is a unit test (test/step-hooks.test.mjs).
 {
   const m8Failures = checkRemindGates(gateSources);
   assert.deepEqual(m8Failures, [], `SPEC §4.12 static gates (M8: X2/X18/X20) failed:\n${m8Failures.join('\n')}`);
@@ -360,22 +351,14 @@ assert.deepEqual(gateFailures, [], `SPEC §4.12 static gates failed:\n${gateFail
 // ---- M9: X7 checklist-bar whitelist and X19 read-only project files (SPEC §4.12) ----
 {
   const m9Failures = [];
-  // X7: `.slate-ck-bar` is the one bar allowed; it lives only in the checklist progress row
-  // of the project card (SbChecklist in src/ui/sidebar.js) and its fill is the only
-  // percentage width anywhere in the Client sources.
+  // X7: no Client script renders a bar or a percentage width (the project card that drew
+  // `.slate-ck-bar` went with the sidebar in 0.3.2).
   for (const [rel, text] of gateSources) {
     if (rel.startsWith(`lib${'/'}`) || rel.startsWith('lib\\')) continue;
     if (/\.m?js$/.test(rel)) {
-      const bars = text.match(/slate-ck-bar/g) || [];
-      if (bars.length && rel !== join('src', 'ui', 'sidebar.js')) m9Failures.push(`X7 ${rel}: .slate-ck-bar outside the project card`);
-      if (bars.length > 1) m9Failures.push(`X7 ${rel}: .slate-ck-bar rendered more than once`);
+      if (/slate-ck-bar/.test(text)) m9Failures.push(`X7 ${rel}: .slate-ck-bar rendered`);
       const pctWidths = text.match(/width:\s*`[^`]*%`|width:\s*['"][^'"]*\d%['"]/g) || [];
-      if (pctWidths.length && rel !== join('src', 'ui', 'sidebar.js')) m9Failures.push(`X7 ${rel}: percentage width`);
-      if (pctWidths.length > 1) m9Failures.push(`X7 ${rel}: more than one percentage width`);
-      if (bars.length === 1) {
-        const fn = text.slice(text.lastIndexOf('\nfunction ', text.indexOf('slate-ck-bar')), text.indexOf('slate-ck-bar'));
-        if (!/^\nfunction SbChecklist\(/.test(fn)) m9Failures.push(`X7 ${rel}: .slate-ck-bar must be rendered by SbChecklist`);
-      }
+      if (pctWidths.length) m9Failures.push(`X7 ${rel}: percentage width`);
     } else if (rel.endsWith('.css')) {
       const clean = text.replace(/\/\*[\s\S]*?\*\//g, '');
       for (const m of clean.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
@@ -394,7 +377,6 @@ assert.deepEqual(gateFailures, [], `SPEC §4.12 static gates failed:\n${gateFail
     join('src', 'store.js'),
     join('src', 'remind', 'store.js'),
     join('src', 'rules', 'store.js'),
-    join('src', 'learn', 'store.js'),
     join('src', 'docs', 'repo-docs.js'),
   ]);
   for (const [rel, text] of gateSources) {
@@ -415,8 +397,6 @@ assert.deepEqual(gateFailures, [], `SPEC §4.12 static gates failed:\n${gateFail
   if (!/join\(base, 'storages', 'dsh-slate'\)/.test(storeText)) m9Failures.push('X19 src/store.js: storage root must stay under storages/dsh-slate');
   const rulesStoreText = gateSources.find(([rel]) => rel === join('src', 'rules', 'store.js'))?.[1] || '';
   if (rulesStoreText && !/resolveStorageRoot/.test(rulesStoreText)) m9Failures.push('X23 src/rules/store.js: must root under resolveStorageRoot');
-  const learnStoreText = gateSources.find(([rel]) => rel === join('src', 'learn', 'store.js'))?.[1] || '';
-  if (learnStoreText && !/resolveStorageRoot/.test(learnStoreText)) m9Failures.push('X23 src/learn/store.js: must root under resolveStorageRoot');
   assert.deepEqual(m9Failures, [], `M9 gates (X7 whitelist / X19) failed:\n${m9Failures.join('\n')}`);
 }
 

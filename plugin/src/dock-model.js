@@ -26,20 +26,16 @@ export const DOCK_SHORT_MAX_ZH = 12;
 export const DOCK_SHORT_MAX_EN = 16;
 
 export const DOCK_ATTENTION_STATES = Object.freeze(['error', 'approval', 'question', 'failing', 'interrupted']);
-/**
- * M10 (§4.8.1): a session with the escalation mark (`escalated: true`, set by the
- * reminder engine) and no attention state of its own counts as "unanswered".
- * A session with both counts by its state only.
- */
-export const DOCK_ALERT_KINDS = Object.freeze([...DOCK_ATTENTION_STATES, 'unanswered']);
+/** Kinds that need you (§4.8.1): the attention states. */
+export const DOCK_ALERT_KINDS = DOCK_ATTENTION_STATES;
 /** Red kinds (§4.8.2): the glyph stays red while any of these is present. */
 export const DOCK_RED_KINDS = Object.freeze(['error', 'failing']);
 /** "Waiting for you" kinds (§4.8.3): no colour change, a raise and a hollow node. */
-export const DOCK_WAITING_KINDS = Object.freeze(['approval', 'question', 'interrupted', 'unanswered']);
-/** Short-line priority (§4.8.1 table): "unanswered" after interrupted, before running. */
-export const DOCK_SHORT_ORDER = Object.freeze([...DOCK_ATTENTION_STATES, 'unanswered', 'running']);
-/** State priority (§2.7.1, plus "unanswered" from §4.8.1); lower is more important. */
-export const DOCK_RANK = Object.freeze({ error: 1, approval: 2, question: 3, failing: 4, interrupted: 5, unanswered: 6, running: 7, done: 8, idle: 9 });
+export const DOCK_WAITING_KINDS = Object.freeze(['approval', 'question', 'interrupted']);
+/** Short-line priority (§4.8.1 table): the attention states, then running. */
+export const DOCK_SHORT_ORDER = Object.freeze([...DOCK_ATTENTION_STATES, 'running']);
+/** State priority (§2.7.1); lower is more important. */
+export const DOCK_RANK = Object.freeze({ error: 1, approval: 2, question: 3, failing: 4, interrupted: 5, running: 7, done: 8, idle: 9 });
 
 const PREFIX_RE = /^Slate\s·\s/;
 const CJK_RE = /[　-鿿＀-￯]/;
@@ -104,40 +100,20 @@ export function dockOthers(snapshot, currentSessionId) {
   return out;
 }
 
-/**
- * What the dock calls a session: its state when that needs you, `unanswered` when
- * only the escalation mark does (§4.8.1), otherwise its state.
- */
+/** What the dock calls a session: its state (§4.8.1). */
 export function dockKind(session) {
-  const state = session?.state;
-  if (dockOwnedFailing(session)) return DOCK_OWNED_FAILING;
-  if (DOCK_ATTENTION_STATES.includes(state)) return state;
-  if (session?.escalated === true) return 'unanswered';
-  return state;
-}
-
-/**
- * 0.2.2 (user 2026-12-05): a `failing` the reminder engine still handles (`failingOwned`,
- * not escalated) does not need you yet: no red, no count, no dwell. Once it escalates it is
- * a red `failing` again.
- */
-export const DOCK_OWNED_FAILING = 'owned-failing';
-export function dockOwnedFailing(session) {
-  return session?.state === 'failing' && session.failingOwned === true && session.escalated !== true;
+  return session?.state;
 }
 
 export function dockCounts(sessions) {
-  const counts = { error: 0, approval: 0, question: 0, failing: 0, interrupted: 0, unanswered: 0, running: 0, done: 0, idle: 0 };
+  const counts = { error: 0, approval: 0, question: 0, failing: 0, interrupted: 0, running: 0, done: 0, idle: 0 };
   for (const session of sessions || []) {
-    if (dockOwnedFailing(session)) continue;
     if (Object.prototype.hasOwnProperty.call(counts, session?.state)) counts[session.state] += 1;
-    // The mark adds a count only where the state does not already need you (no double count).
-    if (dockKind(session) === 'unanswered') counts.unanswered += 1;
   }
   return counts;
 }
 
-/** Sessions that need you: attention states plus "unanswered". */
+/** Sessions that need you: the attention states. */
 export function dockAttentionTotal(counts) {
   return DOCK_ALERT_KINDS.reduce((sum, kind) => sum + (counts?.[kind] || 0), 0);
 }
@@ -209,7 +185,7 @@ export function dockSummaryFull(t, { others, counts, m1Attention = 0, unavailabl
  *
  * - A dwell fires when an attention category's count goes up (which covers a
  *   higher-priority category appearing) or a non-current session goes
- *   `running → done`. M10: "unanswered" (the escalation mark) is a category too.
+ *   `running → done`.
  * - Counts going down or states clearing update the short line silently.
  * - The first snapshot only records where we are. An event first seen more than
  *   DOCK_FRESH_MS after it happened (reconnect / reload) is recorded silently.
@@ -253,13 +229,8 @@ export function dockObserve(memo, snapshot, { t, currentSessionId = null, now = 
   return { memo: next, notices, trigger: dockTrigger(t, notices), flash, cleared, motion: dockMotionEvent({ notices, flash, cleared }) };
 }
 
-/**
- * When the change behind `kind` happened. The escalation mark carries no time of
- * its own in the snapshot (§5.3); `escalatedAt` is used when the Host sends one,
- * otherwise a live change of the mark counts as fresh.
- */
+/** When the change behind a session's kind happened. */
 function dockEventTime(session, kind, now) {
-  if (kind === 'unanswered') return session.escalatedAt ? toTime(session.escalatedAt) || now : now;
   return dockStateTime(session) || now;
 }
 
@@ -278,8 +249,6 @@ function dockCleared(memo, next, others, now) {
       const session = byId.get(id);
       // Gone from the list (archived) while the dock was watching.
       if (!session) return true;
-      // The mark was lifted while the state stayed put: a live change (no time on the mark).
-      if (kind === 'unanswered' && session.state === memo.states.get(id)) return true;
       if (now - (dockStateTime(session) || now) <= DOCK_FRESH_MS) return true;
     }
   }
@@ -315,7 +284,7 @@ export function dockTriggerValid(trigger, others) {
   const byId = new Map((others || []).map((session) => [session.id, session]));
   return (trigger.members || []).every((member) => {
     const session = byId.get(member.sessionId);
-    if (!session || dockOwnedFailing(session)) return false;
+    if (!session) return false;
     return session.state === member.kind || dockKind(session) === member.kind;
   });
 }
@@ -519,4 +488,27 @@ export function dockMotionFrame(kind, elapsed, rest, { pop = false } = {}) {
     }
   }
   return f;
+}
+
+/** ④ 边聊边记: ledger sequence of the current session's project (null when unknown). */
+/**
+ * 0.3.2 ① 带着进度开新对话: the current chat's context is high (Strata only). The snapshot
+ * carries `ratio` on a session only when Strata is present, the session is live and the ratio
+ * passed the shown line, so its presence is the whole signal.
+ */
+export function dockContextHigh(snapshot, currentSessionId) {
+  if (!snapshot || !currentSessionId) return false;
+  const sessions = Array.isArray(snapshot.sessions) ? snapshot.sessions : [];
+  const cur = sessions.find((s) => s && s.id === currentSessionId);
+  return Boolean(cur && typeof cur.ratio === 'number' && Number.isFinite(cur.ratio));
+}
+
+export function dockLedgerSeq(snapshot, currentSessionId) {
+  if (!snapshot || !currentSessionId) return null;
+  const sessions = Array.isArray(snapshot.sessions) ? snapshot.sessions : [];
+  const cur = sessions.find((s) => s && s.id === currentSessionId);
+  if (!cur || !cur.projectId) return null;
+  const projects = Array.isArray(snapshot.projects) ? snapshot.projects : [];
+  const p = projects.find((x) => x && x.projectId === cur.projectId);
+  return p && Number.isInteger(p.ledgerSeq) ? p.ledgerSeq : null;
 }

@@ -5,7 +5,7 @@
 // - New temporary DSH_HOME under .test-runtime/ with a `web` profile; the plugin is
 //   installed from `npm pack` plus @deepseek-ai/schemastery (as in a real profile).
 // - Hot settings: Save on the settings page must reach the Host's snapshot settings
-//   within 1 s, without a restart (refreshSeconds is what M2's timers read).
+//   within 1 s, without a restart.
 // - Dock scenarios use the fixture snapshot through a stand-in EventSource for
 //   `api/dsh-slate/events` only; everything else is the real Host.
 // - Screenshots (Mem0 / Strata stand-ins beside the Slate dock) go to M4_SHOTS_DIR.
@@ -205,7 +205,7 @@ async function main() {
       await page.getByText(/slate/i).first().click();
       const sp = page.locator('[data-slate-settings]');
       await sp.waitFor({ timeout: 15_000 });
-      await sp.locator('.slate-segment').first().waitFor();
+      await sp.locator('[data-slate-dock] [role=switch]').first().waitFor();
       return sp;
     };
 
@@ -217,112 +217,19 @@ async function main() {
       assert.equal(settings0.refreshSeconds, 60);
       assert.equal(settings0.dockDetails, false);
       // Fields and defaults (§4.9.2)
-      const radios = await sp.locator('[data-slate-refresh] [role=radio]').evaluateAll((els) => els.map((e) => [e.textContent, e.getAttribute('aria-checked')]));
-      assert.deepEqual(radios, [['10 s', 'false'], ['30 s', 'false'], ['60 s', 'true'], ['5 min', 'false'], ['Manual', 'false'], ['2 hours', 'false'], ['24 hours', 'true'], ['3 days', 'false']]);
+      assert.equal(await sp.locator('[role=radio]').count(), 0, 'no refresh / keep-done choices (0.3.2: internal values)');
       const toggles = await sp.locator('[role=switch]').evaluateAll((els) => els.map((e) => [e.getAttribute('aria-label'), e.getAttribute('aria-checked')]));
-      assert.deepEqual(toggles, [['Remind the model', 'false'], ['Enable rule learning', 'false'], ['Pause learned rules for now (kept)', 'false'], ['Show a summary when you come back', 'true'], ['Show in status bar', 'true'], ['Show details in the status bar', 'false']], 'no interop toggles without Strata / Mem0');
-      // M10 (§4.9.2) + 0.2.x FR-38: card order, level bar, rule learning card, "when another session has a problem".
+      assert.deepEqual(toggles, [['Note as you chat', 'true'], ['Show in status bar', 'true'], ['Show details in the status bar', 'false']], 'no interop toggles without Strata / Mem0');
+      // 0.3.2: card order; only 边聊边记 (with 决策模型), status bar and Works with are left.
       const cards = await sp.locator('.slate-card-title').allInnerTexts();
-      assert.deepEqual(cards, ['Remind the model', 'Rule learning', 'Board', 'Refresh', 'Status bar', 'Works with'], 'card order');
-      const steps = await sp.locator('.slate-step').evaluateAll((els) => els.map((e) => [e.querySelector('.slate-step-name').innerText.replace(/\n+/g, ' '), e.getAttribute('aria-checked'), e.dataset.st, e.tabIndex]));
-      // User 2026-12-03: Standard is the default ("Default" under it).
-      assert.deepEqual(steps, [['Off', 'false', 'done', -1], ['Light', 'false', 'done', -1], ['Standard Default', 'true', 'current', 0], ['Active', 'false', 'todo', -1]]);
-      assert.equal(await sp.locator('[data-slate-level-line]').innerText(), 'Standard (default): Everything in Light. Also, when the work is done, it reminds the model to tick finished items in a checklist such as PROGRESS.md; when the context is nearly full, it reminds it to write a hand-off first (needs Strata). Problems found while a session is running are reminded right away. At most 2 reminders per problem.');
-      assert.equal(await sp.locator('[data-slate-wake]').count(), 0, 'no waking settings on Standard');
-      const other = await sp.locator('[data-slate-remind] .slate-segments [role=radio]').evaluateAll((els) => els.map((e) => [e.textContent, e.getAttribute('aria-checked')]));
-      assert.deepEqual(other, [['Board only', 'false'], ['Send to that session (default)', 'true'], ['Start a new session', 'false']]);
-      const bar = await sp.evaluate((root) => {
-        const cur = root.querySelector('.slate-step[data-st=current]');
-        const dot = cur.querySelector('.slate-step-dot');
-        const name = cur.querySelector('.slate-step-name > span:first-child').getBoundingClientRect();
-        const def = cur.querySelector('.slate-step-default').getBoundingClientRect();
-        const inner = cur.querySelector('.slate-step-inner');
-        const steps = root.querySelector('.slate-steps');
-        return {
-          dot: [dot.getBoundingClientRect().width, getComputedStyle(dot).backgroundColor, getComputedStyle(dot).boxShadow],
-          inner: [inner.getBoundingClientRect().width, getComputedStyle(inner).backgroundColor],
-          fg: getComputedStyle(root).color,
-          defBelow: def.top >= name.bottom - 1,
-          pad: getComputedStyle(steps).padding,
-          height: steps.querySelector('.slate-steps-inner').getBoundingClientRect().height,
-          weight: getComputedStyle(cur).fontWeight,
-        };
-      });
-      assert.equal(bar.dot[0], 20, 'dot 20px');
-      assert.equal(bar.dot[1], bar.fg, 'current dot is solid label-primary');
-      assert.match(bar.dot[2], /0px 0px 0px 5px/, 'soft halo, 5px');
-      assert.equal(bar.inner[0], 6, 'small hollow centre 6px');
-      assert.equal(bar.defBelow, true, '"Default" sits under the level name');
-      assert.equal(bar.pad, '4px 28px 0px');
-      assert.equal(bar.height, 58);
-      assert.equal(bar.weight, '600');
-      note('AC-18 M10: card order, level bar (current = solid + hollow centre + halo, Default under Standard), other-session segments');
-
-      // 0.3.0 defaults remindEnabled to false: turn it on for level bar & custom checks.
-      await sp.getByRole('switch', { name: 'Remind the model' }).click();
-
-      // Keyboard: arrows / Home / End move between stops; only the current stop is tabbable.
-      await sp.locator('.slate-step[data-st=current]').focus();
-      await page.keyboard.press('ArrowRight');
-      await page.waitForFunction(() => document.querySelector('.slate-step[data-level=active]')?.dataset.st === 'current');
-      assert.equal(await page.evaluate(() => document.activeElement?.dataset.level), 'active');
-      assert.equal(await sp.locator('[data-slate-level-line]').innerText(), 'Active: Everything in Standard. Also, a problem found after a session has stopped wakes it up to deal with it. Retrying over and over is flagged after 2 failures. At most 3 reminders per problem.');
-      // Active only (user 2026-12-03): the token warning, one sentence with three numbers, wakes per session.
-      await sp.locator('[data-slate-wake]').waitFor();
-      assert.equal(await sp.locator('[data-slate-wake-warn]').innerText(), '⚠ Active wakes sessions to deal with problems while you are away. They run many more turns and use noticeably more tokens.');
-      assert.equal(await sp.locator('[data-slate-wake] select').count(), 0, 'no drop-down');
-      assert.equal((await sp.locator('[data-slate-wake-spacing]').innerText()).replace(/\s+/g, ' ').trim(), 'After the first, wait minutes, then more minutes each time, up to hours');
-      assert.deepEqual([await sp.locator('[data-slate-number=first]').inputValue(), await sp.locator('[data-slate-number=step]').inputValue(), await sp.locator('[data-slate-number=hours]').inputValue(), await sp.locator('[data-slate-number=max]').inputValue()], ['30', '30', '6', '5']);
-      assert.equal((await sp.locator('[data-slate-wake-max]').innerText()).replace(/\s+/g, ' ').trim(), 'Wake the same session at most times; resets when you message it');
-      await shootSettings(page, sp, join(SHOTS_DIR, 'settings-wake-en-light.png'), '[data-slate-remind]');
-      // The walk: fill moves with grains; 340 + 180 × 3 ms for Active → Off is not checked to the ms here.
-      const tWalk = Date.now();
-      await page.keyboard.press('Home');
-      const grains = await page.evaluate(async () => {
-        let max = 0;
-        for (let i = 0; i < 20; i += 1) {
-          max = Math.max(max, document.querySelectorAll('.slate-steps-grain').length);
-          await new Promise((r) => setTimeout(r, 25));
-        }
-        return max;
-      });
-      await page.waitForFunction(() => document.querySelector('.slate-step[data-level=off]')?.dataset.st === 'current');
-      const walkMs = Date.now() - tWalk;
-      assert.ok(grains >= 1, 'grains trail the moving fill');
-      assert.ok(walkMs >= 600, `walk Active → Off takes 340 + 180 × 3 ms (saw ${walkMs} ms)`);
-      assert.equal(await sp.locator('[data-slate-level-line]').innerText(), 'Off: no reminders; problems only show on the board.');
-      assert.equal(await sp.locator('[data-slate-wake]').count(), 0, 'no waking settings on Off');
-      await page.keyboard.press('End');
-      await page.waitForFunction(() => document.querySelector('.slate-step[data-level=active]')?.dataset.st === 'current');
-      assert.equal(await page.evaluate(() => document.activeElement?.dataset.level), 'active');
-      note('AC-18 level bar keyboard: ArrowRight / Home / End, focus follows, grains while walking; waking settings only on Active', `Active → Off in ${walkMs} ms, up to ${grains} grains`);
-
-      // Custom: open, flip a kind → "Custom (from Active)"; back to preset.
-      await sp.locator('[data-slate-custom-toggle]').click();
-      const kinds = await sp.locator('[data-slate-custom] .slate-toggle-label').allInnerTexts();
-      // Eight kinds (failing first, user 2026-12-05); hand-offs hidden without Strata v2 → seven shown.
-      assert.deepEqual(kinds, ['Tests not passing', 'Not retested after changes', 'No tests run', 'Retrying over and over', 'Same file, several sessions', 'Tests failing again', 'Time to tick the checklist'], 'hand-offs hidden without Strata v2');
-      assert.equal(await sp.getByRole('switch', { name: 'Tests not passing' }).getAttribute('aria-checked'), 'true', 'failing is on at Active');
-      await sp.getByRole('switch', { name: 'Time to tick the checklist' }).click();
-      assert.match(await sp.locator('[data-slate-level-line]').innerText(), /^Custom \(from Active\): tests not passing; retrying over and over; same file, several sessions · retries after 2 · at most 3\.$/);
-      assert.deepEqual(await sp.locator('[data-slate-custom] .slate-segment').allInnerTexts(), ['2 times', '3 times', '4 times', '1 time', '2 times', '3 times']);
-      assert.deepEqual((await sp.locator('[data-slate-custom] .slate-field > .slate-label').allInnerTexts()).slice(-1), ['Hand a problem to you after reminding it']);
-      await sp.locator('[data-slate-back-to-preset]').click();
-      assert.match(await sp.locator('[data-slate-level-line]').innerText(), /^Active: /);
-      await shootSettings(page, sp, join(SHOTS_DIR, 'settings-custom-en-light.png'), '[data-slate-remind]');
-      await sp.locator('[data-slate-custom-toggle]').click();
-      // Back to Standard and default remindEnabled=false so the save checks below start from defaults.
-      await sp.locator('.slate-step[data-level=standard]').click();
-      await page.waitForFunction(() => document.querySelector('.slate-step[data-level=standard]')?.dataset.st === 'current');
-      await sp.getByRole('switch', { name: 'Remind the model' }).click();
-      assert.equal(await sp.locator('.slate-savebar').count(), 0, 'back at the defaults: no save bar');
-      note('AC-18 custom: per-kind switches, Custom (from …) line, back to the preset clears it');
+      assert.deepEqual(cards, ['Note as you chat', 'Status bar', 'Works with'], 'card order');
+      note('AC-18 0.3.2: card order (no reminder, rule learning, board or refresh card)');
       const text = await sp.innerText();
       // Works with (user 2026-12-01): status only, read from the real Host loader.
       assert.deepEqual((await rpc(page, 'getSnapshot')).value.capabilities.family, { strata: { state: 'absent' }, mem0: { state: 'installed', detail: 'old' } }, 'Host loader: stand-in dsh-mem0 found, no Strata');
       assert.deepEqual(await familyRows(sp), [
-        ['strata', 'absent', 'DSH-Strata', "Not installed · install it to show each session's context usage"],
-        ['mem0', 'installed', 'DSH-Mem0', 'Installed · the project background appears once Mem0 is updated'],
+        ['strata', 'absent', 'DSH-Strata', 'Not installed · install it to get context warnings and fold summaries in Progress Recap'],
+        ['mem0', 'installed', 'DSH-Mem0', 'Installed · project memory can go to global memory once Mem0 is updated'],
       ], 'interop: family rows from the live Host');
       assert.equal(await sp.locator('[data-slate-interop] [role=switch]').count(), 0, 'interop: no switches');
       assert.ok(!/not detected/i.test(text), 'interop: never "not detected"');
@@ -338,7 +245,7 @@ async function main() {
           headerText: header.innerText.split('\n').filter(Boolean).join('\n'),
           images: root.querySelectorAll('img,svg,picture,canvas').length,
           gradients: all.filter((el) => /gradient/.test(getComputedStyle(el).backgroundImage)).length,
-          keyNames: /\b(refreshSeconds|recentDoneHours|dockEnabled|dockDetails|offerSaveToMemory|remindEnabled|remindLevel|remindTypes|remindLoopThreshold|remindMaxRepeats|remindWakeFirstMinutes|remindWakeStepMinutes|remindWakeMaxHours|remindWakeMax|otherSessionAction|awaySummary|learnEnabled|learnFrequency|learnOnSessionEnd|learnDisableApplied|learnRunInputCap|learnRunOutputCap|learnMonthlyCap)\b/.test(root.innerText),
+          keyNames: /\b(refreshSeconds|recentDoneHours|dockEnabled|dockDetails|offerSaveToMemory|otherSessionAction|awaySummary|learnEnabled|learnFrequency|learnOnSessionEnd|learnDisableApplied|learnRunInputCap|learnRunOutputCap|learnMonthlyCap)\b/.test(root.innerText),
           version: /\b\d+\.\d+\.\d+\b/.test(root.innerText),
           width: /width|宽度|栏宽/i.test(root.innerText),
           maxWidth: getComputedStyle(root).maxWidth,
@@ -346,7 +253,7 @@ async function main() {
         };
       });
       assert.deepEqual(x11.headerTags, ['H3', 'P']);
-      assert.equal(x11.headerText, 'Slate\nWatches session status and checks across your workspaces, grouped by project, and reminds the working model when something is off.');
+      assert.equal(x11.headerText, "Slate\nShows each session's status in the status bar. Note as you chat keeps agreements and todos as project memory and carries progress into a new chat.");
       assert.equal(x11.images, 0, 'X11: no icon in the page');
       assert.equal(x11.gradients, 0, 'X11: no gradient');
       assert.equal(x11.keyNames, false, 'X11: no internal key names');
@@ -366,31 +273,34 @@ async function main() {
         }
         return null;
       };
-      await sp.getByRole('radio', { name: '10 s' }).click();
       await sp.getByRole('switch', { name: 'Show details in the status bar' }).click();
       assert.equal(await sp.locator('[data-slate-save]').isDisabled(), false);
       const tSave = Date.now();
       await sp.locator('[data-slate-save]').click();
-      const hotMs = await waitSettings((s) => s.refreshSeconds === 10 && s.dockDetails === true);
+      const hotMs = await waitSettings((s) => s.dockDetails === true);
       const hotTotal = hotMs === null ? null : Date.now() - tSave;
       assert.notEqual(hotMs, null, 'saved settings never reached the Host snapshot');
       assert.ok(hotTotal <= 1000, `hot reload took ${hotTotal} ms (> 1 s)`);
       await sp.locator('[data-slate-savebar=ok]').waitFor();
       assert.equal(await sp.locator('[data-slate-savebar=ok]').innerText(), 'Saved');
       let patch = await readFile(patchPath, 'utf8');
-      assert.match(patch, /refreshSeconds: 10/);
       assert.match(patch, /dockDetails: true/);
-      note('hot settings: Save → Host snapshot without restart', `refreshSeconds 60 → 10 and dockDetails on in ${hotTotal} ms after the click`);
+      assert.equal(/refreshSeconds: (?!60\b)|recentDoneHours: (?!24\b)|awaySummary: false/.test(patch), false, `removed settings are never written:\n${patch}`);
+      note('hot settings: Save → Host snapshot without restart', `dockDetails on in ${hotTotal} ms after the click`);
 
       // Back to the default value → `unset` (the key leaves the profile row).
-      await sp.getByRole('radio', { name: '60 s' }).click();
+      await sp.getByRole('switch', { name: 'Show in status bar' }).click();
       await sp.locator('[data-slate-save]').click();
-      assert.notEqual(await waitSettings((s) => s.refreshSeconds === 60), null);
+      assert.notEqual(await waitSettings((s) => s.dockEnabled === false), null);
+      await sp.locator('[data-slate-savebar=ok]').waitFor();
+      await sp.getByRole('switch', { name: 'Show details in the status bar' }).click();
+      await sp.locator('[data-slate-save]').click();
+      assert.notEqual(await waitSettings((s) => s.dockDetails === false), null);
       patch = await readFile(patchPath, 'utf8');
       // The page sends `unset` (unit-tested); the Host's config editor then writes the row back
       // with effective values, so the key is either gone or at its default, never the old value.
-      assert.equal(/refreshSeconds: (?!60\b)/.test(patch), false, `default value must be unset, patch:\n${patch}`);
-      assert.match(patch, /dockDetails: true/, 'other edits untouched');
+      assert.equal(/dockDetails: true/.test(patch), false, `default value must be unset, patch:\n${patch}`);
+      assert.match(patch, /dockEnabled: false/, 'other edits untouched');
       note('unset: back to the default value, other edits untouched (Host writes the row back with effective values)');
 
       // Restore defaults: two clicks, everything unset.
@@ -398,17 +308,17 @@ async function main() {
       await reset.click();
       assert.equal(await reset.innerText(), 'Restore all defaults?');
       await reset.click();
-      assert.notEqual(await waitSettings((s) => s.dockDetails === false), null);
+      assert.notEqual(await waitSettings((s) => s.dockEnabled === true), null);
       await sp.locator('.slate-ok').waitFor();
       assert.equal(await sp.locator('.slate-ok').innerText(), 'Defaults restored');
       patch = await readFile(patchPath, 'utf8');
-      assert.equal(/dockDetails: true|refreshSeconds: (?!60\b)/.test(patch), false, `restore defaults unsets every key:\n${patch}`);
+      assert.equal(/dockDetails: true|dockEnabled: false|refreshSeconds: (?!60\b)/.test(patch), false, `restore defaults unsets every key:\n${patch}`);
       await page.waitForTimeout(600);
       note('restore defaults: confirm step, all keys unset, Host back to defaults');
 
-      // M10 × M8: the new cards write M8's keys; the Host merges them into the effective
-      // `settings.remind` (src/settings.js effectiveRemind) and the next snapshot carries it.
-      // Each save must reach the Host within 1 s, without a restart (AC-18).
+      // Hot settings: a save reaches the Host snapshot within 1 s, without a restart (AC-18).
+      // The snapshot carries no reminder settings (the reminder model is gone).
+      // Old remind* keys are never written back.
       {
         const saveAndWait = async (label, predicate) => {
           const t0 = Date.now();
@@ -421,72 +331,28 @@ async function main() {
             const sb = await sp.evaluate(() => {
               const el = document.querySelector('[data-slate-savebar]');
               const switches = [...document.querySelectorAll('[data-slate-settings] [role=switch]')].map((s) => [s.getAttribute('aria-label'), s.getAttribute('aria-checked')]);
-              const level = document.querySelector('.slate-steps')?.getAttribute('data-slate-level');
               const radios = [...document.querySelectorAll('[data-slate-settings] [role=radio][aria-checked="true"]')].map((r) => r.textContent);
-              return { sb: el ? { tone: el.getAttribute('data-slate-savebar'), text: el.innerText } : null, switches, level, radios };
+              return { sb: el ? { tone: el.getAttribute('data-slate-savebar'), text: el.innerText } : null, switches, radios };
             });
             throw new Error(`${label}: state=${JSON.stringify(sb)}`, { cause: err });
           });
           await page.waitForTimeout(500);
           return total;
         };
-        const hot = {};
-        // 0.3.0 defaults remindEnabled to false: turn it on first so level/custom/wake reach settings.remind.
-        await sp.getByRole('switch', { name: 'Remind the model' }).click();
-        await sp.locator('.slate-step[data-level=restrained]').click();
-        await sp.getByRole('radio', { name: 'Board only' }).click();
-        await sp.getByRole('switch', { name: 'Show a summary when you come back' }).click();
-        hot.level = await saveAndWait('level restrained', (s) => s.remind?.enabled === true && s.remind?.level === 'restrained' && s.remind.types.loop === true && s.remind.types.recon === false && s.remind.types.relay === false && s.remind.custom === false && s.otherSessionAction === 'board' && s.awaySummary === false);
-        let patch = await readFile(patchPath, 'utf8');
-        assert.match(patch, /remindLevel: restrained/);
-        assert.match(patch, /otherSessionAction: board/);
-        assert.match(patch, /awaySummary: false/);
-
-        // Custom: one kind off and the loop threshold changed → remindTypes.loop and remindLoopThreshold.
-        await sp.locator('[data-slate-custom-toggle]').click();
-        await sp.getByRole('switch', { name: 'Retrying over and over' }).click();
-        await sp.locator('[data-slate-custom] .slate-segment', { hasText: '4 times' }).click();
-        hot.custom = await saveAndWait('custom', (s) => s.remind?.custom === true && s.remind.types.loop === false && s.remind.types.failing === true && s.remind.loopThreshold === 4 && s.remind.level === 'restrained');
+        // Status bar switch: off → saved → the Host sees it; no reminder keys are written.
+        await sp.getByRole('switch', { name: 'Show in status bar' }).click();
+        const ms = await saveAndWait('status bar off', (s) => s.dockEnabled === false);
         patch = await readFile(patchPath, 'utf8');
-        assert.match(patch, /remindTypes:\s*\n\s+loop: false/, `remindTypes.loop written:\n${patch}`);
-        assert.match(patch, /remindLoopThreshold: 4/);
-
-        // Back to the preset: the overrides are unset, the Host is back on the plain level.
-        await sp.locator('[data-slate-back-to-preset]').click();
-        hot.preset = await saveAndWait('back to preset', (s) => s.remind?.custom === false && s.remind.types.loop === true && s.remind.loopThreshold === 3 && s.remind.level === 'restrained');
-        patch = await readFile(patchPath, 'utf8');
-        assert.equal(/loop: false|remindLoopThreshold: 4/.test(patch), false, `overrides unset:\n${patch}`);
-        await sp.locator('[data-slate-custom-toggle]').click();
-
-        // Active-level waking (user 2026-12-03): 15 minutes, +0 (fixed), up to 2 hours, 8 wakes.
-        await sp.locator('.slate-step[data-level=active]').click();
-        await sp.locator('[data-slate-number=first]').fill('3');
-        await sp.locator('[data-slate-number=first]').fill('15');
-        await sp.locator('[data-slate-number=step]').fill('0');
-        await sp.locator('[data-slate-number=hours]').fill('2');
-        await sp.locator('[data-slate-number=max]').fill('8');
-        hot.wake = await saveAndWait('waking', (s) => s.remind?.level === 'active' && s.remind.wake?.first === 15 && s.remind.wake.step === 0 && s.remind.wake.maxHours === 2 && s.remind.wake.max === 8);
-        patch = await readFile(patchPath, 'utf8');
-        assert.match(patch, /remindWakeFirstMinutes: 15/);
-        assert.match(patch, /remindWakeStepMinutes: 0/);
-        assert.match(patch, /remindWakeMaxHours: 2/);
-        assert.match(patch, /remindWakeMax: 8/);
-        // Back to restrained for the switch-off check (the wake keys stay saved, hidden).
-        await sp.locator('.slate-step[data-level=restrained]').click();
-        assert.equal(await sp.locator('[data-slate-wake]').count(), 0);
-
-        // Master switch off (back to 0.3.0 default false): reminders off on the Host, the chosen level kept.
-        await sp.getByRole('switch', { name: 'Remind the model' }).click();
-        hot.off = await saveAndWait('switch off', (s) => s.remind?.enabled === false && s.remind.level === 'off' && Object.values(s.remind.types).every((on) => on === false));
-        assert.match(await readFile(patchPath, 'utf8'), /remindLevel: restrained/, 'the chosen level is kept');
-
+        assert.match(patch, /dockEnabled: false/);
+        assert.equal(/remind[A-Z]/.test(patch), false, `no reminder keys written:\n${patch}`);
+        assert.equal('remind' in (await rpc(page, 'getSnapshot')).value.settings, false, 'snapshot carries no settings.remind');
         const reset2 = sp.locator('[data-slate-reset]');
         await reset2.click();
         await reset2.click();
-        assert.notEqual(await waitSettings((s) => s.remind?.enabled === false && s.remind.level === 'off' && s.remind.wake?.first === 30 && s.remind.wake.step === 30 && s.remind.wake.maxHours === 6 && s.remind.wake.max === 5 && s.otherSessionAction === 'send' && s.awaySummary === true), null, 'restore defaults reaches the Host');
+        assert.notEqual(await waitSettings((s) => s.dockEnabled === true), null, 'restore defaults reaches the Host');
         patch = await readFile(patchPath, 'utf8');
-        assert.equal(/remindEnabled: true|remindLevel: restrained|otherSessionAction: board|awaySummary: false|remindTypes|remindLoopThreshold|remindWakeFirstMinutes: 15|remindWakeStepMinutes: 0|remindWakeMaxHours: 2|remindWakeMax: 8/.test(patch), false, `restore defaults unsets the reminder keys:\n${patch}`);
-        note('M10 × M8 hot settings: level, custom, back to preset, waking (Active), switch off, restore defaults reach settings.remind on the Host', `${hot.level} / ${hot.custom} / ${hot.preset} / ${hot.wake} / ${hot.off} ms after Save`);
+        assert.equal(/dockEnabled: false|remind[A-Z]/.test(patch), false, `restore defaults unsets the keys:\n${patch}`);
+        note('hot settings: status bar switch save and restore defaults reach the Host; no reminder keys', `${ms} ms after Save`);
       }
 
       // Screenshots of the settings page (en light here; zh light / dark below).
@@ -497,20 +363,20 @@ async function main() {
     {
       // Keyed by `${state}.${detail}`; a bare state string reads as its base sentence.
       const zhStrata = {
-        absent: '未安装 · 安装后显示每个会话的上下文用量', 'installed.old': '已安装 · 上下文用量等 Strata 更新后自动显示', 'linked.v1': '已联动 · 看板显示每个会话的上下文用量',
-        'linked.v2': '已联动 · 看板显示每个会话的上下文用量，快到折叠线时提醒写交接', 'installed.new': '已安装 · 这版 Slate 读不了新版 Strata，更新 Slate 后自动显示', 'installed.error': '已安装 · 暂时读不到 Strata，下次刷新再试',
+        absent: '未安装 · 安装后上下文偏满时会提醒，进度回顾里有折叠摘要', 'installed.old': '已安装 · Strata 更新后提醒上下文偏满，并显示折叠摘要', 'linked.v1': '已联动 · 上下文偏满时提醒开新对话，进度回顾里有折叠摘要',
+        'linked.v2': '已联动 · 上下文偏满时提醒开新对话，进度回顾里有折叠摘要', 'installed.new': '已安装 · 这版 Slate 读不了新版 Strata，更新 Slate 后自动联动', 'installed.error': '已安装 · 暂时读不到 Strata，下次刷新再试',
       };
       const zhMem0 = {
-        absent: '未安装 · 安装后显示项目背景', 'installed.old': '已安装 · 项目背景等 Mem0 更新后自动显示', 'linked.v1': '已联动 · 看板显示项目背景',
-        'installed.off': '已安装 · Mem0 关着或不是按项目分区的本地存储，不显示项目背景', 'installed.new': '已安装 · 这版 Slate 读不了新版 Mem0，更新 Slate 后自动显示', 'installed.error': '已安装 · 暂时读不到 Mem0，下次刷新再试',
+        absent: '未安装 · 安装后可把项目记忆写入全局记忆', 'installed.old': '已安装 · Mem0 更新后可把项目记忆写入全局记忆', 'linked.v1': '已联动 · 项目记忆可写入全局记忆，决定改了会通知 Mem0 核对旧条目',
+        'installed.off': '已安装 · Mem0 关着或不是按项目分区的本地存储，暂不联动', 'installed.new': '已安装 · 这版 Slate 读不了新版 Mem0，更新 Slate 后自动联动', 'installed.error': '已安装 · 暂时读不到 Mem0，下次刷新再试',
       };
       const enStrata = {
-        absent: "Not installed · install it to show each session's context usage", 'installed.old': 'Installed · context usage appears once Strata is updated', 'linked.v1': "Linked · the board shows each session's context usage",
-        'linked.v2': "Linked · the board shows each session's context usage, and sessions are reminded to write a hand-off before they fold", 'installed.new': "Installed · this Slate can't read the newer Strata; update Slate to show context usage", 'installed.error': 'Installed · Strata could not be read; it is checked again on the next refresh',
+        absent: 'Not installed · install it to get context warnings and fold summaries in Progress Recap', 'installed.old': 'Installed · context warnings and fold summaries start once Strata is updated', 'linked.v1': 'Linked · warns when the context is nearly full; fold summaries show in Progress Recap',
+        'linked.v2': 'Linked · warns when the context is nearly full; fold summaries show in Progress Recap', 'installed.new': "Installed · this Slate can't read the newer Strata; update Slate to link them", 'installed.error': 'Installed · Strata could not be read; it is checked again on the next refresh',
       };
       const enMem0 = {
-        absent: 'Not installed · install it to show the project background', 'installed.old': 'Installed · the project background appears once Mem0 is updated', 'linked.v1': 'Linked · the board shows the project background',
-        'installed.off': 'Installed · Mem0 is off or not on per-project local storage, so no project background', 'installed.new': "Installed · this Slate can't read the newer Mem0; update Slate to show the project background", 'installed.error': 'Installed · Mem0 could not be read; it is checked again on the next refresh',
+        absent: 'Not installed · install it to send project memory to global memory', 'installed.old': 'Installed · project memory can go to global memory once Mem0 is updated', 'linked.v1': 'Linked · project memory can go to global memory; changed decisions tell Mem0 to check old entries',
+        'installed.off': 'Installed · Mem0 is off or not on per-project local storage, so they are not linked', 'installed.new': "Installed · this Slate can't read the newer Mem0; update Slate to link them", 'installed.error': 'Installed · Mem0 could not be read; it is checked again on the next refresh',
       };
       const BASE = { absent: 'absent', installed: 'installed.old', linked: 'linked.v1' };
       const textKey = (f) => (typeof f === 'string' ? BASE[f] : f.state === 'absent' ? 'absent' : `${f.state}.${f.detail}`);
@@ -551,621 +417,81 @@ async function main() {
     for (const colorScheme of ['light', 'dark']) {
       const page = await newPage({ colorScheme, locale: 'zh', height: 2400 });
       const sp = await openSettings(page);
-      assert.match(await sp.innerText(), /^Slate\n+监控本机各工作区的会话状态与验证记录，按项目归并；发现问题时提醒正在工作的模型。/);
+      assert.match(await sp.innerText(), /^Slate\n+在底部栏显示各会话的状态；边聊边记把约定和待办写进项目记忆，开新对话时带上进度。/);
       if (colorScheme === 'dark') assert.equal(await page.evaluate(() => document.body.hasAttribute('data-ds-dark-theme')), true, 'host dark theme');
       await shootSettings(page, sp, join(SHOTS_DIR, `settings-zh-${colorScheme}.png`));
-      // 0.3.0 defaults remindEnabled to false: turn it on for level / custom / wake checks.
-      await sp.locator('[data-slate-remind]').getByRole('switch').first().click();
-      // User 2026-12-03: the three level lines and the Active-only waking block (draft only).
-      for (const level of ['restrained', 'active']) {
-        await sp.locator(`.slate-step[data-level=${level}]`).click();
-        await page.waitForFunction((l) => document.querySelector(`.slate-step[data-level=${l}]`)?.dataset.st === 'current', level);
-        await page.waitForTimeout(900);
-        assert.equal(await sp.locator('[data-slate-wake]').count(), level === 'active' ? 1 : 0, `zh ${level}: waking block only on Active`);
-        await shootSettings(page, sp, join(SHOTS_DIR, `settings-level-${level}-zh-${colorScheme}.png`), '[data-slate-remind]');
-      }
-      assert.equal(await sp.locator('[data-slate-wake-warn]').innerText(), '⚠ 积极档会在你不在时叫醒会话处理问题。会话会多跑很多轮，消耗明显更多的 token。');
-      assert.equal((await sp.locator('[data-slate-wake-spacing]').innerText()).replace(/\s+/g, ''), '第一次后隔分钟，之后每次多隔分钟，最长小时');
-      // User 2026-12-03: the wake count sits in the spacing group; the per-problem limit says where it goes.
-      assert.equal((await sp.locator('[data-slate-wake-max]').innerText()).replace(/\s+/g, ''), '同一会话最多叫醒次，你给它发消息后重新计');
-      await sp.locator('[data-slate-custom-toggle]').click();
-      assert.deepEqual(await sp.locator('[data-slate-custom] .slate-toggle-label').allInnerTexts(), ['测试未通过', '改后没重测', '没跑测试', '反复重试', '多个会话改同一文件', '测试又失败', '该勾清单了'], 'zh: eight kinds, failing first; hand-offs hidden without Strata v2');
-      assert.deepEqual((await sp.locator('[data-slate-custom] .slate-field > .slate-label').allInnerTexts()).slice(-1), ['同一问题提醒几次后，转给你']);
-      await shootSettings(page, sp, join(SHOTS_DIR, `settings-custom-zh-${colorScheme}.png`), '[data-slate-remind]');
-      await sp.locator('[data-slate-custom-toggle]').click();
-      await sp.locator('.slate-step[data-level=standard]').click();
-      await page.waitForFunction(() => document.querySelector('.slate-step[data-level=standard]')?.dataset.st === 'current');
-      await page.waitForTimeout(900);
-      assert.match(await sp.locator('[data-slate-level-line]').innerText(), /^标准（默认）：包括克制的全部。/);
-      await shootSettings(page, sp, join(SHOTS_DIR, `settings-level-standard-zh-${colorScheme}.png`), '[data-slate-remind]');
-      // The two M10 interactions confirmed by the user (2026-11-30, SPEC §4.9.4), in the draft
-      // only (nothing is saved): master switch off → the controls below dim and lock; level Off →
-      // the custom area keeps one line. REVIEW_SHOTS_DIR (optional) keeps a screenshot of each.
-      if (colorScheme === 'light') {
-        const dir = process.env.REVIEW_SHOTS_DIR || '';
-        if (dir) await mkdir(dir, { recursive: true });
-        const remind = sp.locator('[data-slate-remind]');
-        await remind.getByRole('switch').first().click();
-        await page.waitForTimeout(400);
-        assert.equal(await remind.getAttribute('data-off'), 'true', 'switch off: card marked off');
-        assert.equal(await sp.locator('.slate-steps').getAttribute('aria-disabled'), 'true', 'switch off: level bar locked');
-        if (dir) await shootSettings(page, sp, join(dir, 'review-1-remind-switch-off-zh-light.png'), '[data-slate-remind]');
-        await remind.getByRole('switch').first().click();
-        await page.waitForTimeout(300);
-        assert.notEqual(await sp.locator('.slate-steps').getAttribute('aria-disabled'), 'true', 'switch back on: bar editable');
-        await sp.locator('.slate-step[data-level=off]').click();
-        await page.waitForFunction(() => document.querySelector('.slate-step[data-level=off]')?.dataset.st === 'current');
-        await page.waitForTimeout(900);
-        const toggle = sp.locator('[data-slate-custom-toggle]');
-        if (await toggle.count()) await toggle.click().catch(() => {});
-        await page.waitForTimeout(400);
-        const custom = sp.locator('[data-slate-custom]');
-        assert.equal(await custom.getByRole('switch').count(), 0, 'level Off: no per-kind switches');
-        assert.equal((await custom.innerText()).trim(), '「关闭」档不提醒模型；选一个档后才能逐项调整。', 'level Off: the custom area keeps one line');
-        if (dir) await shootSettings(page, sp, join(dir, 'review-2-level-off-zh-light.png'), '[data-slate-remind]');
-        note('M10 confirmed interactions (2026-11-30): switch off dims and locks the card; Off leaves one line in Custom', dir || 'no screenshots');
-      }
+      assert.equal(await sp.locator('[data-slate-remind]').count(), 0, 'zh: no reminder card');
       await page.context().close();
     }
     note('settings page screenshots', 'settings-{en-light,zh-light,zh-dark}.png');
 
-    // Phase 2: verify the 3-state decision model settings card on the real Host (detected / none / forced_thinking).
+    // 边聊边记 card: the switch, the 决策模型 line for each source (custom → host decision → host default
+    // → none), and the rescan button that asks the Host again.
     {
-      const makeLearnSnap = (modelEnv) => snapshotWith((snap) => ({
-        ...snap,
-        learnSummary: {
-          ...(snap.learnSummary || {}),
-          model: modelEnv.activeModel || { provider: 'local-dummy', model: 'dummy-model' },
-          modelEnv,
-        },
-      }));
-      const states = [
-        {
-          name: 'detected',
-          env: {
-            mode: 'auto',
-            envState: 'detected',
-            activeSource: 'host-decision',
-            activeModel: { provider: 'host', model: 'decision-1', name: 'Decision 1' },
-            detectedDecision: { provider: 'host', model: 'decision-1', name: 'Decision 1' },
-            defaultModel: { provider: 'local-dummy', model: 'dummy-model', hasReasoning: false, lowestEffort: null, canDisableThinking: true, forcedThinking: false },
-            customDecision: { configured: false, baseUrl: '', model: '', hasApiKey: false, apiKeyKind: 'none' },
-          },
-        },
-        {
-          name: 'none',
-          env: {
-            mode: 'auto',
-            envState: 'none',
-            activeSource: 'host-default',
-            activeModel: { provider: 'local-dummy', model: 'dummy-model', name: 'dummy-model' },
-            detectedDecision: null,
-            defaultModel: { provider: 'local-dummy', model: 'dummy-model', hasReasoning: false, lowestEffort: null, canDisableThinking: true, forcedThinking: false },
-            customDecision: { configured: false, baseUrl: '', model: '', hasApiKey: false, apiKeyKind: 'none' },
-          },
-        },
-        {
-          name: 'forced_thinking',
-          env: {
-            mode: 'auto',
-            envState: 'forced_thinking',
-            activeSource: 'host-default',
-            activeModel: { provider: 'local-dummy', model: 'reasoner-only', name: 'reasoner-only' },
-            detectedDecision: null,
-            defaultModel: { provider: 'local-dummy', model: 'reasoner-only', hasReasoning: true, lowestEffort: 'low', canDisableThinking: false, forcedThinking: true },
-            customDecision: { configured: false, baseUrl: '', model: '', hasApiKey: false, apiKeyKind: 'none' },
-          },
-        },
+      const env = (activeSource, model) => ({
+        mode: activeSource === 'custom-decision' ? 'custom' : 'auto',
+        activeSource,
+        activeModel: model ? { provider: 'p', model, name: model } : null,
+        customDecision: { configured: activeSource === 'custom-decision', baseUrl: '', model: '', hasApiKey: false, apiKeyKind: 'none' },
+      });
+      const cases = [
+        ['custom', env('custom-decision', 'decision-mini'), '现在用：decision-mini'],
+        ['host', env('host-decision', 'decision-1'), '现在用：decision-1'],
+        ['default', env('host-default', 'chat-model'), '现在用：chat-model'],
+        ['none', env('none', null), '现在没有可用的模型'],
       ];
       const page = await newPage({ colorScheme: 'light', locale: 'zh', fakeSse: true, height: 2400 });
-      let currentEnv = states[0].env;
+      let rescans = 0;
       await page.route('**/api/dsh-slate/rpc', async (route) => {
         const body = JSON.parse(route.request().postData() || '{}');
-        if (body.endpoint === 'getLearnState') {
-          return route.fulfill({
-            json: {
-              ok: true,
-              value: {
-                summary: {
-                  model: currentEnv.activeModel,
-                  modelEnv: currentEnv,
-                  monthTokens: 0,
-                  monthlyCap: 2000000,
-                  appliedCount: 0,
-                  suggestionCount: 0,
-                  watchingCount: 0,
-                  bugCount: 0,
-                  running: false,
-                  lastRun: null,
-                },
-                runs: [],
-                bugs: [],
-              },
-            },
-          });
+        if (body.endpoint === 'detectDecisionModels') {
+          rescans += 1;
+          return route.fulfill({ json: { ok: true, value: { modelEnv: env('host-decision', 'decision-2') } } });
         }
         return route.continue();
       });
       const sp = await openSettings(page);
-      for (const st of states) {
-        currentEnv = st.env;
-        await page.evaluate((snap) => window.__slateEmit(snap), makeLearnSnap(st.env));
-        await page.waitForFunction(
-          (want) => document.querySelector('[data-slate-learn-model-box]')?.dataset.envState === want,
-          st.name,
-          { timeout: 10_000 },
-        );
-        if (st.name === 'detected') {
-          assert.equal(await sp.locator('[data-slate-learn-rec-banner]').count(), 1, 'detected: recommendation banner visible');
-          assert.equal(await sp.locator('[data-slate-learn-model-cards] [role=radio]').count(), 2, 'detected: two radio cards');
-          await sp.locator('[data-slate-learn-opt="default"]').click();
-          assert.equal(await sp.locator('[data-slate-learn-use-rec]').count(), 1, 'detected: switch-to-recommended button appears on default');
-          await sp.locator('[data-slate-learn-use-rec]').click();
-        } else if (st.name === 'none') {
-          assert.equal(await sp.locator('[data-slate-learn-ask-dsh]').count(), 1, 'none: Ask DSH button visible');
-          assert.equal(await sp.locator('[data-slate-learn-manual-toggle]').count(), 1, 'none: manual toggle visible');
-          await sp.locator('[data-slate-learn-manual-toggle]').click();
-          assert.equal(await sp.locator('[data-slate-learn-manual-form]').count(), 1, 'none: manual form opens');
-          await sp.locator('[data-slate-learn-manual-toggle]').click();
-        } else if (st.name === 'forced_thinking') {
-          assert.equal(await sp.locator('[data-slate-learn-forced-warn]').count(), 1, 'forced_thinking: warning banner visible');
-          assert.equal(await sp.locator('[data-slate-learn-ask-dsh]').count(), 1, 'forced_thinking: Ask DSH button visible');
-        }
+      const card = sp.locator('[data-slate-ledger]');
+      assert.equal(await card.locator('.slate-card-title').innerText(), '边聊边记');
+      assert.equal(await card.getByRole('switch', { name: '边聊边记' }).count(), 1, 'ledger: one switch');
+      assert.match(await card.innerText(), /决策模型\n+边聊边记用哪个模型判断约定和待办；不填就用默认模型。/);
+      for (const [kind, modelEnv, text] of cases) {
+        await page.evaluate((snap) => window.__slateEmit(snap), snapshotWith((snap) => ({ ...snap, decisionModel: { modelEnv } })));
+        await page.waitForFunction((want) => document.querySelector('[data-slate-decision-using]')?.dataset.slateDecisionUsing === want, kind, { timeout: 10_000 });
+        assert.ok((await card.locator('[data-slate-decision-using]').innerText()).startsWith(text), `using line (${kind})`);
       }
+      await card.locator('[data-slate-decision-rescan]').click();
+      await page.waitForFunction(() => document.querySelector('[data-slate-decision-using]')?.textContent.includes('decision-2'), null, { timeout: 5000 });
+      assert.equal(rescans, 1, 'rescan asks the Host once');
+      assert.equal(await card.locator('[data-slate-decision-test]').isDisabled(), true, 'test button needs an address and a model');
       await page.unroute('**/api/dsh-slate/rpc');
       await page.context().close();
-      note('Phase 2 decision model settings card: all 3 states (detected / none / forced_thinking) verified on real Host');
+      note('边聊边记 card: switch, 决策模型 line for custom / host / default / none, rescan');
     }
 
-    // ================================================================ Phase 2: Decision-model assist dialog E2E
-    // Verifies workspace selection, grouped model selection, confirm & send, copy fallback on error,
-    // and debounced focus / visibilitychange auto-recheck on the real Host.
-    {
-      const page = await newPage({ colorScheme: 'light', locale: 'en', fakeSse: true, height: 1200, deviceScaleFactor: 2 });
-      let assistSent = null;
-      let failAssist = false;
-      let detectCount = 0;
-      let detectReturnsFound = false;
-
-      await page.route('**/api/dsh-slate/rpc', async (route) => {
-        const { endpoint, payload } = JSON.parse(route.request().postData() || '{}');
-        if (endpoint === 'getLearnState') {
-          return route.fulfill({
-            json: {
-              ok: true,
-              value: {
-                summary: {
-                  model: { provider: 'deepseek', model: 'deepseek-chat' },
-                  modelEnv: {
-                    envState: 'none',
-                    activeSource: 'default',
-                    detectedDecision: null,
-                    defaultModel: { provider: 'deepseek', model: 'deepseek-chat', forcedThinking: false },
-                  },
-                  monthTokens: 0,
-                  monthlyCap: 2000000,
-                  appliedCount: 0,
-                  suggestionCount: 0,
-                  watchingCount: 0,
-                  bugCount: 0,
-                  lastRun: null,
-                  running: false,
-                },
-                runs: [],
-                bugs: [],
-              },
-            },
-          });
-        }
-        if (endpoint === 'prepareDecisionAssist') {
-          return route.fulfill({
-            json: {
-              ok: true,
-              value: {
-                canDispatch: true,
-                defaultWorkspaceId: 'ws-alpha',
-                workspaces: [
-                  { workspaceId: 'ws-alpha', title: 'demo-app', path: '/workspace/demo-app' },
-                  { workspaceId: 'ws-beta', title: 'docs-site', path: '/workspace/docs-site' },
-                ],
-                models: {
-                  defaultKey: 'deepseek/deepseek-chat',
-                  defaultModel: { provider: 'deepseek', model: 'deepseek-chat' },
-                  groups: [
-                    {
-                      id: 'deepseek',
-                      name: 'DeepSeek',
-                      models: [
-                        { id: 'deepseek-chat', name: 'DeepSeek Chat', provider: 'deepseek', value: 'deepseek/deepseek-chat' },
-                        { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', provider: 'deepseek', value: 'deepseek/deepseek-reasoner' },
-                      ],
-                    },
-                    {
-                      id: 'openai',
-                      name: 'OpenAI',
-                      models: [
-                        { id: 'gpt-4o-mini', name: 'GPT-4o mini', provider: 'openai', value: 'openai/gpt-4o-mini' },
-                      ],
-                    },
-                  ],
-                  options: [
-                    { value: 'deepseek/deepseek-chat', label: 'DeepSeek Chat', group: 'DeepSeek', groupId: 'deepseek', selection: { provider: 'deepseek', model: 'deepseek-chat' } },
-                    { value: 'deepseek/deepseek-reasoner', label: 'DeepSeek Reasoner', group: 'DeepSeek', groupId: 'deepseek', selection: { provider: 'deepseek', model: 'deepseek-reasoner' } },
-                    { value: 'openai/gpt-4o-mini', label: 'GPT-4o mini', group: 'OpenAI', groupId: 'openai', selection: { provider: 'openai', model: 'gpt-4o-mini' } },
-                  ],
-                },
-                prompt: 'Please help me configure a dedicated decision model in DSH (NEVER read raw API keys).',
-                title: 'Set up decision model',
-              },
-            },
-          });
-        }
-        if (endpoint === 'assistDecisionModelSetup') {
-          assistSent = payload;
-          if (failAssist) {
-            return route.fulfill({ json: { ok: false, error: { code: 'slate/dispatch-unavailable', message: 'gateway busy' } } });
-          }
-          return route.fulfill({ json: { ok: true, value: { sessionId: 'ses-assist-demo', renamed: true, workspaceId: payload?.workspaceId || 'ws-alpha', modelApplied: true } } });
-        }
-        if (endpoint === 'detectLearnModels') {
-          detectCount += 1;
-          return route.fulfill({
-            json: {
-              ok: true,
-              value: {
-                modelEnv: detectReturnsFound
-                  ? {
-                      envState: 'detected',
-                      activeSource: 'auto-decision',
-                      detectedDecision: { provider: 'openai', model: 'decision-1' },
-                      defaultModel: { provider: 'deepseek', model: 'deepseek-chat', forcedThinking: false },
-                    }
-                  : {
-                      envState: 'none',
-                      activeSource: 'default',
-                      detectedDecision: null,
-                      defaultModel: { provider: 'deepseek', model: 'deepseek-chat', forcedThinking: false },
-                    },
-              },
-            },
-          });
-        }
-        return route.continue();
-      });
-
-      const sp = await openSettings(page);
-      await page.evaluate((s) => window.__slateEmit(s), snapshotWith((s) => ({
-        ...s,
-        capabilities: { ...s.capabilities, learnLlm: true, dispatch: true },
-        learnSummary: {
-          model: { provider: 'deepseek', model: 'deepseek-chat' },
-          modelEnv: {
-            envState: 'none',
-            activeSource: 'default',
-            detectedDecision: null,
-            defaultModel: { provider: 'deepseek', model: 'deepseek-chat', forcedThinking: false },
-          },
-          monthTokens: 0,
-          monthlyCap: 2000000,
-          appliedCount: 0,
-          suggestionCount: 0,
-          watchingCount: 0,
-          bugCount: 0,
-          lastRun: null,
-          running: false,
-        },
-      })));
-
-      // 1. Failure fallback first: open dialog, verify workspace + grouped model + prompt preview,
-      // trigger error -> copy prompt button + error message appear; close dialog.
-      failAssist = true;
-      await sp.locator('[data-slate-learn-ask-dsh]').waitFor({ timeout: 5000 });
-      await sp.locator('[data-slate-learn-ask-dsh]').focus();
-      await sp.locator('[data-slate-learn-ask-dsh]').click();
-      const dlg = page.locator('[data-slate-assist-dialog]');
-      await dlg.waitFor({ state: 'visible', timeout: 5000 });
-      await page.waitForTimeout(80);
-      const assistPortalInfo = await page.evaluate(() => {
-        const bd = document.querySelector('[data-slate-assist-backdrop]');
-        const dialog = document.querySelector('[data-slate-assist-dialog]');
-        const r = bd?.getBoundingClientRect();
-        return {
-          inBody: bd?.parentElement === document.body,
-          lang: bd?.getAttribute('lang') || '',
-          vw: window.innerWidth,
-          vh: window.innerHeight,
-          w: r?.width ?? 0,
-          h: r?.height ?? 0,
-          focusedInside: Boolean(dialog?.contains(document.activeElement)),
-        };
-      });
-      assert.equal(assistPortalInfo.inBody, true, 'assist dialog portaled to document.body');
-      assert.ok(assistPortalInfo.lang.length > 0, 'assist dialog preserves lang attribute');
-      assert.ok(Math.abs(assistPortalInfo.w - assistPortalInfo.vw) <= 2 && Math.abs(assistPortalInfo.h - assistPortalInfo.vh) <= 2, 'assist backdrop covers full viewport');
-      assert.equal(assistPortalInfo.focusedInside, true, 'assist dialog moves focus inside on open');
-      await page.evaluate(() => {
-        const dialog = document.querySelector('[data-slate-assist-dialog]');
-        const focusables = [...dialog.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
-        focusables[focusables.length - 1]?.focus();
-      });
-      await page.keyboard.press('Tab');
-      assert.equal(await page.evaluate(() => {
-        const dialog = document.querySelector('[data-slate-assist-dialog]');
-        const focusables = [...dialog.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
-        return document.activeElement === focusables[0];
-      }), true, 'Tab from last assist control wraps to first');
-      await page.keyboard.press('Shift+Tab');
-      assert.equal(await page.evaluate(() => {
-        const dialog = document.querySelector('[data-slate-assist-dialog]');
-        const focusables = [...dialog.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])')];
-        return document.activeElement === focusables[focusables.length - 1];
-      }), true, 'Shift+Tab from first assist control wraps to last');
-      assert.equal(await dlg.locator('[data-slate-assist-workspace]').inputValue(), 'ws-alpha', 'default workspace selected');
-      assert.equal(await dlg.locator('[data-slate-assist-model]').inputValue(), 'deepseek/deepseek-chat', 'default model selected');
-      assert.equal(await dlg.locator('[data-slate-assist-model] optgroup').count(), 2, 'models grouped by provider');
-      assert.ok((await dlg.locator('[data-slate-assist-prompt]').innerText()).includes('NEVER read'), 'prompt preview visible');
-
-      await dlg.locator('[data-slate-assist-start]').click();
-      await dlg.locator('[data-slate-assist-copy]').waitFor({ state: 'visible', timeout: 5000 });
-      assert.ok((await dlg.locator('[data-slate-assist-error]').innerText()).includes('gateway busy'), 'error message shown');
-      await page.keyboard.press('Escape');
-      await dlg.waitFor({ state: 'hidden', timeout: 5000 });
-      await page.waitForTimeout(80);
-      assert.equal(await page.evaluate(() => document.activeElement?.getAttribute('data-slate-learn-ask-dsh')), 'true', 'closing assist dialog restores focus to trigger');
-
-      // 2. Success flow: pick 2nd workspace & non-default model, confirm & send.
-      failAssist = false;
-      await sp.locator('[data-slate-learn-ask-dsh]').click();
-      await dlg.waitFor({ state: 'visible', timeout: 5000 });
-      await dlg.locator('[data-slate-assist-workspace]').selectOption('ws-beta');
-      await dlg.locator('[data-slate-assist-model]').selectOption('openai/gpt-4o-mini');
-      await dlg.locator('[data-slate-assist-start]').click();
-      await dlg.waitFor({ state: 'hidden', timeout: 5000 });
-      assert.equal(assistSent?.workspaceId, 'ws-beta', 'selected workspace forwarded');
-      assert.deepEqual(assistSent?.model, { provider: 'openai', model: 'gpt-4o-mini' }, 'selected model forwarded');
-
-      // 3. Return to Settings (reopen if openSession closed it) and verify focus / visibilitychange auto-recheck
-      // (deduped to 1 call & updates envState to detected).
-      const sp2 = (await sp.isVisible().catch(() => false)) ? sp : await openSettings(page);
-      detectCount = 0;
-      detectReturnsFound = true;
-      await page.evaluate(() => {
-        window.dispatchEvent(new Event('focus'));
-        document.dispatchEvent(new Event('visibilitychange'));
-      });
-      await sp2.locator('[data-slate-learn-env="detected"]').waitFor({ state: 'visible', timeout: 5000 });
-      assert.equal(detectCount, 1, 'focus + visibilitychange debounced/deduped to 1 detectLearnModels call');
-
-      await page.unroute('**/api/dsh-slate/rpc');
-      await page.context().close();
-      note('Phase 2 assist dialog E2E: workspace/model selection, error copy fallback, and focus auto-recheck verified on real Host');
-    }
-    // README_SHOTS_DIR (optional): the reminder card with the level bar + 0.2.7 Rule learning card
-    // (3-state decision model + v2 plain-language rules + assist dialog), zh / en × light / dark.
+    // README_SHOTS_DIR (optional): the settings page shots, zh / en × light / dark.
     if (process.env.README_SHOTS_DIR) {
       const dir = process.env.README_SHOTS_DIR;
       await mkdir(dir, { recursive: true });
-      for (const locale of ['zh', 'en']) {
-        for (const colorScheme of ['light', 'dark']) {
-          const page = await newPage({ colorScheme, locale, height: 2400, deviceScaleFactor: 2 });
-          const sp = await openSettings(page);
-          await shootSettings(page, sp, join(dir, `settings-strength-${locale}-${colorScheme}.png`), '[data-slate-remind]');
-          await page.context().close();
-        }
-      }
-      // Rule learning card (decision model detected + v2 plain-language "What Slate learned" + expanded tech detail).
+      // 边聊边记 card with the 决策模型 line (zh / en × light / dark).
       for (const locale of ['zh', 'en']) {
         for (const colorScheme of ['light', 'dark']) {
           const page = await newPage({ colorScheme, locale, fakeSse: true, height: 2400, deviceScaleFactor: 2 });
-          const detectedEnv = {
-            envState: 'detected',
-            activeSource: 'auto-decision',
-            detectedDecision: { provider: 'openai', model: 'decision-1' },
-            defaultModel: { provider: 'deepseek', model: 'deepseek-chat', forcedThinking: false },
-          };
-          const learnSummary = {
-            model: { provider: 'deepseek', model: 'deepseek-chat' },
-            modelEnv: detectedEnv,
-            monthTokens: 0,
-            monthlyCap: 2000000,
-            appliedCount: 1,
-            suggestionCount: 1,
-            watchingCount: 1,
-            bugCount: 0,
-            lastRun: {
-              at: Date.UTC(2026, 11, 10, 10, 15, 0),
-              engine: 'decision',
-              durationMs: 800,
-              classifications: 14,
-            },
-            running: false,
-          };
-          await page.route('**/api/dsh-slate/rpc', async (route) => {
-            const { endpoint } = JSON.parse(route.request().postData() || '{}');
-            if (endpoint === 'getLearnState') {
-              return route.fulfill({ json: { ok: true, value: { summary: learnSummary, runs: [], bugs: [] } } });
-            }
-            if (endpoint === 'getRules') {
-              return route.fulfill({
-                json: {
-                  ok: true,
-                  value: {
-                    projectId: 'p5c0e7a91b2d34f60',
-                    version: 2,
-                    fileError: false,
-                    rules: [
-                      {
-                        id: 'l.demo01',
-                        scope: 'project',
-                        projectId: 'p5c0e7a91b2d34f60',
-                        projectName: 'demo-app',
-                        type: 'pathClass',
-                        match: { glob: ['reports/**/*.pdf'] },
-                        effect: { class: 'doc' },
-                        source: {
-                          kind: 'learned',
-                          reason: locale === 'zh' ? '你连续 3 次标记“文档报告不需要跑测试”' : 'Marked as non-code docs 3 times',
-                        },
-                        enabled: true,
-                      },
-                    ],
-                    suggestions: [
-                      {
-                        id: 'cand.demo01',
-                        projectId: 'p5c0e7a91b2d34f60',
-                        projectName: 'docs-site',
-                        status: 'suggestion',
-                        confidence: 0.78,
-                        reason: locale === 'zh' ? '最近 5 次改动都是 Markdown 与素材，无测试脚本' : 'Last 5 edits were Markdown and assets with no test suite',
-                        rule: { type: 'projectMode', match: { project: true }, effect: { mode: 'general' } },
-                      },
-                    ],
-                    watching: [{ id: 'w.demo01' }],
-                    bugs: [],
-                  },
-                },
-              });
-            }
-            return route.continue();
-          });
           const sp = await openSettings(page);
           await page.evaluate((s) => window.__slateEmit(s), snapshotWith((s) => ({
             ...s,
-            settings: {
-              ...s.settings,
-              learn: { enabled: false, modelMode: 'auto', frequency: 'daily', onSessionEnd: false, disableApplied: false, runInputCap: 60000, runOutputCap: 16000, monthlyCap: 2000000 },
+            decisionModel: {
+              modelEnv: {
+                mode: 'auto',
+                activeSource: 'host-decision',
+                activeModel: { provider: 'openai', model: 'decision-1', name: 'decision-1' },
+                customDecision: { configured: false, baseUrl: '', model: '', hasApiKey: false, apiKeyKind: 'none' },
+              },
             },
-            capabilities: { ...s.capabilities, learnLlm: true, mem0ExcludesSlate: true },
-            learnSummary,
           })));
-          await sp.locator('[data-slate-learn-env="detected"]').waitFor({ timeout: 5000 });
-          await sp.locator('[data-slate-learned-toggle]').click();
-          await sp.locator('[data-slate-learned] .slate-learn-item').first().waitFor({ state: 'visible', timeout: 5000 });
-          // Expand the first item's collapsible tech detail so the shot demonstrates v2 plain-language + tech detail.
-          const detailBtn = sp.locator('[data-slate-learn-detail-toggle]').first();
-          if (await detailBtn.count()) await detailBtn.click();
+          await page.waitForFunction(() => document.querySelector('[data-slate-decision-using]')?.dataset.slateDecisionUsing === 'host', null, { timeout: 5000 });
           await page.waitForTimeout(300);
-          await shootSettings(page, sp, join(dir, `settings-learn-${locale}-${colorScheme}.png`), '[data-slate-learn]');
-          await page.context().close();
-        }
-      }
-      // Decision-model assist dialog shot (zh / en × light / dark): workspace + grouped model + prompt preview.
-      for (const locale of ['zh', 'en']) {
-        for (const colorScheme of ['light', 'dark']) {
-          const page = await newPage({ colorScheme, locale, fakeSse: true, height: 900, deviceScaleFactor: 2 });
-          const noneEnv = {
-            envState: 'none',
-            activeSource: 'default',
-            detectedDecision: null,
-            defaultModel: { provider: 'deepseek', model: 'deepseek-chat', forcedThinking: false },
-          };
-          const assistSummary = {
-            model: { provider: 'deepseek', model: 'deepseek-chat' },
-            modelEnv: noneEnv,
-            monthTokens: 0,
-            monthlyCap: 2000000,
-            appliedCount: 0,
-            suggestionCount: 0,
-            watchingCount: 0,
-            bugCount: 0,
-            lastRun: null,
-            running: false,
-          };
-          const demoPrompt = locale === 'en'
-            ? [
-                'Please help me configure a dedicated decision model (for fast closed-set classification) in DSH so DSH-Slate rule learning can auto-detect and use it.',
-                '',
-                'Guidelines:',
-                '1. Check what OpenAI-compatible decision model providers or model entries are currently registered in DSH (read-only check; NEVER read, print, or echo any raw API key or secret value).',
-                '2. Guide me step-by-step to add a decision model entry and reference my API key via a DSH credential or environment variable name.',
-                '3. Once configured, let me know so I can return to DSH-Slate settings and click "Re-detect".',
-              ].join('\n')
-            : [
-                '请帮我在 DSH 中接入一个决策模型（用于毫秒级闭合分类），让 DSH-Slate 的「规则学习」能够自动感知并启用它。',
-                '',
-                '要求：',
-                '1. 先帮我检查当前 DSH 里已有哪些模型配置方向（严格遵守安全边界：绝不读取、打印或要求我发送任何 API Key / 密钥原文）。',
-                '2. 一步步引导我添加一个 OpenAI 兼容的决策模型配置，并通过环境变量名 / DSH 本地凭证库引用密钥。',
-                '3. 配好后告诉我，我回到 DSH-Slate 设置页点「重新检测」即可自动识别并切换。',
-              ].join('\n');
-          await page.route('**/api/dsh-slate/rpc', async (route) => {
-            const { endpoint } = JSON.parse(route.request().postData() || '{}');
-            if (endpoint === 'getLearnState') {
-              return route.fulfill({ json: { ok: true, value: { summary: assistSummary, runs: [], bugs: [] } } });
-            }
-            if (endpoint === 'prepareDecisionAssist') {
-              return route.fulfill({
-                json: {
-                  ok: true,
-                  value: {
-                    canDispatch: true,
-                    defaultWorkspaceId: 'ws-demo',
-                    workspaces: [
-                      { workspaceId: 'ws-demo', title: 'demo-app', path: '/workspace/demo-app' },
-                      { workspaceId: 'ws-docs', title: 'docs-site', path: '/workspace/docs-site' },
-                    ],
-                    models: {
-                      defaultKey: 'deepseek/deepseek-chat',
-                      defaultModel: { provider: 'deepseek', model: 'deepseek-chat' },
-                      groups: [
-                        {
-                          id: 'deepseek',
-                          name: 'DeepSeek',
-                          models: [
-                            { id: 'deepseek-chat', name: 'DeepSeek Chat', provider: 'deepseek', value: 'deepseek/deepseek-chat' },
-                            { id: 'deepseek-reasoner', name: 'DeepSeek Reasoner', provider: 'deepseek', value: 'deepseek/deepseek-reasoner' },
-                          ],
-                        },
-                        {
-                          id: 'openai',
-                          name: 'OpenAI',
-                          models: [
-                            { id: 'gpt-4o-mini', name: 'GPT-4o mini', provider: 'openai', value: 'openai/gpt-4o-mini' },
-                          ],
-                        },
-                      ],
-                      options: [
-                        { value: 'deepseek/deepseek-chat', label: 'DeepSeek Chat', group: 'DeepSeek', groupId: 'deepseek', selection: { provider: 'deepseek', model: 'deepseek-chat' } },
-                        { value: 'deepseek/deepseek-reasoner', label: 'DeepSeek Reasoner', group: 'DeepSeek', groupId: 'deepseek', selection: { provider: 'deepseek', model: 'deepseek-reasoner' } },
-                        { value: 'openai/gpt-4o-mini', label: 'GPT-4o mini', group: 'OpenAI', groupId: 'openai', selection: { provider: 'openai', model: 'gpt-4o-mini' } },
-                      ],
-                    },
-                    prompt: demoPrompt,
-                    title: locale === 'en' ? 'Set up decision model' : '配置决策模型',
-                  },
-                },
-              });
-            }
-            return route.continue();
-          });
-          const sp = await openSettings(page);
-          await page.evaluate((s) => window.__slateEmit(s), snapshotWith((s) => ({
-            ...s,
-            settings: {
-              ...s.settings,
-              learn: { enabled: false, modelMode: 'auto', frequency: 'daily', onSessionEnd: false, disableApplied: false, runInputCap: 60000, runOutputCap: 16000, monthlyCap: 2000000 },
-            },
-            capabilities: { ...s.capabilities, learnLlm: true, dispatch: true, mem0ExcludesSlate: true },
-            learnSummary: assistSummary,
-          })));
-          await sp.locator('[data-slate-learn-ask-dsh]').waitFor({ timeout: 5000 });
-          await sp.locator('[data-slate-learn-ask-dsh]').click();
-          const dlg = page.locator('[data-slate-assist-dialog]');
-          await dlg.waitFor({ state: 'visible', timeout: 5000 });
-          await page.waitForTimeout(300);
-          const box = await dlg.boundingBox();
-          assert.ok(box && box.width > 100 && box.height > 100, 'assist dialog bounding box');
-          const pad = 28;
-          const vp = page.viewportSize() || { width: 1280, height: 900 };
-          await page.screenshot({
-            path: join(dir, `settings-learn-assist-${locale}-${colorScheme}.png`),
-            clip: {
-              x: Math.max(0, box.x - pad),
-              y: Math.max(0, box.y - pad),
-              width: Math.min(vp.width - Math.max(0, box.x - pad), box.width + pad * 2),
-              height: Math.min(vp.height - Math.max(0, box.y - pad), box.height + pad * 2),
-            },
-          });
+          await shootSettings(page, sp, join(dir, `settings-ledger-${locale}-${colorScheme}.png`), '[data-slate-ledger]');
           await page.context().close();
         }
       }
@@ -1216,257 +542,6 @@ async function main() {
         }
       }
       note('README settings shots', dir);
-    }
-
-    // ================================================================ AC-18: DSH_SLATE_REMINDERS override (UI half)
-    // The Host half (reading the variable into settings.remind.envOverride) is M8's; here the page
-    // gets a snapshot that carries it and must show the bar read-only with the note.
-    {
-      const page = await newPage({ fakeSse: true, height: 2400 });
-      const sp = await openSettings(page);
-      await page.evaluate((s) => window.__slateEmit(s), snapshotWith((s) => s, { remind: { enabled: false, level: 'off', custom: false, envOverride: 'off' } }));
-      await sp.locator('[data-slate-env]').waitFor({ timeout: 5000 });
-      assert.equal(await sp.locator('[data-slate-env]').innerText(), 'Overridden by the DSH_SLATE_REMINDERS environment variable');
-      assert.equal(await sp.locator('.slate-steps').getAttribute('data-slate-level'), 'off');
-      assert.equal(await sp.locator('.slate-steps').getAttribute('aria-disabled'), 'true');
-      assert.equal(await sp.locator('.slate-step:not([disabled])').count(), 0, 'all stops read-only');
-      assert.match(await sp.locator('[data-slate-level-line]').innerText(), /^Off: /);
-      await shootSettings(page, sp, join(SHOTS_DIR, 'settings-env-override-en-light.png'), '[data-slate-remind]');
-      await page.context().close();
-      note('AC-18 env override: bar read-only at the forced level, note shown');
-    }
-
-    // ================================================================ M11: reminder hooks not loaded (capabilities.remind false)
-    // The card stays editable; one grey line under the level bar says the change applies after a restart.
-    {
-      const page = await newPage({ fakeSse: true, height: 2400 });
-      const sp = await openSettings(page);
-      await sp.locator('[data-slate-remind]').getByRole('switch').first().click();
-      assert.equal(await sp.locator('[data-slate-remind-unloaded]').count(), 0, 'hooks loaded: no note');
-      await page.evaluate((s) => window.__slateEmit(s), snapshotWith((s) => ({ ...s, capabilities: { ...s.capabilities, remind: false } })));
-      const line = sp.locator('[data-slate-remind] [data-slate-remind-unloaded]');
-      await line.waitFor({ timeout: 5000 });
-      assert.equal(await line.innerText(), 'Reminders are not loaded; changes take effect after DSH restarts.');
-      const below = await page.evaluate(() => {
-        const bar = document.querySelector('[data-slate-remind] .slate-steps').getBoundingClientRect();
-        const note = document.querySelector('[data-slate-remind-unloaded]').getBoundingClientRect();
-        return note.top >= bar.bottom;
-      });
-      assert.equal(below, true, 'the note sits under the level bar');
-      assert.notEqual(await sp.locator('.slate-steps').getAttribute('aria-disabled'), 'true', 'the bar stays editable');
-      assert.ok((await sp.locator('.slate-step:not([disabled])').count()) > 0, 'stops stay clickable');
-      await shootSettings(page, sp, join(SHOTS_DIR, 'settings-remind-unloaded-en-light.png'), '[data-slate-remind]');
-      await page.context().close();
-      note('M11: capabilities.remind false → editable card with the "not loaded" note');
-    }
-
-    // ================================================================ Learn UI: i18n errorCode + learned-only scope + 16k default cap
-    {
-      const page = await newPage({ fakeSse: true, locale: 'zh', height: 2400 });
-      let rulesFixture = [
-        { id: 'r.user00000001', scope: 'project', projectId: 'p5c0e7a91b2d34f60', enabled: true, type: 'pathClass', match: { glob: ['docs/**'] }, effect: { class: 'non-code' }, source: { kind: 'user' } },
-        { id: 'r.repo00000001', scope: 'project', projectId: 'p5c0e7a91b2d34f60', enabled: true, type: 'pathClass', match: { glob: ['notes/**'] }, effect: { class: 'non-code' }, source: { kind: 'repo' } },
-      ];
-      let learnCallIndex = 0;
-      let suggestionsFixture = [];
-      await page.route('**/api/dsh-slate/rpc', async (route) => {
-        const body = route.request().postDataJSON?.() || {};
-        if (body.endpoint === 'getLearnState') {
-          return route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify({
-              ok: true,
-              value: {
-                summary: {
-                  model: { provider: 'mock', model: 'reasoning-model' },
-                  monthTokens: 9747,
-                  monthlyCap: 2000000,
-                  appliedCount: 0,
-                  suggestionCount: suggestionsFixture.length,
-                  watchingCount: 0,
-                  bugCount: 0,
-                  lastRun: { runId: 'run-1', at: new Date().toISOString(), status: 'error', inputTokens: 9747, outputTokens: 4000, errorCode: 'MAX_TOKENS', error: 'model answer was cut off (max tokens)' },
-                  running: false,
-                },
-                runs: [],
-                bugs: [],
-              },
-            }),
-          });
-        }
-        if (body.endpoint === 'getRules') {
-          return route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify({
-              ok: true,
-              value: { rules: rulesFixture, suggestions: suggestionsFixture, watching: [], bugs: [] },
-            }),
-          });
-        }
-        if (body.endpoint === 'learnNow') {
-          learnCallIndex += 1;
-          if (learnCallIndex === 1) {
-            return route.fulfill({
-              status: 200,
-              contentType: 'application/json',
-              body: JSON.stringify({
-                ok: true,
-                value: {
-                  runId: 'run-max',
-                  status: 'error',
-                  applied: 0,
-                  suggestions: 0,
-                  watching: 0,
-                  batchesDone: 0,
-                  inputTokens: 9747,
-                  outputTokens: 4000,
-                  errorCode: 'MAX_TOKENS',
-                  error: 'model answer was cut off (max tokens)',
-                },
-              }),
-            });
-          }
-          return route.fulfill({
-            status: 200,
-            contentType: 'application/json',
-            body: JSON.stringify({
-              ok: true,
-              value: {
-                runId: 'run-partial',
-                status: 'budget-cap',
-                applied: 1,
-                suggestions: 1,
-                watching: 0,
-                batchesDone: 1,
-                inputTokens: 4200,
-                outputTokens: 13000,
-                errorCode: 'TOKEN_CAP',
-                error: 'token-cap-reached',
-              },
-            }),
-          });
-        }
-        return route.continue();
-      });
-
-      const sp = await openSettings(page);
-      await page.evaluate((s) => window.__slateEmit(s), snapshotWith((s) => ({
-        ...s,
-        settings: {
-          ...s.settings,
-          learn: { enabled: true, frequency: 'daily', onSessionEnd: false, disableApplied: false, runInputCap: 60000, runOutputCap: 16000, monthlyCap: 2000000 },
-        },
-        capabilities: { ...s.capabilities, learnLlm: true, mem0ExcludesSlate: true },
-        learnSummary: {
-          model: { provider: 'mock', model: 'reasoning-model' },
-          monthTokens: 9747,
-          monthlyCap: 2000000,
-          appliedCount: 0,
-          suggestionCount: 0,
-          watchingCount: 0,
-          bugCount: 0,
-          lastRun: null,
-          running: false,
-        },
-      })));
-
-      const learnCard = sp.locator('[data-slate-learn]');
-      await learnCard.locator('[data-slate-learn-model]').waitFor({ timeout: 5000 });
-      const cardText = await learnCard.innerText();
-      assert.match(cardText, /16k\s*输出/, 'default output cap shows 16k');
-      assert.match(cardText, /已记住\s*0/, 'manual/repo rules do not inflate 已记住 count');
-
-      // 1. Trigger learnNow -> MAX_TOKENS shows localized Chinese copy, never raw English
-      await learnCard.locator('[data-slate-learn-run]').click();
-      const errAlert = learnCard.locator('.slate-error[role="alert"]');
-      await errAlert.waitFor({ state: 'visible', timeout: 5000 });
-      const errText = await errAlert.innerText();
-      assert.match(errText, /深度思考|推理模型/, `MAX_TOKENS must show Chinese reasoning hint (got: ${errText})`);
-      assert.doesNotMatch(errText, /model answer was cut off/i, 'must not expose raw English error text');
-
-      // 1b. Second learnNow -> partial completion (batchesDone >= 1 + budget-cap) shows neutral/ok copy, NOT red error
-      await learnCard.locator('[data-slate-learn-run]').click();
-      const partialStatus = learnCard.locator('.slate-ok[role="status"]');
-      await partialStatus.waitFor({ state: 'visible', timeout: 5000 });
-      const partialText = await partialStatus.innerText();
-      assert.match(partialText, /已整理部分内容/, `partial budget-cap must show neutral partial copy (got: ${partialText})`);
-      assert.doesNotMatch(partialText, /整理未完成/, 'partial budget-cap must not show failure copy');
-
-      // 2. Expand 「Slate 学到了什么」 with only manual/repo rules -> empty state, 0 items
-      await learnCard.locator('[data-slate-learned-toggle]').click();
-      const learnedBody = learnCard.locator('[data-slate-learned]');
-      await learnedBody.waitFor({ state: 'visible', timeout: 5000 });
-      await learnedBody.getByText('还没有学到的规则').waitFor({ state: 'visible', timeout: 5000 });
-      assert.equal(await learnedBody.locator('.slate-learn-item').count(), 0, 'manual/repo rules must not appear in learned list');
-
-      // 3. Add learned project rule, global rule, and project suggestion -> scope badges, human-friendly text, and reasons render
-      rulesFixture = [
-        ...rulesFixture,
-        {
-          id: 'r.lrn000000001',
-          scope: 'project',
-          projectId: 'p5c0e7a91b2d34f60',
-          projectName: 'DemoRepo',
-          enabled: true,
-          type: 'pathClass',
-          match: { glob: ['scripts/tmp/**'] },
-          effect: { class: 'ignore' },
-          note: '临时脚本目录无需触发代码测试提醒',
-          source: { kind: 'learned', reason: '临时脚本目录无需触发代码测试提醒' },
-        },
-        {
-          id: 'r.lrn000000002',
-          scope: 'global',
-          projectId: null,
-          projectName: null,
-          enabled: true,
-          type: 'probeCommand',
-          match: { exe: 'custom-probe' },
-          effect: { probe: true },
-          note: '只读探测工具失败不影响代码验证',
-          source: { kind: 'learned', reason: '只读探测工具失败不影响代码验证' },
-        },
-      ];
-      suggestionsFixture = [
-        {
-          id: 'cand-demo001',
-          scope: 'project',
-          projectId: 'p5c0e7a91b2d34f60',
-          projectName: 'DemoRepo',
-          status: 'suggestion',
-          reason: '该项目为文档整理仓库',
-          rule: { type: 'projectMode', match: { project: true }, effect: { mode: 'general' } },
-        },
-      ];
-      await learnCard.locator('[data-slate-learned-toggle]').click();
-      await learnedBody.waitFor({ state: 'hidden', timeout: 5000 });
-      await learnCard.locator('[data-slate-learned-toggle]').click();
-      await learnedBody.locator('.slate-learn-item').first().waitFor({ state: 'visible', timeout: 5000 });
-      assert.equal(await learnedBody.locator('.slate-learn-item').count(), 3, '2 learned rules + 1 suggestion render, manual/repo filtered out');
-      const learnedText = await learnedBody.innerText();
-      assert.match(learnedText, /需要你点一下确认/, 'v2 confirmation section title');
-      assert.match(learnedText, /好的，记住/, 'v2 remember button');
-      assert.match(learnedText, /不用/, 'v2 skip button');
-      assert.match(learnedText, /在 DemoRepo 里改 scripts\/tmp 文件夹时，别再提醒我“没跑测试”/, 'v2 zero-jargon pathClass headline');
-      assert.match(learnedText, /把 DemoRepo 当作通用任务项目，关闭“改代码后提醒跑测试”/, 'v2 zero-jargon projectMode headline');
-      assert.match(learnedText, /在所有项目里运行 custom-probe 只当查看信息，失败不报错/, 'v2 zero-jargon global probe headline');
-      assert.match(learnedText, /临时脚本目录无需触发代码测试提醒/, 'learned rule reason renders');
-      assert.match(learnedText, /该项目为文档整理仓库/, 'suggestion reason renders');
-      assert.equal(await learnedBody.locator('[data-slate-learn-detail]').count(), 0, 'technical details collapsed by default');
-      assert.doesNotMatch(learnedText, /scripts\/tmp\/\*\*/, 'raw glob hidden until technical details expanded');
-
-      // Expand technical details on the project pathClass rule -> reveals scope & underlying rule expression
-      await learnedBody.locator('[data-slate-learn-detail-toggle]').nth(1).click();
-      const techDetail = learnedBody.locator('[data-slate-learn-detail]').first();
-      await techDetail.waitFor({ state: 'visible', timeout: 5000 });
-      const techText = await techDetail.innerText();
-      assert.match(techText, /DemoRepo/, 'tech detail shows project scope');
-      assert.match(techText, /pathClass\(scripts\/tmp\/\*\*\) → ignore/, 'tech detail shows underlying rule expression');
-
-      await page.context().close();
-      note('Learn UI: 16k default cap, MAX_TOKENS zh i18n copy, partial budget-cap neutral notice, v2 plain-language copy, collapsible tech details, and learned-only list scope verified');
     }
 
     // ================================================================ Dock (fixture-driven)
@@ -1573,7 +648,7 @@ async function main() {
       // dockDetails on: always the full sentence.
       await emit(snapshotWith((s) => s, { dockDetails: true }));
       await page.waitForFunction(() => document.querySelector('.slate-dock')?.dataset.details === 'true');
-      assert.equal(await page.locator('.slate-dock-text').innerText(), 'Slate · 6 sessions need you', 'five attention states + the escalated session (M8 fixture)');
+      assert.equal(await page.locator('.slate-dock-text').innerText(), 'Slate · 5 sessions need you', 'five attention states in the fixture');
       note('AC-17 dockDetails on: the full sentence stays');
 
       // dockEnabled off: nothing rendered.
@@ -1588,7 +663,6 @@ async function main() {
         const clean = noRed(s);
         for (const sess of clean.sessions) {
           if (['approval', 'question', 'interrupted'].includes(sess.state)) sess.state = 'idle';
-          sess.escalated = false;
         }
         return { ...clean, m1Attention: { pendingEdits: 2, conflicts: 0, unsyncedBackfills: 0, total: 2 } };
       }));
@@ -1600,34 +674,6 @@ async function main() {
       await page.keyboard.press('Escape');
       await page.locator('[data-slate-overlay]').waitFor({ state: 'detached', timeout: 5000 });
       note('v3 overlay smoke: m1Attention red dot, dock click opens 3-section ledger, Escape closes, no right sidebar tab');
-
-      // 0.2.2 (user 2026-12-05, E2): a failing Slate still handles (`failingOwned`, not escalated)
-      // is neither red nor counted; one that came straight to you is. Only the failing session
-      // needs you besides the stopped and escalated ones, so the short line shows it directly.
-      {
-        const onlyFailing = (owned) => snapshotWith((s) => setSession(setSession(setSession(setSession(s, 'ses_fx01error', { state: 'idle' }), 'ses_fx02approval', { state: 'idle' }), 'ses_fx03question', { state: 'idle' }), 'ses_fx04failing', { state: 'failing', failingOwned: owned, escalated: false }));
-        const red = await page.evaluate(() => {
-          const el = document.createElement('span');
-          el.style.color = 'var(--dsw-alias-state-error-primary)';
-          document.querySelector('.slate-dock').appendChild(el);
-          const c = getComputedStyle(el).color;
-          el.remove();
-          return c;
-        });
-        const glyphColor = () => page.evaluate(() => getComputedStyle(document.querySelector('.slate-glyph')).color);
-        await emit(onlyFailing(false));
-        await page.waitForFunction(() => document.querySelector('.slate-dock-text')?.textContent === '1 failing');
-        await page.waitForTimeout(700);
-        assert.equal(await glyphColor(), red, 'failing straight to you: red');
-        await emit(onlyFailing(true));
-        await page.waitForFunction(() => !/failing/i.test(document.querySelector('.slate-dock-text')?.textContent || ''));
-        await page.waitForTimeout(700);
-        assert.notEqual(await glyphColor(), red, 'failing Slate still handles: not red');
-        assert.equal(await label(), '1 stopped', 'not counted: the next kind shows');
-        note('0.2.2 E2: a failing Slate still handles is not red and not counted in the Dock; one that came straight to you is red');
-        await emit(snapshotWith());
-        await page.waitForFunction(() => document.querySelector('.slate-dock-text')?.textContent === '1 error');
-      }
 
       // Two failed fetches → unavailable.
       await page.route('**/api/dsh-slate/rpc', (route) => route.fulfill({ status: 500, body: 'down' }));
@@ -1660,8 +706,8 @@ async function main() {
     ]) {
       await dockMotionStates(newPage, variant);
     }
-    note('M10 states', 'ready / running / error / cleared / waiting / unanswered / done (+ red during the flash) / unavailable, in light, dark and reduced motion (both themes)');
-    // README_SHOTS_DIR (optional): the seven dock states, zh / en × light / dark.
+    note('M10 states', 'ready / running / error / cleared / waiting / done (+ red during the flash) / unavailable, in light, dark and reduced motion (both themes)');
+    // README_SHOTS_DIR (optional): the six dock states, zh / en × light / dark.
     if (process.env.README_SHOTS_DIR) {
       for (const locale of ['zh', 'en']) for (const colorScheme of ['light', 'dark']) await dockReadmeStates(newPage, { colorScheme, locale, dir: process.env.README_SHOTS_DIR });
       note('README dock shots', process.env.README_SHOTS_DIR);
@@ -1803,7 +849,7 @@ async function dockMotionStates(newPage, { colorScheme, reducedMotion, tag }) {
   await page.locator('.slate-dock').waitFor({ timeout: 20_000 });
   const emit = (snap) => page.evaluate((s) => window.__slateEmit(s), snap);
   // New notices show the full sentence for 8 s first, so wait on the short line's kind (data-state).
-  const SHORT_KIND = { Ready: 'ready', '2 running': 'running', '1 running': 'running', '1 error': 'error', '1 to approve': 'approval', '1 for you': 'unanswered', Unavailable: 'unavailable' };
+  const SHORT_KIND = { Ready: 'ready', '2 running': 'running', '1 running': 'running', '1 error': 'error', '1 to approve': 'approval', Unavailable: 'unavailable' };
   const text = (value) =>
     page.waitForFunction((v) => document.querySelector('.slate-dock')?.dataset.state === v, SHORT_KIND[value], { timeout: value === 'Unavailable' ? 20_000 : 5000 }).catch(async (error) => {
       const seen = await page.evaluate(() => ({ state: document.querySelector('.slate-dock')?.dataset.state, label: document.querySelector('.slate-dock')?.getAttribute('aria-label'), text: document.querySelector('.slate-dock-text')?.textContent }));
@@ -1973,20 +1019,6 @@ async function dockMotionStates(newPage, { colorScheme, reducedMotion, tag }) {
   l = await look();
   assert.notEqual(l.nodeFill, 'none', 'solid node once nothing waits');
 
-  // Unanswered reminder (escalation mark): short line, raise, hollow node.
-  await emit(synth([['a', 'running', { escalated: true }], ['b', 'running']]));
-  await text('1 for you');
-  await page.waitForFunction(() => document.querySelector('.slate-dock-text')?.textContent === 'Slate · Fix login needs a look from you', null, { timeout: 2000 });
-  await expectMotion('raise', 1500);
-  l = await look();
-  assert.equal(l.color, ref.fg);
-  assert.equal(l.nodeFill, 'none');
-  x17('unanswered', l);
-  await shot('6-unanswered');
-  await emit(synth([['a', 'running'], ['b', 'running']]));
-  await text('2 running');
-  await expectMotion('clear', 600);
-
   // Done: extend 620 ms, ice blue with the glow until flashUntil (8 s).
   const tDone = Date.now();
   await emit(synth([['a', 'done', { fresh: true }], ['b', 'running']]));
@@ -2041,10 +1073,10 @@ async function dockMotionStates(newPage, { colorScheme, reducedMotion, tag }) {
   note(`AC-30 / AC-31 / X17 ${tag}`, reduce ? 'no animations, colours and static shapes only, 0 frames' : `bump ${Math.round(timings.bump)} · clear ${Math.round(timings.clear)} · raise ${Math.round(timings.raise)} · extend ${Math.round(timings.extend)} · retract ${Math.round(timings.retract)} ms; idle 0 frames`);
 }
 
-/** README dock shots: the seven resting states in one language and theme, as dock-<locale>-<theme>-<state>.png. */
+/** README dock shots: the six resting states in one language and theme, as dock-<locale>-<theme>-<state>.png. */
 const README_DOCK_TEXT = {
-  en: { ready: 'Ready', running: '2 running', error: 'Slate · Fix login hit an error', approval: 'Slate · Fix login needs approval', unanswered: 'Slate · Fix login needs a look from you', done: 'Slate · Fix login is done', unavailable: 'Unavailable' },
-  zh: { ready: '待命', running: '2 运行', error: 'Slate · 修复登录 报错了', approval: 'Slate · 修复登录 等你审批', unanswered: 'Slate · 修复登录 要你看', done: 'Slate · 修复登录 已完成', unavailable: '状态不可用' },
+  en: { ready: 'Ready', running: '2 running', error: 'Slate · Fix login hit an error', approval: 'Slate · Fix login needs approval', done: 'Slate · Fix login is done', unavailable: 'Unavailable' },
+  zh: { ready: '待命', running: '2 运行', error: 'Slate · 修复登录 报错了', approval: 'Slate · 修复登录 等你审批', done: 'Slate · 修复登录 已完成', unavailable: '状态不可用' },
 };
 async function dockReadmeStates(newPage, { colorScheme, locale, dir }) {
   const titles = locale === 'zh' ? M10_TITLES_ZH : M10_TITLES;
@@ -2082,11 +1114,6 @@ async function dockReadmeStates(newPage, { colorScheme, locale, dir }) {
   await rest(want.approval);
   await shot('5-waiting');
   await emit([['a', 'running', { fresh: true }], ['b', 'running']]);
-  await page.waitForFunction(() => document.querySelector('.slate-dock')?.dataset.state === 'running');
-  await emit([['a', 'running', { escalated: true }], ['b', 'running']]);
-  await rest(want.unanswered);
-  await shot('6-unanswered');
-  await emit([['a', 'running'], ['b', 'running']]);
   await page.waitForFunction(() => document.querySelector('.slate-dock')?.dataset.state === 'running');
   await emit([['a', 'done', { fresh: true }], ['b', 'running']]);
   await rest(want.done);

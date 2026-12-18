@@ -4,7 +4,7 @@
  * - Unified 3-section v3Ledger (recap / memory / todo)
  * - strata/fold-landed scrubbed summary persistence + handoff/brief relay + lazy Strata Drawer raw archive fetch
  * - Mem0 tiered linkage (promote / unpromote / delete slate/decision-superseded / undo restore)
- * - Default-OFF read-only .slate/brief.md sync toggle
+ * - Read-only MCP and .slate/brief.md sync removed (0.3.2)
  * - Deterministic host multi-session strip (approval / question / recent done only)
  * - Forbidden word & banned colloquialism audit across src/ and locale/
  */
@@ -16,7 +16,6 @@ import { join, resolve } from 'node:path';
 import { createSlateEngine } from '../index.js';
 import { DEFAULT_SETTINGS } from '../src/settings.js';
 import { buildHandoffBrief } from '../src/handoff/brief.js';
-import { BRIEF_REL_PATH } from '../src/docs/repo-docs.js';
 
 const ROOT = resolve(import.meta.dirname, '..');
 
@@ -55,7 +54,7 @@ function makeHarness(tmpDir, { nowStart = 1_800_000_000_000, workspaces = [], st
   };
 }
 
-test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 promote/supersede/undo, todo, deterministic strip, and brief sync', async () => {
+test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 promote/supersede/undo, todo, deterministic strip, and MCP removal', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-slate-v3-'));
   try {
     const repoA = join(dir, 'project-alpha');
@@ -307,36 +306,13 @@ test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 prom
       });
       assert.equal(deletedTodo.overlayState.v3Ledger.todos.some((td) => td.id === addedTodo.todo.id), false);
 
-      // 5. Default-OFF .slate/brief.md sync toggle: zero writes until enabled!
-      assert.equal(existsSync(join(repoA, BRIEF_REL_PATH)), false);
-      assert.equal(existsSync(join(repoZero, BRIEF_REL_PATH)), false);
-
-      const briefOn = await h.engine.endpoints.setBriefSync({ projectId: idA.projectId, enabled: true });
-      assert.equal(briefOn.briefEnabled, true);
-      assert.equal(existsSync(join(repoA, BRIEF_REL_PATH)), true);
-      const briefContent1 = readFileSync(join(repoA, BRIEF_REL_PATH), 'utf8');
-      assert.ok(briefContent1.includes('禁止直接修改生产环境 SQLite 文件'));
-
-      // Subsequent memory add updates .slate/brief.md when enabled.
-      await h.engine.endpoints.addLedgerMemory({ projectId: idA.projectId, text: 'Always keep MCP read-only' });
-      const briefContent2 = readFileSync(join(repoA, BRIEF_REL_PATH), 'utf8');
-      assert.ok(briefContent2.includes('Always keep MCP read-only'));
-
-      // Turning off stops further writes.
-      const briefOff = await h.engine.endpoints.setBriefSync({ projectId: idA.projectId, enabled: false });
-      assert.equal(briefOff.briefEnabled, false);
-      await h.engine.endpoints.addLedgerMemory({ projectId: idA.projectId, text: 'After toggle off rule' });
-      const briefContent3 = readFileSync(join(repoA, BRIEF_REL_PATH), 'utf8');
-      assert.equal(briefContent3.includes('After toggle off rule'), false);
-
-      // Zero-session repo was never touched.
+      // 5. Read-only MCP and .slate/brief.md sync are removed in 0.3.2: no endpoint, zero repo writes.
+      assert.equal(typeof h.engine.endpoints.setBriefSync, 'undefined');
+      assert.equal(typeof h.engine.endpoints.getMcpSetup, 'undefined');
+      await h.engine.endpoints.addLedgerMemory({ projectId: idA.projectId, text: 'No in-repo summary file' });
+      assert.equal(existsSync(join(repoA, '.slate')), false);
       assert.deepEqual(readdirSync(repoZero), []);
-
-      // 6. getMcpSetup returns installed slate-mcp.js path.
-      const mcpSetup = await h.engine.endpoints.getMcpSetup({ projectId: idA.projectId });
-      assert.equal(mcpSetup.ok, true);
-      assert.equal(mcpSetup.command, 'node');
-      assert.equal(mcpSetup.scriptPath.endsWith('bin/slate-mcp.js') || mcpSetup.scriptPath.endsWith('bin\\slate-mcp.js'), true);
+      assert.equal(existsSync(join(ROOT, 'bin', 'slate-mcp.js')), false);
     } finally {
       h.close();
     }
@@ -345,7 +321,7 @@ test('0.3.2 v3-ledger: 0-session workspaces, strata/fold-landed relay, Mem0 prom
   }
 });
 
-test('0.3.2 copy compliance: zero forbidden words or retired colloquialisms across src/, locale/, and bin/', () => {
+test('0.3.2 copy compliance: zero forbidden words or retired colloquialisms across src/ and locale/', () => {
   const forbidden = [
     '真相', '落盘', '硬拦截', '软提示', '验真', '双轨', '基线',
     '门禁', '规矩', '指针', '沉淀', '升维', '留痕', '负反馈', '闭环',
@@ -359,7 +335,6 @@ test('0.3.2 copy compliance: zero forbidden words or retired colloquialisms acro
     join(ROOT, 'locale', 'en.json'),
     join(ROOT, 'src', 'ui', 'overlay.js'),
     join(ROOT, 'src', 'ui', 'overlay-model.js'),
-    join(ROOT, 'bin', 'slate-mcp.js'),
   ];
   for (const file of files) {
     const body = readFileSync(file, 'utf8');

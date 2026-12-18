@@ -58,7 +58,7 @@ function rpcError(code, message) {
  *   remindStore: { addLineage: (edge: object) => Promise<unknown> },
  *   reloadLineage?: () => Promise<unknown>,
  *   dispatch?: object, effectiveState: (rec: object) => string,
- *   getSettings: () => object, remind?: { queueText?: Function },
+ *   getSettings: () => object,
  * }} engine
  * @param {Record<string, Function>} base the engine endpoints from `rpc.js`
  */
@@ -278,10 +278,9 @@ export function createChecklistEndpoints(engine, base = {}) {
           await markShown();
           return { delivery: 'spawned', sessionId: res.sessionId };
         }
-        // `send` (default): queue for the session. M8's queue (`inject`) when present,
-        // otherwise a queued prompt that the session takes after its current turn.
-        const queued = typeof engine.remind?.queueText === 'function' ? await engine.remind.queueText(payload.sessionId, text) : false;
-        if (!queued) await d.triggerTaskSession(engine.ctx, { workspacePath: cwd, sessionId: payload.sessionId, prompt: text, targetSessionId: payload.sessionId });
+        // `send` (default): a queued prompt that the session takes after its current turn
+        // (the model-facing notice path went with the removed reminder kinds).
+        await d.triggerTaskSession(engine.ctx, { workspacePath: cwd, sessionId: payload.sessionId, prompt: text, targetSessionId: payload.sessionId });
         await markShown();
         return { delivery: 'queued', sessionId: payload.sessionId };
       });

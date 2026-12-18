@@ -21,7 +21,6 @@ import { ovDisambiguateProjectEntries, ovResolveSafeLabelParts, ovSanitizeProjec
 export const SNAPSHOT_MAX_BYTES = 64 * 1024;
 export const PUSH_COALESCE_MS = 250;
 export const DONE_KEEP_ON_TRIM = 30;
-export const REMINDER_LOG_ON_TRIM = 20;
 
 const iso = (ms) => (typeof ms === 'number' && ms > 0 ? new Date(ms).toISOString() : null);
 
@@ -110,12 +109,12 @@ function scrubEntryText(entry) {
  *   reconciledAt: number,
  *   eventAt: number,
  *   userActedAt?: number,
- *   reminders?: { sessionReminder: (rec: object) => object | null, projectLog: (projectId: string) => object[], verified: (rec: object, state: string) => boolean, escalated: (rec: object) => boolean, escalatedAt?: (rec: object) => number, failingOwned?: (rec: object) => boolean, stateAckOf?: (rec: object) => { state: string, stateAt: number, at: number } | null, takenOverBy: (id: string) => string | null },
+ *   facts?: { verified: (rec: object, state: string) => boolean, turnFailCount?: (rec: object, sig: string) => number, stateAckOf?: (rec: object) => { state: string, stateAt: number, at: number } | null },
  * }} input
  */
 export function buildSnapshotBody(input) {
   const { settings, capabilities, now } = input;
-  const reminders = input.reminders || null;
+  const facts = input.facts || null;
   const sessions = [];
   const counts = new Map();
   const cwdByPid = new Map();
@@ -125,7 +124,7 @@ export function buildSnapshotBody(input) {
     // AC-06 backstop (user 2026-12-02): a record marked as a subagent never reaches the board.
     if (rec.subagent) continue;
     // 0.2.2 「知道了」 on a failing / error: the state reads idle until the next turn.
-    const ack = reminders?.stateAckOf ? reminders.stateAckOf(rec) : null;
+    const ack = facts?.stateAckOf ? facts.stateAckOf(rec) : null;
     const state = effectiveState(rec, now, settings.recentDoneHours, ack);
     const lastActivity = Math.max(rec.lastEventAt || 0, rec.updatedAt || 0, rec.logMtime || 0);
     const entry = {
@@ -140,29 +139,16 @@ export function buildSnapshotBody(input) {
       line2: line2Of(rec, state),
       doneAt: state === 'done' ? iso(rec.doneAt) : null,
       milestoneSaved: false,
-      // Reminders (§2.11, §5.3): the escalation flag, "done and verified", take-over, latest reminder.
-      escalated: reminders ? reminders.escalated(rec) : Boolean(rec.escalated),
-      // M11 (additive): when the escalation began, so a reconnecting Dock does not replay an old one (§4.8.1).
-      escalatedAt: null,
-      verified: reminders ? Boolean(reminders.verified(rec, state)) : false,
-      takenOverBy: (typeof rec.takenOverBy === 'string' && rec.takenOverBy) || reminders?.takenOverBy?.(rec.id) || null,
-      reminder: reminders ? reminders.sessionReminder(rec) : null,
-      // 0.2.2 (user 2026-12-05): the reminder engine handles this `failing` (held the turn
-      // with a reminder, or the user acknowledged it). Not "needs you" until it escalates.
-      failingOwned: state === 'failing' && Boolean(reminders?.failingOwned ? reminders.failingOwned(rec) : rec.slateOwnedFailing),
+      // §2.13: a done session whose last check passed and no code changed after it.
+      verified: facts ? Boolean(facts.verified(rec, state)) : false,
     };
-    if (entry.escalated) {
-      const at = reminders?.escalatedAt ? reminders.escalatedAt(rec) : rec.escalatedAt;
-      entry.escalatedAt = iso(at);
-    }
     // 0.2.2 (additive): the failed check of a failing row in 需要确认 (three layers: exit code,
-    // time, "N-th this turn", the whole command up to 3 lines), for a failing state or an
-    // escalated session (its failing reminder may outlive the state).
-    if (state === 'failing' || (entry.escalated && entry.reminder?.kind === 'failing')) {
+    // time, "N-th this turn", the whole command up to 3 lines).
+    if (state === 'failing') {
       const failed = [...rec.evidence].reverse().find((e) => e.status === 'failed' && countsAsCheck(e));
       if (failed) {
         const sig = runnerSigOf(failed.command);
-        const nth = reminders?.turnFailCount ? reminders.turnFailCount(rec, sig) : 0;
+        const nth = facts?.turnFailCount ? facts.turnFailCount(rec, sig) : 0;
         entry.failure = { command: failed.command, exitCode: typeof failed.exitCode === 'number' ? failed.exitCode : null, at: iso(failed.at), nth: Number.isInteger(nth) ? nth : 0 };
       }
     }
@@ -191,12 +177,12 @@ export function buildSnapshotBody(input) {
     scrubEntryText(entry);
     sessions.push(entry);
     const c = counts.get(rec.projectId) || { attention: 0, running: 0, done: 0 };
-    if (needsAttention(state, entry.escalated, entry.failingOwned)) c.attention += 1;
+    if (needsAttention(state)) c.attention += 1;
     else if (state === 'running') c.running += 1;
-    else if (state === 'done' || entry.failingOwned) c.done += 1;
+    else if (state === 'done') c.done += 1;
     counts.set(rec.projectId, c);
   }
-  sessions.sort((a, b) => (displayRank(a.state, a.escalated, a.failingOwned) - displayRank(b.state, b.escalated, b.failingOwned)) || String(b.lastActivityAt).localeCompare(String(a.lastActivityAt)));
+  sessions.sort((a, b) => (displayRank(a.state) - displayRank(b.state)) || String(b.lastActivityAt).localeCompare(String(a.lastActivityAt)));
 
   for (const pid of input.extraProjectIds || []) {
     if (typeof pid === 'string' && pid && !counts.has(pid)) counts.set(pid, { attention: 0, running: 0, done: 0 });
@@ -252,11 +238,10 @@ export function buildSnapshotBody(input) {
       detectedMode,
       effectiveMode,
       rulesCount: unassigned ? 0 : (Number.isInteger(pMeta.rulesCount) ? pMeta.rulesCount : 0),
-      suggestionsCount: unassigned ? 0 : (Number.isInteger(pMeta.suggestionsCount) ? pMeta.suggestionsCount : 0),
       rulesFileError: unassigned ? false : Boolean(pMeta.rulesFileError),
+      ledgerSeq: unassigned ? 0 : (Number.isInteger(pMeta.ledgerSeq) && pMeta.ledgerSeq > 0 ? pMeta.ledgerSeq : 0),
       ...m9ProjectFields(projectId, unassigned, m9, input),
       counts: c,
-      reminderLog: reminders ? reminders.projectLog(projectId) : [],
     });
   }
   projects.sort((a, b) => (a.projectId === UNASSIGNED_ID) - (b.projectId === UNASSIGNED_ID) || (b.counts.attention - a.counts.attention) || a.name.localeCompare(b.name));
@@ -267,9 +252,11 @@ export function buildSnapshotBody(input) {
     eventAt: iso(input.eventAt),
     userActedAt: iso(input.userActedAt),
     truncated: false,
-    settings: snapshotSettings(settings, { strataLines: Boolean(capabilities.strataLines), remind: input.remind }),
+    settings: snapshotSettings(settings),
     capabilities: { ...capabilities },
-    learnSummary: input.learnSummary && typeof input.learnSummary === 'object' ? input.learnSummary : null,
+    decisionModel: input.decisionModel && typeof input.decisionModel === 'object' ? input.decisionModel : null,
+    // 0.3.2: the 边聊边记 switch (a Slate preference, shared with the overlay), for the settings page.
+    autoLedger: { enabled: input.autoLedgerEnabled !== false },
     projects,
     sessions,
   };
@@ -316,17 +303,14 @@ function byteSize(value) {
 }
 
 /**
- * Keep the snapshot within 64 KiB (§5.3): drop `idle`, then cut each project's
- * `reminderLog` to 20, then `done` beyond 30, then cut each project's session list;
+ * Keep the snapshot within 64 KiB (§5.3): drop `idle`, then `done` beyond 30, then cut each
+ * project's session list;
  * `truncated: true` when anything was dropped.
  */
 export function trimSnapshot(body, maxBytes = SNAPSHOT_MAX_BYTES) {
   if (byteSize({ ...body, revision: 0 }) <= maxBytes) return body;
-  let sessions = body.sessions.filter((s) => s.state !== 'idle' || s.escalated || s.ackedAt);
+  let sessions = body.sessions.filter((s) => s.state !== 'idle' || s.ackedAt);
   const fits = () => byteSize({ ...body, sessions, revision: 0 }) <= maxBytes;
-  if (!fits()) {
-    body = { ...body, projects: body.projects.map((p) => (Array.isArray(p.reminderLog) && p.reminderLog.length > REMINDER_LOG_ON_TRIM ? { ...p, reminderLog: p.reminderLog.slice(0, REMINDER_LOG_ON_TRIM) } : p)) };
-  }
   if (!fits()) {
     let done = 0;
     sessions = sessions.filter((s) => s.state !== 'done' || (done += 1) <= DONE_KEEP_ON_TRIM);

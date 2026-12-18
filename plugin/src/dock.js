@@ -14,6 +14,18 @@ const DOCK_PKG = '@lightcheng/dsh-slate';
 const DOCK_SLOT_ID = 'dsh-slate-status';
 const DOCK_LOCALE_NS = 'dsh-slate.dock';
 
+/** One empty paragraph: what DSH's Lexical composer holds when it is empty. */
+const LEXICAL_EMPTY_STATE = JSON.stringify({
+  root: {
+    children: [{ children: [], direction: null, format: '', indent: 0, type: 'paragraph', version: 1 }],
+    direction: null,
+    format: '',
+    indent: 0,
+    type: 'root',
+    version: 1,
+  },
+});
+
 /**
  * Window-wide "recent" list for the hover card (§4.8): newest first, ≤ 5,
  * Client memory only, so a reload or a DSH restart clears it.
@@ -228,6 +240,8 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, re
   const [recapExpanded, setRecapExpanded] = React.useState(false);
   const [recapAwayMinutes, setRecapAwayMinutes] = React.useState(0);
   const [recapData, setRecapData] = React.useState({ now: '', next: '' });
+  const [ledgerPulseUntil, setLedgerPulseUntil] = React.useState(0);
+  const ledgerSeqRef = React.useRef(null);
   const hovered = React.useRef(false);
   const memo = React.useRef(null);
   const seenSnapshot = React.useRef(null);
@@ -296,6 +310,34 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, re
     const clearEditor = (el) => {
       if (!el) return;
       if (el.isContentEditable) {
+        // Rich editors (ProseMirror / Lexical) keep their own document state: writing textContent
+        // is undone on their next render, so delete through the selection, which they observe.
+        // DSH's composer is Lexical: replace its state with one empty paragraph through the editor
+        // instance, so the host's own composer state follows.
+        const lex = el.__lexicalEditor;
+        if (lex && typeof lex.parseEditorState === 'function' && typeof lex.setEditorState === 'function') {
+          try {
+            lex.setEditorState(lex.parseEditorState(LEXICAL_EMPTY_STATE));
+            return; // Lexical reconciles the DOM on its own schedule.
+          } catch {
+            // Fall through to the selection path.
+          }
+        }
+        let ok = false;
+        try {
+          el.focus();
+          const sel = window.getSelection?.();
+          if (sel) {
+            const range = document.createRange();
+            range.selectNodeContents(el);
+            sel.removeAllRanges();
+            sel.addRange(range);
+            ok = document.execCommand?.('delete', false) === true;
+          }
+        } catch {
+          ok = false;
+        }
+        if (ok && !readEditorText(el).trim()) return; // execCommand already fired the input event.
         el.textContent = '';
       } else {
         const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set;
@@ -338,8 +380,23 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, re
     };
   }, [loadAndShowRecap]);
 
+  // ④ 边聊边记: the ledger of this session's project changed in the background -> brief "+1" on the icon.
+  const ledgerSeqNow = dockLedgerSeq(feedState.snapshot, sessionId || null);
+  const contextHigh = dockContextHigh(feedState.snapshot, sessionId || null);
+  React.useEffect(() => {
+    const prev = ledgerSeqRef.current;
+    ledgerSeqRef.current = ledgerSeqNow;
+    if (prev === null || ledgerSeqNow === null || ledgerSeqNow <= prev) return undefined;
+    const until = Date.now() + 2400;
+    setLedgerPulseUntil(until);
+    const timer = setTimeout(() => setLedgerPulseUntil(0), 2420);
+    return () => clearTimeout(timer);
+  }, [ledgerSeqNow]);
+
   // Another session in this composer: start over silently.
   React.useEffect(() => {
+    ledgerSeqRef.current = null;
+    setLedgerPulseUntil(0);
     memo.current = null;
     seenSnapshot.current = null;
     setDwell(null);
@@ -443,10 +500,15 @@ function SlateDock({ ctx, feed, api, openSession, getLocale, subscribeLocale, re
         'data-state': view.state,
         'data-dwell': view.dwelling ? 'true' : undefined,
         'data-details': view.details ? 'true' : undefined,
+        'data-context-high': contextHigh ? 'true' : undefined,
+        ...(contextHigh ? { title: t('dock.contextHigh') } : {}),
       },
       h(SlateDockGlyph, { tone: view.tone, hollow: view.hollow, sweep: view.sweep, motion, reduced }),
       // Keyed by the text so the swap back to the short line fades in (not under reduce-motion).
-      h('span', { key: view.label, className: 'slate-dock-text', 'aria-hidden': 'true' }, view.label)
+      h('span', { key: view.label, className: 'slate-dock-text', 'aria-hidden': 'true' }, view.label),
+      ledgerPulseUntil > now && !overlayOpen
+        ? h('span', { className: 'slate-dock-plus', 'data-slate-ledger-pulse': 'true', 'aria-hidden': 'true' }, '+1')
+        : null
     ),
     h('span', { className: 'slate-sr', role: 'status', 'aria-live': 'polite' }, announce),
     !overlayOpen && typeof SlateRecapCapsule === 'function'

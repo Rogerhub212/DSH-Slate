@@ -12,7 +12,8 @@ import { sanitizeExportText } from '../slate-context.js';
 import { readRelay } from '../interop.js';
 import { UNASSIGNED_ID } from '../identity.js';
 import { classifyCheckKind } from '../observer.js';
-import { NOTICE_FORM, NOTICE_SOURCE_KIND } from '../remind/text.js';
+import { NOTICE_FORM, NOTICE_SOURCE_KIND } from '../notice.js';
+import { ledgerMemoryId } from '../ledger/auto-ledger.js';
 
 export const HANDOFF_MAX_CHARS = 800;
 export const BACKFILL_STALE_MS = 24 * 3600 * 1000;
@@ -247,6 +248,7 @@ export function buildHandoffBrief({
   projects = null,
   nowMs = Date.now(),
   maxChars = HANDOFF_MAX_CHARS,
+  relay = null,
 }) {
   const effectiveMax = Math.max(0, Math.min(HANDOFF_MAX_CHARS, Math.floor(maxChars)));
   if (effectiveMax < 60) return null;
@@ -262,11 +264,13 @@ export function buildHandoffBrief({
 
   const snap = managedStore?.getSnapshot?.({ projectId, cwd }) || null;
   const managed = Boolean(managedStore?.isManaged?.({ projectId, cwd }));
-  if (!managed) {
+  // A relay pack is what the user asked to carry over, so it goes even when the project has no
+  // Slate docs, memories or todos yet (for example only Strata folds).
+  if (!managed && !relay) {
     return null;
   }
   const doc = snap?.doc || { spec: [], context: [], decision: [], progress: [] };
-  const rules = Array.isArray(snap?.rules) ? snap.rules.filter((r) => r && r.active !== false) : [];
+  const rules = uniqueActiveMemories(snap?.rules);
   const privateNames = [
     snap?.meta?.name,
     projects?.get?.(projectId)?.name,
@@ -296,8 +300,19 @@ export function buildHandoffBrief({
   const latestFoldAt = latestFold ? (latestFold.at || Date.parse(latestFold.createdAt || '') || 0) : 0;
   const newestBackfillAt = backfill.reduce((mx, b) => Math.max(mx, Number(b?.at) || 0), 0);
 
+  // 0.3.2 ①: a relay pack (带着进度开新对话) decides the stage, memory and todos itself.
+  if (relay && relay.stageText) {
+    items.push({
+      section: 'stage',
+      text: sanitizeExportText(relay.stageText, 240),
+      sourceTag: relay.stageKind === 'fold' ? 'strata-fold' : 'slate-recap',
+      isBackfill: false,
+    });
+  }
   // 1. Stage (prefer newer Strata fold summary for cross-session relay, else doc.progress / backfill)
-  if (
+  if (relay) {
+    // Stage already taken from the relay pack.
+  } else if (
     latestFold
     && (latestFold.summary || latestFold.topic)
     && latestFoldAt >= Math.max(latestProg ? progressUpdatedAt : 0, newestBackfillAt)
@@ -358,7 +373,12 @@ export function buildHandoffBrief({
   }
 
   // 2. Project specs, agreed decisions & active rules ("red lines")
-  if (!specUsedAsStage && activeSpecs.length > 0) {
+  if (relay) {
+    for (const text of (Array.isArray(relay.memories) ? relay.memories : [])) {
+      items.push({ section: 'redline', text: sanitizeExportText(text, 140), sourceTag: 'rules', isBackfill: false });
+    }
+  }
+  if (!relay && !specUsedAsStage && activeSpecs.length > 0) {
     for (const sp of activeSpecs.slice(-2)) {
       items.push({
         section: 'redline',
@@ -368,7 +388,7 @@ export function buildHandoffBrief({
       });
     }
   }
-  for (const dec of activeDecisions.slice(-2)) {
+  for (const dec of (relay ? [] : activeDecisions.slice(-2))) {
     items.push({
       section: 'redline',
       text: sanitizeExportText(dec.text, 150),
@@ -376,7 +396,7 @@ export function buildHandoffBrief({
       isBackfill: false,
     });
   }
-  for (const rule of rules.slice(-2)) {
+  for (const rule of (relay ? [] : rules.slice(-2))) {
     items.push({
       section: 'redline',
       text: sanitizeExportText(rule.text, 140),
@@ -406,9 +426,11 @@ export function buildHandoffBrief({
 
   // 4. Incomplete todos (!done, up to 5 most recent; reserved budget so prior rules never crowd them out)
   const todosRaw = Array.isArray(snap?.todos) ? snap.todos : [];
-  const openTodos = todosRaw
-    .filter((td) => td && !td.done && typeof td.text === 'string' && td.text.trim())
-    .slice(-5);
+  const openTodos = relay
+    ? (Array.isArray(relay.todos) ? relay.todos : []).map((text) => ({ text, done: false }))
+    : todosRaw
+      .filter((td) => td && !td.done && typeof td.text === 'string' && td.text.trim())
+      .slice(-5);
   const todoItems = [];
   for (const td of openTodos) {
     const cleanTodo = sanitizeExportText(td.text, 120);
@@ -512,11 +534,13 @@ export function buildHandoffBrief({
     privateNames,
   );
 
+  const relayTitle = relay ? scrubPrivateNames(sanitizeExportText(relay.fromTitle || '', 40), privateNames) : '';
   return {
     id,
     projectId,
     sessionId,
     sessionTitle,
+    ...(relay ? { relayFrom: relay.fromSessionId || '' } : {}),
     at: nowMs,
     backfilled,
     backfillNote: backfilled ? (zh ? '文档落后，已自动附带最近捕捉进度与测试证据' : 'Backfilled from recent captures') : '',
@@ -530,11 +554,13 @@ export function buildHandoffBrief({
       source: {
         kind: NOTICE_SOURCE_KIND,
         form: NOTICE_FORM,
-        purpose: 'handoff',
+        purpose: relay ? 'relay' : 'handoff',
         handoffId: id,
-        summary: zh
-          ? (backfilled ? '新对话首轮交接（含自动补齐）' : '新对话首轮交接')
-          : (backfilled ? 'First-turn project handoff (backfilled)' : 'First-turn project handoff'),
+        summary: relay
+          ? (zh ? `已带上「${relayTitle}」的进度` : `Carried over progress from "${relayTitle}"`)
+          : zh
+            ? (backfilled ? '新对话首轮交接（含自动补齐）' : '新对话首轮交接')
+            : (backfilled ? 'First-turn project handoff (backfilled)' : 'First-turn project handoff'),
       },
     },
   };
@@ -562,6 +588,7 @@ export function createHandoffPlanner(deps) {
   const now = typeof deps.now === 'function' ? deps.now : Date.now;
   const onHandoff = typeof deps.onHandoff === 'function' ? deps.onHandoff : null;
   const isReady = typeof deps.isReady === 'function' ? deps.isReady : () => true;
+  const getRelay = typeof deps.getRelay === 'function' ? deps.getRelay : () => null;
   /** Session ids already settled so later steps cost O(1). */
   const settled = new Set();
   /** Session ids that began turn 1 and yielded for another plugin notice; retried on same user turn. */
@@ -575,10 +602,22 @@ export function createHandoffPlanner(deps) {
     }
   }
 
+  /** Settle without delivering: a relay pack that can no longer go out is dropped, not left waiting. */
+  function settleUndelivered(sid) {
+    markSettled(sid);
+    if (!getRelay(sid)) return;
+    try {
+      deps.onRelayDropped?.(sid);
+    } catch {
+      // Never break pre-step delivery.
+    }
+  }
+
   return function planStepHandoff(sid, session, messages, stepOpts = {}) {
     if (!sid || settled.has(sid)) return null;
     if (!isReady()) return null;
-    if (getSettings?.()?.handoffEnabled === false) return null;
+    // The user's own "New chat with progress" click outranks the automatic-handoff switch.
+    if (getSettings?.()?.handoffEnabled === false && !getRelay(sid)) return null;
     const rec = index ? index.get(sid) : null;
     const list = Array.isArray(messages) ? messages : [];
     const userTurns = countRealUserTurns(session, list, rec);
@@ -586,7 +625,7 @@ export function createHandoffPlanner(deps) {
 
     if (!prevPending) {
       if (!isFirstTurnSession(session, rec)) {
-        markSettled(sid);
+        settleUndelivered(sid);
         return null;
       }
       pendingYielded.set(sid, { userTurns });
@@ -594,7 +633,7 @@ export function createHandoffPlanner(deps) {
         pendingYielded.delete(pendingYielded.keys().next().value);
       }
     } else if (userTurns > prevPending.userTurns) {
-      markSettled(sid);
+      settleUndelivered(sid);
       return null;
     }
 
@@ -634,18 +673,30 @@ export function createHandoffPlanner(deps) {
       return null;
     }
 
+    const relay = getRelay(sid) || null;
     const brief = buildHandoffBrief({
       sessionId: sid,
       session,
+      ...(relay?.projectId ? { projectId: relay.projectId } : {}),
       managedStore,
       identity,
       index,
       projects,
       nowMs: now(),
       maxChars,
+      relay,
     });
     markSettled(sid);
-    if (!brief) return null;
+    if (!brief) {
+      if (relay) {
+        try {
+          deps.onRelayDropped?.(sid);
+        } catch {
+          // Never break pre-step delivery.
+        }
+      }
+      return null;
+    }
 
     if (onHandoff) {
       try {
@@ -773,6 +824,48 @@ function extractRuleMatchTokens(text) {
   return tokens;
 }
 
+/**
+ * Active project memories, one per normalized text (`ledgerMemoryId`): a memory written by the
+ * former correction learner and the same line from 边聊边记 reach the AI once.
+ */
+export function uniqueActiveMemories(rules) {
+  const seen = new Set();
+  const out = [];
+  for (const r of Array.isArray(rules) ? rules : []) {
+    if (!r || r.active === false || typeof r.text !== 'string' || !r.text.trim()) continue;
+    const key = ledgerMemoryId(r.text);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(r);
+  }
+  return out;
+}
+
+function noticeTextKey(text) {
+  return String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/** Text of every Slate / plugin notice already in the conversation (handoff, relay, cross-sync, …). */
+function deliveredNoticeText(messages = []) {
+  const parts = [];
+  for (const m of messages) {
+    if (!m || !(m.source && typeof m.source === 'object' && m.source.form === 'notice')) continue;
+    const c = m.content;
+    if (typeof c === 'string') parts.push(c);
+    else if (Array.isArray(c)) {
+      for (const p of c) if (p && p.type === 'text' && typeof p.text === 'string') parts.push(p.text);
+    }
+  }
+  return noticeTextKey(parts.join('\n'));
+}
+
+/** True when a notice in this conversation already carried the memory's text. */
+function memoryAlreadyDelivered(rule, deliveredText) {
+  if (!deliveredText) return false;
+  const key = noticeTextKey(sanitizeExportText(rule.text, 140)).slice(0, 60);
+  return key.length >= 4 && deliveredText.includes(key);
+}
+
 function lastRealUserText(messages = []) {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const m = messages[i];
@@ -798,8 +891,9 @@ function realUserTurnCount(messages = []) {
 }
 
 /**
- * M3 gentle silent project-rule reminder planner.
- * Runs only in pre-step when no other notice is present, skips muted rules via
+ * M3 gentle silent project-memory reminder planner (边聊边记 memories, including those the former
+ * correction learner wrote). Runs only in pre-step when no other notice is present, never repeats a
+ * memory an earlier notice in the same chat already carried, skips muted rules via
  * `managedStore.isNoticeSuppressed`, caps output at 800 chars, and performs zero LLM calls.
  */
 export function createRuleNoticePlanner(deps) {
@@ -841,8 +935,11 @@ export function createRuleNoticePlanner(deps) {
     const resolvedPid = snap?.projectId || projectId || '';
     if (!resolvedPid || !managedStore?.isManaged?.(resolvedPid)) return null;
 
-    const activeRules = (Array.isArray(snap?.rules) ? snap.rules : []).filter((r) => r && r.active !== false && r.text);
+    const activeRules = uniqueActiveMemories(snap?.rules);
     if (activeRules.length === 0) return null;
+    // A memory the first-turn handoff, a relay pack or a cross-chat sync already carried in this
+    // conversation is not sent again.
+    const deliveredText = deliveredNoticeText(list);
 
     const userText = lastRealUserText(list);
     if (!userText) return null;
@@ -851,6 +948,10 @@ export function createRuleNoticePlanner(deps) {
     let matchedRule = null;
     for (const r of activeRules) {
       if (sentBySessionRule.has(`${sid}::${r.id}`)) continue;
+      if (memoryAlreadyDelivered(r, deliveredText)) {
+        sentBySessionRule.add(`${sid}::${r.id}`);
+        continue;
+      }
       if (managedStore.isNoticeSuppressed?.(resolvedPid, {
         ruleId: r.id,
         reason: 'project-rule-reminder',

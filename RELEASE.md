@@ -8,6 +8,27 @@ English is the default; the Chinese version follows below ([简体中文](#zh)).
 
 Creating a GitHub release publishes `plugin/` (`@lightcheng/dsh-slate`) to npm automatically (`.github/workflows/release.yml`, npm trusted publishing via OIDC, no npm token or secret). Tag the release `vX.Y.Z`, matching `plugin/package.json`'s `version`; a mismatch fails the workflow before anything is published. A release marked **pre-release** is published to the `next` dist-tag; a stable release goes to `latest`.
 
+### v0.3.2 — 2026-12-18
+
+Turns the overlay into a project ledger that keeps itself current while you chat: agreements, todos and "done" are noted from your own messages, everything is searchable in place, a new chat can start with the progress carried over, and parallel chats in one project pick up each other's new conclusions. To make room, several older pieces are removed: the read-only MCP server, the export modal and `brief.md` sync, guess-based reminders and their reminder-model settings, the old rule learning, and the unused sidebar (PR #65, PR #66, PR #67). Old stored settings for the removed features are ignored and dropped on the next save, so upgrading from 0.3.1 needs no manual steps.
+
+#### What changes for you
+
+- **Note as you chat (PR #67).** When you state an agreement, a todo or that something is done, Slate writes it into the project ledger after the reply ends, each entry with its own undo. Acks, code-only lines, slash commands and pasted paths are skipped; with a decision model each other line is judged once per turn, and without one a conservative keyword fallback catches phrases such as "tomorrow I need to", "by Friday" or "remind me to". A bare "done" ticks the only open todo. The switch is at the bottom of the overlay and on the settings page.
+- **Search from the overlay (PR #67).** The 🔍 button searches project memory, todos and fold summaries in place, newest first. It works with Slate alone.
+- **New chat with progress (PR #67).** Starts and names a clean chat with nothing prefilled; its first turn carries the fold summary (with DSH-Strata) or a two-line progress recap (Slate alone), plus project memory and open todos. The original chat is left untouched.
+- **Parallel-chat sync (PR #67).** New conclusions from another chat in the same project reach this chat's next turn once, quietly, with a light strip and a jump link in the overlay.
+- **Readable summaries (PR #67).** Fold summaries read like a person wrote them (a one-sentence topic and a 1–3 sentence summary). Copy summary, the progress recap and the `/recap` capsule are plain text without Markdown leftovers.
+- **Simpler overlay and settings (PR #65, PR #66, PR #67).** The top bar keeps only the project picker, 🔍, Copy summary and ×. The settings page keeps Note as you chat (with the decision model choice), Status bar and Works with; the Works with card says what each link to DSH-Strata and DSH-Mem0 does. Refresh interval, keep-done time and the come-back summary are now fixed internal values.
+- **Removed (PR #67).** The read-only MCP server (`slate-mcp`), the export modal, `brief.md` sync, the "MCP & single file" tab, conflict / relay / guess-based reminders with their reminder-model settings, the old out-of-session rule learning, and the unused sidebar. Corrections in a manual fold summary now become project memories through the ledger instead.
+- **Fixes from live use (PR #66, PR #67).** Inline Strata fold detail view, handoff todos, a guard against deleting Mem0 memories by mistake, and input-method (IME) composition protection so Chinese input is not cut off.
+
+#### How it was checked
+
+- `cd plugin && npm run build && npm run verify`: `501/511` tests passed (`10` optional host/sibling checks skipped, 0 failed) across 57 suites and 470 i18n keys.
+- `TRIO_REQUIRED=1 npm run verify` with DSH-Strata and DSH-Mem0 checkouts: `509/511` passed (`2` skipped, 0 failed).
+- Playwright Chromium checks (`ui-stress-test.mjs` 48 checks with 0 browser errors, `dock-ui-test.mjs` 30 checks) and GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`, `trio-contract`) passed. Live runs against a real DSH in an isolated profile passed for recording, skipping chit-chat, the switch, Slate-only search, parallel sync and new chat with progress.
+
 ### v0.3.1 — 2026-12-17
 
 Fixes four UI and display issues reported in Issue #62 (PR #63) alongside privacy/secret redaction and snapshot consistency hardening. No breaking changes or migration steps when upgrading from 0.3.0.
@@ -410,6 +431,27 @@ A rewrite. Slate no longer asks the model to report progress; it watches session
 ### 如何发布
 
 发布 GitHub Release 会通过 `.github/workflows/release.yml` 自动把 [plugin/](plugin/)（包名 `@lightcheng/dsh-slate`）发布到 npm（采用 npm OIDC Trusted Publishing，无需长期 `NPM_TOKEN`）。Release tag 需为 `vX.Y.Z`，且与 `plugin/package.json` 的 `version` 一致；勾选 **pre-release** 会发布到 `next` 标签，正式 Release 发布到 `latest`。
+
+### v0.3.2 — 2026-12-18
+
+把浮窗改成会自己更新的项目账本：聊天中说出的约定、待办和「做完了」会被记下，所有内容可在浮窗里直接搜索，开新对话时可以带上进度，同一项目里并行的对话会互相带上新结论。为此删掉了几块旧功能：只读 MCP 服务、导出弹窗与 `brief.md` 同步、靠猜测的提醒及「提醒模型」设置、旧的规则学习，以及没用到的侧栏（PR #65、PR #66、PR #67）。已删功能的旧设置读取时忽略、下次保存时清掉，从 0.3.1 升级无需手动操作。
+
+#### 你能看到的变化
+
+- **边聊边记（PR #67）。** 你说出约定、待办或「做完了」时，Slate 在回复结束后把它记进项目账本，每条都能单独撤回。「好的 / 嗯」这类应答、纯代码、斜杠命令和粘贴的路径不记；有决策模型时其余每行每轮只判断一次，没有模型时用保守的关键词兜底，能识别「明天要」「周五前要」「别忘了」等说法。只说一句「搞定了」会勾掉唯一一条未完成的待办。开关在浮窗底部和设置页。
+- **浮窗内搜索（PR #67）。** 🔍 在浮窗里直接搜索项目记忆、待办和折叠摘要，最新的在前。只装 Slate 也能用。
+- **带着进度开新对话（PR #67）。** 新建并命名一个干净对话，不预填消息；它的第一轮带上折叠摘要（装了 DSH-Strata 时）或两行进度回顾（只装 Slate 时），以及项目记忆和未完成的待办。原对话不动。
+- **并行对话汇流（PR #67）。** 同一项目里另一个对话的新结论，会在本对话下一轮安静地带上一次，浮窗里显示一条浅色提示和跳转链接。
+- **摘要更好读（PR #67）。** 折叠摘要像人写的：主题一句话，摘要一到三句。复制摘要、进度回顾和 `/recap` 胶囊都是纯文本，不再残留 Markdown 符号。
+- **浮窗和设置页更简洁（PR #65、PR #66、PR #67）。** 顶栏只留项目选择、🔍、复制摘要和 ×。设置页只留边聊边记（含决策模型选择）、状态栏和联动三块；联动卡片写明与 DSH-Strata、DSH-Mem0 的每项联动做什么。刷新间隔、已完成保留时长和回来时的摘要改为内部固定值。
+- **删除的功能（PR #67）。** 只读 MCP 服务（`slate-mcp`）、导出弹窗、`brief.md` 同步、「MCP 与单文件」页签、冲突 / 接力 / 猜测式提醒及其「提醒模型」设置、旧的会话外规则学习，以及没用到的侧栏。手动折叠摘要里的纠正，现在经账本记成项目记忆。
+- **实测修复（PR #66、PR #67）。** Strata 折叠详情在浮窗内展开、交接带上待办、防止误删 Mem0 记忆，以及输入法组字保护，中文输入不再被截断。
+
+#### 怎么验证的
+
+- `cd plugin && npm run build && npm run verify`：`511` 项测试中 `501` 项通过（`10` 项可选的宿主 / 兄弟插件检查跳过，0 失败），覆盖 57 组测试与 470 个 i18n 键。
+- 带 DSH-Strata 和 DSH-Mem0 检出跑 `TRIO_REQUIRED=1 npm run verify`：`509/511` 通过（`2` 项跳过，0 失败）。
+- Playwright Chromium 检查（`ui-stress-test.mjs` 48 项、浏览器 0 报错，`dock-ui-test.mjs` 30 项）与 GitHub Actions CI（`ubuntu-latest`、`macos-latest`、`windows-latest`、`trio-contract`）通过。在隔离 profile 里接真实 DSH 实测：记录约定、闲聊不记、开关、只装 Slate 搜索、并行汇流和带进度开新对话均通过。
 
 ### v0.3.1 — 2026-12-17
 

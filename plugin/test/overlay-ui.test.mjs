@@ -277,7 +277,8 @@ test('0.3.2 bundle & UI hygiene: retired right sidebar, v3 single-layer ledger &
   assert.equal(overlaySrc.includes('data-slate-strata-drawer'), false, 'right-edge Strata side drawer removed');
   assert.ok(overlaySrc.includes('ovIsImeEvent'), 'overlay.js guards IME composition Enter');
   assert.ok(overlaySrc.includes('data-slate-empty-guide'), 'overlay.js renders mild empty-state guide');
-  assert.ok(overlaySrc.includes('data-slate-export-modal'), 'overlay.js mounts Export & MCP modal');
+  assert.equal(overlaySrc.includes('data-slate-export-modal'), false, 'Export & MCP modal removed');
+  assert.ok(overlaySrc.includes('data-slate-copy-summary'), 'overlay.js top bar has one-click copy summary');
   assert.ok(overlaySrc.includes('data-slate-recap-capsule'), 'overlay.js mounts Recap capsule');
   assert.ok(overlaySrc.includes('renderInBodyPortal'), 'overlay.js mounts popovers/modals in document.body');
 
@@ -292,8 +293,6 @@ test('0.3.2 bundle & UI hygiene: retired right sidebar, v3 single-layer ledger &
     'toggleLedgerTodo',
     'deleteLedgerTodo',
     'readStrataFoldDetail',
-    'setBriefSync',
-    'getMcpSetup',
     'inspectStrataArchive',
     'promoteRuleToMem0',
   ];

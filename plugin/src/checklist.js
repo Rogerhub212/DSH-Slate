@@ -28,8 +28,7 @@ const HEADING_RE = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
 
 /**
  * Hash of an item's text, used with its ordinal to recognise a dispatched item
- * (§2.12.4). FNV-1a 32-bit, hex. The client bundle has the same function
- * (`sbChecklistTextHash` in `src/ui/model.js`); a unit test keeps them equal.
+ * (§2.12.4). FNV-1a 32-bit, hex.
  * @param {string} text
  */
 export function checklistTextHash(text) {

@@ -15,7 +15,7 @@ const stripEsm = (source) =>
     .replace(/^\s*export\s+\{[^}]*\};?\s*$/gm, '')
     .replace(/^\s*export\s+default\s+/gm, '')
     .replace(/^\s*export\s+(?=(?:const|let|var|function|async\s+function|class)\b)/gm, '');
-const PAGE_SOURCE = (await Promise.all(['settings.js', 'settings-remind.js', 'settings-page.js'].map(read))).map(stripEsm).join('\n');
+const PAGE_SOURCE = (await Promise.all(['settings.js', 'settings-page.js'].map(read))).map(stripEsm).join('\n');
 
 const h = (type, props, ...children) => ({ type, props: props || {}, children: children.flat(Infinity).filter((c) => c !== null && c !== undefined && c !== false) });
 const tick = () => new Promise((done) => setImmediate(done));
@@ -109,19 +109,16 @@ function mount({ locale = 'en', value = {}, writable = true, mutate = async () =
     actions: () => find(render(), (n) => n.props?.className === 'slate-actions'),
     reset: () => find(render(), (n) => n.props?.['data-slate-reset'] === 'true'),
     page: () => render(),
-    /** One change in each of the three drafts. */
+    /** One change in each card: status bar, 边聊边记 (决策模型). */
     editAll() {
-      find(render(), (n) => n.type?.name === 'SlateSegments' && n.props.value === 60).props.onChange(10);
-      const remind = part('SlateRemindCard').props;
-      remind.setR({ ...remind.rdraft, awaySummary: false });
-      const learn = part('SlateLearnCard').props;
-      learn.setL({ ...learn.ldraft, learnEnabled: true });
+      find(render(), (n) => n.type?.name === 'SlateToggle' && !n.props.hint).props.onChange(false);
+      const ledger = part('SlateLedgerCard').props;
+      ledger.setD({ ...ledger.ddraft, learnDecisionModel: 'decision-1' });
     },
     drafts() {
       return {
-        refresh: find(render(), (n) => n.type?.name === 'SlateSegments').props.value,
-        away: part('SlateRemindCard').props.rdraft.awaySummary,
-        learn: part('SlateLearnCard').props.ldraft.learnEnabled,
+        dock: find(render(), (n) => n.type?.name === 'SlateToggle' && !n.props.hint).props.checked,
+        decision: part('SlateLedgerCard').props.ddraft.learnDecisionModel,
       };
     },
     unmount() {
@@ -130,12 +127,11 @@ function mount({ locale = 'en', value = {}, writable = true, mutate = async () =
   };
 }
 
-test('save bar: hidden while nothing changed, shown on a change in any of the three drafts', () => {
+test('save bar: hidden while nothing changed, shown on a change in any card', () => {
   assert.equal(mount().bar(), null);
   const edits = {
-    settings: (p) => p.part('SlateSegments').props.onChange(10),
-    remind: (p) => p.part('SlateRemindCard').props.setR({ ...p.part('SlateRemindCard').props.rdraft, awaySummary: false }),
-    learn: (p) => p.part('SlateLearnCard').props.setL({ ...p.part('SlateLearnCard').props.ldraft, learnEnabled: true }),
+    dock: (p) => p.part('SlateToggle').props.onChange(false),
+    decision: (p) => p.part('SlateLedgerCard').props.setD({ ...p.part('SlateLedgerCard').props.ddraft, learnDecisionModel: 'decision-1' }),
   };
   for (const [name, edit] of Object.entries(edits)) {
     const p = mount();
@@ -155,10 +151,10 @@ test('save bar: wording is DSH-Mem0’s in both languages', () => {
 });
 
 test('save bar: Discard restores the saved values without saving', () => {
-  const p = mount({ value: { refreshSeconds: 60, awaySummary: true } });
+  const p = mount({ value: { dockEnabled: true } });
   const before = p.drafts();
   p.editAll();
-  assert.deepEqual(p.drafts(), { refresh: 10, away: false, learn: true });
+  assert.deepEqual(p.drafts(), { dock: false, decision: 'decision-1' });
   p.inBar('data-slate-discard').props.onClick();
   assert.deepEqual(p.drafts(), before);
   assert.equal(p.bar(), null);
@@ -178,11 +174,72 @@ test('save bar: Save writes once, shows saving then saved, and goes away by itse
   await tick();
   assert.equal(p.calls.length, 1);
   assert.equal(p.calls[0].revision, 7);
-  assert.deepEqual(p.calls[0].ops.map((op) => op.path[0]).sort(), ['awaySummary', 'learnEnabled', 'refreshSeconds']);
+  assert.deepEqual(p.calls[0].ops.map((op) => op.path[0]).sort(), ['dockEnabled', 'learnDecisionModel']);
   assert.equal(p.bar().props['data-slate-savebar'], 'ok');
   assert.equal(p.text(p.bar()), 'Saved', 'no buttons left');
   t.mock.timers.tick(2600);
   assert.equal(p.bar(), null);
+});
+
+test('save: stored keys of the removed reminder card are unset with the first save; the page has no reminder card', async () => {
+  const p = mount({ value: { refreshSeconds: 60, remindEnabled: true, remindLevel: 'active', remindTypes: { failing: true }, remindWakeMax: 9 } });
+  assert.equal(p.part('SlateRemindCard'), null, 'no 「提醒模型」 card');
+  assert.equal(/提醒模型|Remind the model|remindLevel/.test(p.text(p.page())), false);
+  p.part('SlateToggle').props.onChange(false);
+  p.inBar('data-slate-save').props.onClick();
+  await tick();
+  assert.equal(p.calls.length, 1);
+  assert.deepEqual(p.calls[0].ops, [
+    { op: 'set', path: ['dockEnabled'], value: false },
+    { op: 'unset', path: ['remindEnabled'] },
+    { op: 'unset', path: ['remindLevel'] },
+    { op: 'unset', path: ['remindTypes'] },
+    { op: 'unset', path: ['remindWakeMax'] },
+    { op: 'unset', path: ['refreshSeconds'] },
+  ]);
+  p.unmount();
+});
+
+test('save: old rule-learning keys are ignored, unset with the first save, and the page has no rule-learning card', async () => {
+  const p = mount({ value: { refreshSeconds: 60, learnEnabled: true, learnFrequency: 'weekly', learnMonthlyCap: 5, learnDecisionModel: 'decision-1' } });
+  assert.equal(p.part('SlateLearnCard'), null);
+  assert.equal(p.part('SlateAssistDialog'), null);
+  assert.equal(/整理频率|现在整理|Slate 学到了什么|先不用学到的规则/.test(p.text(p.page())), false);
+  assert.equal(p.part('SlateLedgerCard').props.ddraft.learnDecisionModel, 'decision-1', '决策模型 is read back');
+  p.part('SlateToggle').props.onChange(false);
+  p.inBar('data-slate-save').props.onClick();
+  await tick();
+  assert.deepEqual(p.calls[0].ops, [
+    { op: 'set', path: ['dockEnabled'], value: false },
+    { op: 'unset', path: ['learnEnabled'] },
+    { op: 'unset', path: ['learnFrequency'] },
+    { op: 'unset', path: ['learnMonthlyCap'] },
+    { op: 'unset', path: ['refreshSeconds'] },
+  ]);
+  p.unmount();
+});
+
+test('边聊边记 card: only the switch and 决策模型; the switch writes at once, an emptied field is unset', async () => {
+  for (const [locale, desc] of [['zh', '边聊边记用哪个模型判断约定和待办；不填就用默认模型。'], ['en', 'The model Note as you chat uses to judge agreements and todos; leave it empty to use the default model.']]) {
+    const p = mount({ locale, value: { learnDecisionModel: 'decision-1', learnDecisionBaseUrl: 'https://api.example.com/v1' } });
+    const card = p.part('SlateLedgerCard');
+    const tree = card.type(card.props);
+    const kids = tree.children.filter((n) => typeof n === 'object');
+    assert.equal(kids[0].children[0].children[0], locale === 'zh' ? '边聊边记' : 'Note as you chat');
+    assert.equal(kids[0].children[1].type.name, 'SlateSwitch');
+    const decision = kids.find((n) => n.props['data-slate-decision-model'] === 'true');
+    assert.ok(decision, '决策模型 item');
+    assert.ok(p.text(decision).includes(desc));
+    assert.equal(kids.filter((n) => n.props.className === 'slate-decision' || n.type?.name === 'SlateSwitch').length, 1, 'one 决策模型 block; the switch sits in the head');
+    p.unmount();
+  }
+  const p = mount({ value: { learnDecisionModel: 'decision-1' } });
+  const card = p.part('SlateLedgerCard').props;
+  card.setD({ ...card.ddraft, learnDecisionModel: '' });
+  p.inBar('data-slate-save').props.onClick();
+  await tick();
+  assert.deepEqual(p.calls[0].ops, [{ op: 'unset', path: ['learnDecisionModel'] }]);
+  p.unmount();
 });
 
 test('save bar: a change right after saving goes back to "Unsaved changes"', async () => {
@@ -191,7 +248,7 @@ test('save bar: a change right after saving goes back to "Unsaved changes"', asy
   p.inBar('data-slate-save').props.onClick();
   await tick();
   assert.equal(p.bar().props['data-slate-savebar'], 'ok');
-  p.part('SlateSegments').props.onChange(30);
+  p.part('SlateToggle').props.onChange(true);
   assert.equal(p.bar().props['data-slate-savebar'], 'warn');
   p.unmount();
 });
@@ -204,7 +261,7 @@ test('save bar: a refused or failed save shows the error in the bar, keeps the e
     await tick();
     assert.equal(p.bar().props['data-slate-savebar'], 'error');
     assert.match(p.text(p.bar()), /^Could not save settings\./);
-    assert.deepEqual(p.drafts(), { refresh: 10, away: false, learn: true });
+    assert.deepEqual(p.drafts(), { dock: false, decision: 'decision-1' });
     assert.equal(p.inBar('data-slate-save').props.disabled, false);
     assert.equal(p.text(p.actions()), 'Restore defaults', 'no save status in the bottom row');
   }
@@ -218,7 +275,7 @@ test('save bar: never on a read-only page', () => {
 });
 
 test('Reset stays in the bottom row: two clicks, its own status, no save bar', async () => {
-  const p = mount({ value: { refreshSeconds: 10 } });
+  const p = mount({ value: { dockDetails: true } });
   assert.equal(p.actions().children.length, 1, 'only Reset is left in the row');
   p.reset().props.onClick();
   assert.equal(p.text(p.reset()), 'Restore all defaults?');

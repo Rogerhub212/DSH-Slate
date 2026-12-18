@@ -12,6 +12,7 @@
 
 import { homeToTilde, redactSecrets, stripHostTempPaths } from './redact.js';
 import { DOC_SECTIONS } from './docs/undo.js';
+import { trimCutMarker } from './plain-text.js';
 
 export const SLATE_CONTEXT_SERVICE = 'slateContext';
 export const SLATE_CONTEXT_VERSION = 1;
@@ -39,7 +40,7 @@ export function sanitizeExportText(rawText, maxChars = 0) {
   if (maxChars > 0) {
     const chars = Array.from(text);
     if (chars.length > maxChars) {
-      text = `${chars.slice(0, Math.max(1, maxChars - 1)).join('').trimEnd()}…`;
+      text = `${trimCutMarker(chars.slice(0, Math.max(1, maxChars - 1)).join('').trimEnd())}…`;
     }
   }
   return text;

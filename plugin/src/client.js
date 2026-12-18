@@ -155,8 +155,6 @@ function randomClientId() {
 function createSnapshotFeed({ callRpc, isLiveHttp }) {
   const clientId = randomClientId();
   const listeners = new Set();
-  // Passive watchers see the same updates but never open or keep the stream (away tracker).
-  const watchers = new Set();
   let state = { snapshot: null, status: 'idle', failures: 0 };
   let source = null;
   let sseHealthy = false;
@@ -170,7 +168,7 @@ function createSnapshotFeed({ callRpc, isLiveHttp }) {
 
   const emit = (patch) => {
     state = { ...state, ...patch };
-    for (const fn of [...listeners, ...watchers]) {
+    for (const fn of [...listeners]) {
       try {
         fn();
       } catch {
@@ -342,11 +340,6 @@ function createSnapshotFeed({ callRpc, isLiveHttp }) {
         if (listeners.size === 0) stop();
       };
     },
-    /** Watch state changes without opening the stream (only while someone else subscribes). */
-    watch(listener) {
-      watchers.add(listener);
-      return () => watchers.delete(listener);
-    },
     /** One-off fetch (e.g. refresh button) without touching SSE. */
     refreshNow: () => pollOnce(),
   };
@@ -381,113 +374,6 @@ function createUiSessionHolder() {
   };
 }
 
-/**
- * M11 (§2.13): tracks this window's visibility in `localStorage('dsh-slate:away')` (helpers in
- * src/away.js) and publishes the last absence. One per window; the sidebar reads it.
- */
-function createAwayTracker({ clientId, getSnapshot, subscribeSnapshot }) {
-  const listeners = new Set();
-  let started = false;
-  let heartbeat = null;
-  const read = () => {
-    try {
-      return awayParse(typeof localStorage !== 'undefined' ? localStorage.getItem(AWAY_STORAGE_KEY) : null);
-    } catch {
-      return awayParse(null);
-    }
-  };
-  let state = read();
-  const notify = () => {
-    for (const fn of [...listeners]) {
-      try {
-        fn();
-      } catch {
-        // Isolate subscriber errors.
-      }
-    }
-  };
-  const write = (next) => {
-    const before = JSON.stringify(state.last);
-    state = next;
-    try {
-      if (typeof localStorage !== 'undefined') localStorage.setItem(AWAY_STORAGE_KEY, JSON.stringify(next));
-    } catch {
-      // Storage may be unavailable; the summary simply does not show.
-    }
-    if (JSON.stringify(next.last) !== before) notify();
-  };
-  const hidden = () => typeof document !== 'undefined' && Boolean(document.hidden);
-  const onHidden = () => write(awayOnHidden(read(), { clientId, now: Date.now(), checklist: awayChecklistCounts(getSnapshot()) }));
-  // The snapshot this window held when it came back is stale; later ones give each project's
-  // checklist count after coming back, as each checklist loads.
-  let backFrom;
-  const onVisible = () => {
-    const { state: next, returned } = awayOnVisible(read(), { clientId, now: Date.now() });
-    if (returned) backFrom = getSnapshot();
-    write(next);
-  };
-  // user 2026-12-01: the user's first action after coming back hides the banner, like ✕.
-  const onSnapshot = () => {
-    const snap = getSnapshot();
-    if (!snap) return;
-    const current = read();
-    if (awayUserActed(current.last, snap)) {
-      write(awayDismiss(current));
-      return;
-    }
-    // Per project, until every project counted when you left is known (a fresh Host start
-    // sends snapshots before the checklists load).
-    if (snap === backFrom || !current.last || current.last.dismissed || !awayPendingBack(current.last).length) return;
-    const next = awayOnBackSnapshot(current, snap);
-    if (next !== current) write(next);
-  };
-  let offSnapshot = null;
-  const onVisibility = () => (hidden() ? onHidden() : onVisible());
-  const onStorage = (e) => {
-    if (e && e.key !== AWAY_STORAGE_KEY) return;
-    const before = JSON.stringify(state.last);
-    state = read();
-    if (JSON.stringify(state.last) !== before) notify();
-  };
-  const start = () => {
-    if (started || typeof document === 'undefined') return;
-    started = true;
-    document.addEventListener('visibilitychange', onVisibility);
-    if (typeof window !== 'undefined') {
-      window.addEventListener('pagehide', onHidden);
-      window.addEventListener('storage', onStorage);
-    }
-    if (typeof subscribeSnapshot === 'function') offSnapshot = subscribeSnapshot(onSnapshot);
-    heartbeat = setInterval(() => {
-      if (!hidden()) write(awayHeartbeat(read(), { clientId, now: Date.now() }));
-    }, AWAY_HEARTBEAT_MS);
-    onVisibility();
-  };
-  const stop = () => {
-    if (!started) return;
-    started = false;
-    document.removeEventListener('visibilitychange', onVisibility);
-    if (typeof window !== 'undefined') {
-      window.removeEventListener('pagehide', onHidden);
-      window.removeEventListener('storage', onStorage);
-    }
-    if (heartbeat !== null) clearInterval(heartbeat);
-    heartbeat = null;
-    if (offSnapshot) offSnapshot();
-    offSnapshot = null;
-  };
-  return {
-    start,
-    stop,
-    getLast: () => state.last,
-    dismiss: () => write(awayDismiss(read())),
-    subscribe(fn) {
-      listeners.add(fn);
-      return () => listeners.delete(fn);
-    },
-  };
-}
-
 function useFeedState(feed) {
   const [state, setState] = useState(() => feed.getState());
   useEffect(() => {
@@ -502,21 +388,12 @@ function useFeedState(feed) {
 function createSlateApi(callRpc) {
   return {
     setProjectMode: (payload) => callRpc('setProjectMode', payload),
-    reportWrongReminder: (payload) => callRpc('reportWrongReminder', payload),
-    getQuickRules: (payload) => callRpc('getQuickRules', payload),
-    applyQuickRule: (payload) => callRpc('applyQuickRule', payload),
     getRules: (payload) => callRpc('getRules', payload || {}),
     revokeRule: (payload) => callRpc('revokeRule', payload),
     restoreRule: (payload) => callRpc('restoreRule', payload),
     revertRules: (payload) => callRpc('revertRules', payload),
-    acceptSuggestion: (payload) => callRpc('acceptSuggestion', payload),
-    dismissSuggestion: (payload) => callRpc('dismissSuggestion', payload),
-    learnNow: (payload) => callRpc('learnNow', payload || {}),
-    getLearnState: (payload) => callRpc('getLearnState', payload || {}),
-    detectLearnModels: (payload) => callRpc('detectLearnModels', payload || {}),
+    detectDecisionModels: (payload) => callRpc('detectDecisionModels', payload || {}),
     testDecisionModel: (payload) => callRpc('testDecisionModel', payload || {}),
-    prepareDecisionAssist: (payload) => callRpc('prepareDecisionAssist', payload || {}),
-    assistDecisionModelSetup: (payload) => callRpc('assistDecisionModelSetup', payload || {}),
     getOverlayState: (payload) => callRpc('getOverlayState', payload || {}),
     undoDocEdit: (payload) => callRpc('undoDocEdit', payload),
     approvePendingEdit: (payload) => callRpc('approvePendingEdit', payload),
@@ -545,8 +422,10 @@ function createSlateApi(callRpc) {
     toggleLedgerTodo: (payload) => callRpc('toggleLedgerTodo', payload),
     deleteLedgerTodo: (payload) => callRpc('deleteLedgerTodo', payload),
     readStrataFoldDetail: (payload) => callRpc('readStrataFoldDetail', payload),
-    setBriefSync: (payload) => callRpc('setBriefSync', payload),
-    getMcpSetup: (payload) => callRpc('getMcpSetup', payload),
+    undoLedgerActivity: (payload) => callRpc('undoLedgerActivity', payload),
+    searchLedger: (payload) => callRpc('searchLedger', payload),
+    startRelaySession: (payload) => callRpc('startRelaySession', payload),
+    setAutoLedger: (payload) => callRpc('setAutoLedger', payload),
   };
 }
 

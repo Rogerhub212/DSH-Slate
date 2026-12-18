@@ -1,5 +1,5 @@
-// FR-33 / FR-34 / AC-40 / AC-41: project work mode detection, per-project reminder policy,
-// and built-in single-language runner path coverage.
+// FR-33 / FR-34 / AC-40 / AC-41: project work mode detection and built-in single-language
+// runner path coverage.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -7,25 +7,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   CODE_MANIFEST_FILES,
-  CODE_REMIND_KINDS,
   detectProjectMode,
   effectiveProjectMode,
-  effectiveProjectRemind,
-  GENERAL_REMIND_KINDS,
   PROJECT_MODES,
 } from '../src/project-mode.js';
 import { BUILTIN_RUNNER_COVERS, runnerCoversPath } from '../src/runner-scope.js';
-import { effectiveRemind, REMIND_KINDS, resolveSettings } from '../src/settings.js';
 
-test('AC-40: project mode constants partition all 8 reminder kinds cleanly', () => {
+test('AC-40: project mode constants', () => {
   assert.deepEqual(PROJECT_MODES, ['auto', 'code', 'general']);
   assert.equal(Object.isFrozen(PROJECT_MODES), true);
-  assert.deepEqual([...CODE_REMIND_KINDS].sort(), ['failing', 'gap', 'regress', 'stale']);
-  assert.deepEqual([...GENERAL_REMIND_KINDS].sort(), ['conflict', 'loop', 'recon', 'relay']);
-
-  const union = new Set([...CODE_REMIND_KINDS, ...GENERAL_REMIND_KINDS]);
-  assert.equal(union.size, CODE_REMIND_KINDS.size + GENERAL_REMIND_KINDS.size, 'groups are disjoint');
-  assert.deepEqual([...union].sort(), [...REMIND_KINDS].sort(), 'groups cover every reminder kind');
   assert.equal(CODE_MANIFEST_FILES.has('package.json'), true);
   assert.equal(CODE_MANIFEST_FILES.has('pyproject.toml'), true);
   assert.equal(CODE_MANIFEST_FILES.has('Cargo.toml'), true);
@@ -115,39 +105,6 @@ test('AC-40: effectiveProjectMode enforces manual > rule > detected precedence',
   assert.equal(effectiveProjectMode('auto', 'general', undefined), 'general');
   assert.equal(effectiveProjectMode(undefined, 'code'), 'code');
   assert.equal(effectiveProjectMode(null, 'unknown'), 'general');
-});
-
-test('AC-40: effectiveProjectRemind disables code kinds in general mode without mutating global config', () => {
-  const globalStandard = effectiveRemind(resolveSettings({ remindLevel: 'standard', remindEnabled: true }), { env: {}, strataLines: true });
-  const inCode = effectiveProjectRemind(globalStandard, 'code');
-  assert.equal(inCode, globalStandard, 'code mode preserves globalRemind directly');
-  assert.equal(inCode.types.failing, true);
-  assert.equal(inCode.types.gap, false, '0.3.2 removes speculative gap reminders');
-  assert.equal(inCode.types.stale, false, '0.3.2 removes speculative stale reminders');
-  assert.equal(inCode.types.regress, false, '0.3.2 removes speculative regress reminders');
-  for (const k of GENERAL_REMIND_KINDS) assert.equal(inCode.types[k], true);
-
-  const inGeneral = effectiveProjectRemind(globalStandard, 'general');
-  assert.notEqual(inGeneral, globalStandard);
-  assert.notEqual(inGeneral.types, globalStandard.types);
-  for (const k of CODE_REMIND_KINDS) {
-    assert.equal(inGeneral.types[k], false, `general mode disables ${k}`);
-  }
-  assert.equal(globalStandard.types.failing, true, 'globalStandard.failing is not mutated');
-  for (const k of GENERAL_REMIND_KINDS) {
-    assert.equal(inGeneral.types[k], globalStandard.types[k], `general mode preserves ${k}`);
-  }
-
-  // Respects individually disabled general kinds (e.g. restrained turns off relay/recon)
-  const globalRestrained = effectiveRemind(resolveSettings({ remindLevel: 'restrained', remindEnabled: true }), { env: {}, strataLines: true });
-  const restrainedGeneral = effectiveProjectRemind(globalRestrained, 'general');
-  assert.equal(restrainedGeneral.types.conflict, true);
-  assert.equal(restrainedGeneral.types.loop, true);
-  assert.equal(restrainedGeneral.types.relay, false);
-  assert.equal(restrainedGeneral.types.recon, false);
-  for (const k of CODE_REMIND_KINDS) assert.equal(restrainedGeneral.types[k], false);
-
-  assert.equal(effectiveProjectRemind(null, 'general'), null);
 });
 
 test('AC-41: runnerCoversPath scopes built-in Python, TypeScript, Rust, and Go checkers', () => {

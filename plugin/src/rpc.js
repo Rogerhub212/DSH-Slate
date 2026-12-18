@@ -12,19 +12,14 @@
  * (`getState`, `updateGoal`, `createTask`, …), returns `slate/unknown-endpoint`.
  */
 
-import { createHash } from 'node:crypto';
 import { basename, dirname, posix, win32 } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { createSingleFlight } from './single-flight.js';
 import { DEFAULT_SETTINGS, snapshotSettings } from './settings.js';
 import { archivedSessionIds, getLiveSession, listHostSessions } from './discovery.js';
 import { isMachineSession } from './state-machine.js';
 import { runnerSigOf } from './observer.js';
 import { PROJECT_MODES } from './project-mode.js';
-import { quickRulesForReminder } from './rules/compiler.js';
-import { learnedRuleId, userRuleId, validateRule } from './rules/schema.js';
 import { sessionWorkingDirectory } from './vendor/project-scope.js';
-import { buildDecisionSetupPrompt, listAssistWorkspaces } from './dispatch.js';
 import { isProjectId } from './store.js';
 import { detectVetoText, sanitizeExternalEdits } from './docs/managed-store.js';
 import { resolveWorkspaceRepoRoot } from './docs/repo-docs.js';
@@ -34,11 +29,15 @@ import { redactSecrets } from './redact.js';
 import { ovDisambiguateProjectEntries, ovExtractFolderInfo, ovResolveSafeLabelParts, ovSanitizeProjectLabel, ovTextDigest } from './ui/overlay-model.js';
 import { detectParallelFileConflicts, isConflictDismissed } from './handoff/brief.js';
 import { TURN_NOTICE_MAX_CHARS } from './remind/deliver.js';
+import { prefilterLedgerText, applyLedgerOps, ledgerMemoryId, planLedgerOps, undoLedgerActivity } from './ledger/auto-ledger.js';
+import { extractProjectRulesFromText } from './learn/project-rules.js';
+import { SEARCH_QUERY_MAX, searchLedgerItems } from './ledger/search.js';
+import { buildRelayPack } from './handoff/relay.js';
+import { ratioThresholds } from './snapshot.js';
+import { autoDigestTopic, cleanArchiveText } from './ledger/fold-text.js';
+import { summarizeDigestWithModel } from './ledger/fold-digest.js';
+import { stripInlineMarkdown } from './plain-text.js';
 
-function ledgerMemoryId(text) {
-  const norm = String(text ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
-  return `u.${createHash('sha256').update(norm).digest('hex').slice(0, 12)}`;
-}
 
 export const RPC_PATH = '/api/dsh-slate/rpc';
 export const SSE_PATH = '/api/dsh-slate/events';
@@ -64,8 +63,9 @@ export function createEmptySnapshot(options = {}) {
     eventAt: null,
     userActedAt: null,
     settings: snapshotSettings({ ...DEFAULT_SETTINGS, ...(options.settings || {}) }),
-    capabilities: { strata: false, strataLines: false, mem0Context: false, mem0Milestone: false, learnLlm: false, mem0ExcludesSlate: null, family: { strata: { state: 'absent' }, mem0: { state: 'absent' } }, coldHistory: false, dispatch: false, remind: false, hostVersion: null },
-    learnSummary: null,
+    capabilities: { strata: false, strataLines: false, mem0Context: false, mem0Milestone: false, ledgerLlm: false, mem0ExcludesSlate: null, family: { strata: { state: 'absent' }, mem0: { state: 'absent' } }, coldHistory: false, dispatch: false, hostVersion: null },
+    decisionModel: null,
+    autoLedger: { enabled: true },
     projects: [],
     sessions: [],
   };
@@ -401,68 +401,31 @@ export function createEngineEndpoints(engine) {
 
 
   const fixFlight = createSingleFlight();
-  const takeoverFlight = createSingleFlight();
 
-  /** 「在原会话修复」: the body of `dispatchFixInPlace` (one run per session and cause). */
+  /** 「在原会话修复」: the body of `dispatchFixInPlace` (one run per session). */
   async function fixInPlace(payload) {
     const rec = requireSession(payload.sessionId);
     const d = engine.dispatch;
     if (!d || typeof d.triggerPromptInSession !== 'function' || typeof d.buildFixInPlacePrompt !== 'function') throw rpcError('slate/dispatch-unavailable', 'Dispatch is not available');
-    const hasCause = payload.causeId !== undefined && payload.causeId !== null && payload.causeId !== '';
-    if (hasCause && (typeof payload.causeId !== 'string' || !/^c[0-9a-f]{16}$/.test(payload.causeId))) {
-      throw rpcError('slate/invalid-params', 'causeId is invalid');
-    }
     // 0.2.2: `preview: true` returns the prompt without sending it (the hover preview).
     const preview = payload.preview === true;
-    const r = engine.reminders;
+    const facts = engine.facts;
     const state = engine.effectiveState(rec);
-    let cause = null;
-    if (hasCause) {
-      if (!r) throw rpcError('slate/unavailable', 'Reminders are not available');
-      // A failing cause is fixed; any other escalated kind is 「在原会话处理」 (NOTES 「要你看」).
-      cause = typeof r.handleHereCause === 'function' ? r.handleHereCause(rec, payload.causeId) : r.fixInPlaceCause(rec, payload.causeId);
-    } else if (state !== 'error' && !(state === 'failing' && (!r?.failingOwned?.(rec) || r?.escalated?.(rec)))) {
-      throw rpcError('slate/cause-not-found', 'Nothing to fix in this session');
-    }
+    if (state !== 'error' && state !== 'failing') throw rpcError('slate/nothing-to-fix', 'Nothing to fix in this session');
     if (!preview) {
       if (rec.turnOpen || state === 'running' || state === 'approval' || state === 'question') throw rpcError('slate/session-busy', 'The session is running');
       if (rec.runningElsewhere === true && !rec.live) throw rpcError('slate/session-elsewhere', 'This session is running in another DSH window');
     }
     const workspacePath = rec.workspacePath || rec.cwd;
     if (!workspacePath) throw rpcError('slate/invalid-workspace', 'Unknown workspace');
-    const lang = r?.sessionLang?.(rec) || (payload.locale === 'en' ? 'en' : 'zh');
-    // 「未通过 + 要你看」 (NOTES last part): a failing fix also settles an escalated gap / stale
-    // (its prompt names them). An error fix handles the error only: its prompt does not.
-    const errorFix = !cause && state === 'error';
-    const others = (cause && cause.kind !== 'failing') || errorFix
-      ? []
-      : (typeof r?.escalatedCauses === 'function' ? r.escalatedCauses(rec) : []).filter((c) => c.kind === 'gap' || c.kind === 'stale');
-    const also = others.length ? { files: others[0].params?.files || [], reminded: others[0].attempts } : null;
+    const lang = facts?.sessionLang?.(rec) || (payload.locale === 'en' ? 'en' : 'zh');
     let prompt;
-    if (cause && cause.kind !== 'failing') {
-      const p = cause.params || {};
-      prompt = d.buildFixInPlacePrompt({
-        kind: 'remind',
-        lang,
-        remind: {
-          kind: cause.kind,
-          reminded: cause.attempts,
-          files: Array.isArray(p.files) ? p.files : [],
-          cmd: p.cmd || '',
-          runner: p.runner || cause.key || '',
-          file: p.file || '',
-          other: p.other || '',
-          prior: cause.kind === 'gap' && typeof r.lastCheckCommand === 'function' ? r.lastCheckCommand(rec) : '',
-          afterCheck: p.afterCheck === true,
-        },
-      });
-    } else if (errorFix) {
+    if (state === 'error') {
       const err = rec.error || {};
       prompt = d.buildFixInPlacePrompt({ kind: 'error', lang, errorText: engine.redact(err.message || err.code || ''), at: rec.stateAt, now: now() });
     } else {
-      const sig = cause ? (cause.runner || cause.params?.runner || cause.key || '') : '';
       const failed = rec.evidence.filter((e) => e.status === 'failed' && e.interesting !== false && e.tier !== 'B');
-      const ev = [...failed].reverse().find((e) => !sig || runnerSigOf(e.command) === sig) || null;
+      const ev = failed[failed.length - 1] || null;
       let output = '';
       if (ev) {
         try {
@@ -471,29 +434,24 @@ export function createEngineEndpoints(engine) {
           output = ev.summary || '';
         }
       }
-      const runner = sig || (ev ? runnerSigOf(ev.command) : '');
+      const runner = ev ? runnerSigOf(ev.command) : '';
       prompt = d.buildFixInPlacePrompt({
         kind: 'failing',
         lang,
-        command: ev?.command || cause?.params?.cmd || runner,
-        exitCode: Number.isInteger(ev?.exitCode) ? ev.exitCode : (Number.isInteger(cause?.params?.code) ? cause.params.code : null),
-        at: ev?.at || cause?.params?.time || 0,
-        nth: runner && r?.turnFailCount ? r.turnFailCount(rec, runner) : 0,
+        command: ev?.command || '',
+        exitCode: Number.isInteger(ev?.exitCode) ? ev.exitCode : null,
+        at: ev?.at || 0,
+        nth: runner && facts?.turnFailCount ? facts.turnFailCount(rec, runner) : 0,
         output: d.outputTail(engine.redact(output)),
-        reminded: cause ? cause.attempts : 0,
         now: now(),
-        also,
       });
     }
     if (preview) return { sessionId: rec.id, prompt: engine.redact(prompt) };
     const result = await d.triggerPromptInSession(engine.ctx, { workspacePath, targetSessionId: rec.id, prompt: engine.redact(prompt) });
-    let escalated = Boolean(rec.escalated);
-    if (cause) escalated = r.closeCause(rec, cause.causeId, 'replied').escalated;
-    for (const c of others) escalated = r.closeCause(rec, c.causeId, 'replied').escalated;
     engine.hub.markDirty();
     engine.hub.flushNow?.();
-    return { sessionId: result.sessionId, replied: Boolean(cause) || others.length > 0, escalated };
-}
+    return { sessionId: result.sessionId };
+  }
 
   function scrubPrivateNames(text, privateNames = []) {
     let out = String(text ?? '');
@@ -511,7 +469,8 @@ export function createEngineEndpoints(engine) {
   }
 
   function cleanOverlayText(val, maxLen, privateNames = []) {
-    return scrubPrivateNames(sanitizeExportText(val ?? '', maxLen), privateNames);
+    // Plain text in the overlay: Markdown goes before the cut.
+    return scrubPrivateNames(sanitizeExportText(stripInlineMarkdown(val ?? ''), maxLen), privateNames);
   }
 
   function safeOverlayId(val, maxLen = 80) {
@@ -1249,6 +1208,162 @@ export function createEngineEndpoints(engine) {
     return cleanOverlayText(rec.eventTitle || rec.listTitle || rec.firstUserText || '', 80, privateNames);
   }
 
+  // ---- 0.3.2 ④ 边聊边记 (auto ledger) ----
+  function mem0AvailableNow() {
+    const contracts = safeTrioContracts();
+    return Boolean(
+      (contracts.mem0Sync?.state && contracts.mem0Sync.state !== 'off')
+      || (contracts.mem0Context?.state && contracts.mem0Context.state !== 'off')
+    );
+  }
+
+  const autoLedgerDeps = {
+    isPromoted: (projectId, ruleId) => {
+      const rec = engine.managedStore?.getSnapshot(projectId)?.meta?.promotedMem0Rules?.[ruleId];
+      return Boolean(rec && rec.promoteStatus !== 'queued' && rec.event !== 'QUEUED');
+    },
+    emitSuperseded: (projectId, ruleId, oldText) => {
+      if (!mem0AvailableNow() || !oldText) return false;
+      const ok = emitDecisionSuperseded(engine.ctx, { projectId, decisionId: ruleId, oldSummary: oldText, at: now() });
+      if (ok && typeof engine.managedStore?.recordTrioStat === 'function') {
+        engine.managedStore.recordTrioStat(projectId, 'supersededSyncedCount', 1).catch(() => {});
+      }
+      return Boolean(ok);
+    },
+    repromote: async (projectId, ruleId) => {
+      const stateAfter = await engine.managedStore.readProject(projectId);
+      const rule = (stateAfter.rules || []).find((r) => r && r.id === ruleId);
+      if (!rule?.text) return false;
+      const { allRulePrivateList } = await collectRulePrivacyContext(projectId, stateAfter.meta);
+      const cleanText = cleanOverlayText(rule.text, 500, allRulePrivateList);
+      await engine.managedStore.unmarkRulePromotedToMem0?.(projectId, ruleId);
+      const res = await promoteRuleToMem0Handler({
+        projectId,
+        ruleId,
+        expectedTextDigest: ovTextDigest(cleanText),
+        confirmedByUser: true,
+      }).catch(() => null);
+      return Boolean(res?.ok);
+    },
+  };
+
+  const autoLedgerChains = new Map();
+  const autoLedgerSeen = new Set();
+  /** Called for every user chat line (index.js tracker). Never throws; resolves to the applied activities. */
+  function runAutoLedger(sessionId, text, entry = null) {
+    const store = engine.managedStore;
+    const seenKey = `${sessionId}:${entry?.id || (Number.isFinite(entry?.seq) ? `s${entry.seq}` : '')}:${String(text ?? '').slice(0, 200)}`;
+    if (autoLedgerSeen.has(seenKey)) return Promise.resolve([]);
+    autoLedgerSeen.add(seenKey);
+    while (autoLedgerSeen.size > 500) autoLedgerSeen.delete(autoLedgerSeen.keys().next().value);
+    if (!store || typeof store.recordLedgerActivity !== 'function') return Promise.resolve([]);
+    if (store.getPrefsSync?.().autoLedger === false) return Promise.resolve([]);
+    const rec = typeof sessionId === 'string' && engine.index ? engine.index.get(sessionId) : null;
+    const projectId = rec && !rec.hidden && typeof rec.projectId === 'string' && /^p[0-9a-f]{16}$/.test(rec.projectId) ? rec.projectId : '';
+    if (!projectId || typeof text !== 'string' || !text.trim()) return Promise.resolve([]);
+    // Acknowledgements, commands and code stop here, before any project folder is created or written.
+    if (prefilterLedgerText(text).skip) return Promise.resolve([]);
+    const prev = autoLedgerChains.get(projectId) || Promise.resolve();
+    const run = prev.then(async () => {
+      const prefs = await store.readPrefs?.();
+      if (prefs && prefs.autoLedger === false) return [];
+      const pname = projectNameOf(projectId);
+      await store.ensureProject(projectId, pname ? { name: pname } : {});
+      const state = await store.readProject(projectId);
+      const snap = store.getSnapshot(projectId);
+      const memories = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : (state.rules || []);
+      const settings = engine.getSettings ? engine.getSettings() : DEFAULT_SETTINGS;
+      const plan = await planLedgerOps({ ctx: engine.ctx, settings, text, memories, todos: state.todos || [] });
+      if (!plan.ops.length) return [];
+      const activities = await applyLedgerOps({ managedStore: store, projectId, sessionId, ops: plan.ops, deps: autoLedgerDeps });
+      if (activities.length) {
+        engine.hub?.markDirty?.();
+        engine.hub?.flushNow?.();
+      }
+      return activities;
+    }).catch(() => []);
+    autoLedgerChains.set(projectId, run);
+    run.finally(() => {
+      if (autoLedgerChains.get(projectId) === run) autoLedgerChains.delete(projectId);
+    });
+    return run;
+  }
+  /**
+   * Corrections in a manual Strata fold summary → 边聊边记 memories (index.js fold handler).
+   * Runs in the same per-project chain as chat lines, so a correction that both the chat line and
+   * the fold summary state is checked against the memory the chat line already wrote.
+   */
+  function runFoldCorrections(projectId, sessionId, summary) {
+    const store = engine.managedStore;
+    if (!store || !projectId || typeof summary !== 'string' || !summary.trim()) return Promise.resolve({ ok: true, skipped: 'empty' });
+    if (store.getPrefsSync?.().autoLedger === false) return Promise.resolve({ ok: true, skipped: 'auto-ledger-off' });
+    const prev = autoLedgerChains.get(projectId) || Promise.resolve();
+    const run = prev.then(async () => {
+      const settings = engine.getSettings ? engine.getSettings() : DEFAULT_SETTINGS;
+      const res = await extractProjectRulesFromText({
+        ctx: engine.ctx,
+        settings,
+        projectId,
+        text: summary,
+        managedStore: store,
+        sessionId: typeof sessionId === 'string' ? sessionId : '',
+        deps: autoLedgerDeps,
+        seenHashes: foldCorrectionSeen,
+      });
+      if (res?.activities?.length) {
+        engine.hub?.markDirty?.();
+        engine.hub?.flushNow?.();
+      }
+      return res;
+    }).catch(() => ({ ok: false, reason: 'learn-failed' }));
+    autoLedgerChains.set(projectId, run);
+    run.finally(() => {
+      if (autoLedgerChains.get(projectId) === run) autoLedgerChains.delete(projectId);
+    });
+    return run;
+  }
+  const foldCorrectionSeen = new Set();
+  const autoDigestSeen = new Set();
+  /**
+   * A Strata automatic digest has no summary: the decision model writes a topic and 1–3 sentences
+   * once, in the background (index.js fold handler, never awaited). Without a model nothing is
+   * called and the deterministic text stays.
+   */
+  function runAutoDigest(projectId, fold) {
+    const store = engine.managedStore;
+    if (!store || typeof store.setFoldDigest !== 'function' || !projectId || !fold?.foldId) return Promise.resolve(null);
+    if (!autoDigestTopic(fold.topic) || typeof fold.summary !== 'string' || !fold.summary.trim()) return Promise.resolve(null);
+    const key = `${projectId}:${fold.sessionId || ''}:${fold.foldId}`;
+    if (autoDigestSeen.has(key)) return Promise.resolve(null);
+    autoDigestSeen.add(key);
+    while (autoDigestSeen.size > 500) autoDigestSeen.delete(autoDigestSeen.keys().next().value);
+    const prev = autoLedgerChains.get(projectId) || Promise.resolve();
+    const run = prev.then(async () => {
+      const state = await store.readProject(projectId);
+      const cur = (state.folds || []).find((f) => f && f.foldId === fold.foldId && (f.sessionId || '') === (fold.sessionId || ''));
+      if (!cur || cur.digestBy === 'model') return null;
+      const settings = engine.getSettings ? engine.getSettings() : DEFAULT_SETTINGS;
+      const { digest } = await summarizeDigestWithModel({ ctx: engine.ctx, settings, summary: fold.summary });
+      if (!digest) return null;
+      const res = await store.setFoldDigest(projectId, { foldId: fold.foldId, sessionId: fold.sessionId || '', ...digest });
+      if (res?.ok) {
+        engine.hub?.markDirty?.();
+        engine.hub?.flushNow?.();
+      }
+      return res;
+    }).catch(() => null);
+    autoLedgerChains.set(projectId, run);
+    run.finally(() => {
+      if (autoLedgerChains.get(projectId) === run) autoLedgerChains.delete(projectId);
+    });
+    return run;
+  }
+  if (engine.ledgerHooks && typeof engine.ledgerHooks === 'object') {
+    engine.ledgerHooks.onUserText = runAutoLedger;
+    engine.ledgerHooks.onFoldSummary = runFoldCorrections;
+    engine.ledgerHooks.onAutoDigest = runAutoDigest;
+  }
+
   function buildV3Ledger({
     projectId,
     projectName,
@@ -1277,6 +1392,7 @@ export function createEngineEndpoints(engine) {
           tier: Number.isInteger(f.tier) && f.tier > 0 ? f.tier : 1,
           topic: cleanOverlayText(f.topic || '', 120, privateNames),
           summary: cleanOverlayText(f.summary || '', 500, privateNames),
+          ...(f.autoCount ? { autoCount: f.autoCount } : {}),
           bullets: Array.isArray(f.bullets)
             ? f.bullets.map((b) => cleanOverlayText(b, 200, privateNames)).filter(Boolean).slice(0, 6)
             : [],
@@ -1295,6 +1411,25 @@ export function createEngineEndpoints(engine) {
       context: new Set((Array.isArray(state?.doc?.context) ? state.doc.context : []).map((d) => d?.id).filter(Boolean)),
     };
 
+    const mem0ActiveEarly = Boolean(
+      (trioContracts?.mem0Context?.state && trioContracts.mem0Context.state !== 'off')
+      || (trioContracts?.mem0Sync?.state && trioContracts.mem0Sync.state !== 'off')
+    );
+    const trioActiveEarly = mem0ActiveEarly;
+    const activityList = Array.isArray(state?.meta?.ledgerActivity) ? state.meta.ledgerActivity : [];
+    const liveActivityByTarget = new Map();
+    for (const a of activityList) {
+      if (a && !a.undone && a.targetId) liveActivityByTarget.set(`${a.kind === 'add_todo' || a.kind === 'done_todo' ? 'todo' : 'mem'}:${a.targetId}`, a);
+    }
+    const activityView = (a) => (a ? {
+      id: safeOverlayId(a.id, 80),
+      kind: a.kind,
+      at: a.at || 0,
+      text: cleanOverlayText(a.text || '', 300, allRulePrivateList),
+      ...(a.oldText ? { oldText: cleanOverlayText(a.oldText, 300, allRulePrivateList) } : {}),
+      ...(a.mem0Superseded && trioActiveEarly ? { mem0Superseded: true } : {}),
+      ...(a.sessionId ? { sessionId: safeOverlayId(a.sessionId, 120) } : {}),
+    } : null);
     const memories = [];
     const seenMemoryTexts = new Set();
     for (const r of [...(effectiveRules || [])].reverse()) {
@@ -1317,6 +1452,9 @@ export function createEngineEndpoints(engine) {
         readonlyFromRepoDocs: Boolean(snap?.docsDetected && !localRuleIds.has(r.id)),
         digest: ovTextDigest(text),
         createdAt: typeof r.createdAt === 'number' ? r.createdAt : 0,
+        ...(r.source === 'auto' ? { auto: true } : {}),
+        ...(r.sessionId ? { sessionId: safeOverlayId(r.sessionId, 120) } : {}),
+        ...(liveActivityByTarget.has(`mem:${r.id}`) ? { activity: activityView(liveActivityByTarget.get(`mem:${r.id}`)) } : {}),
       });
     }
     for (const sec of ['spec', 'decision', 'context']) {
@@ -1357,6 +1495,10 @@ export function createEngineEndpoints(engine) {
         done: Boolean(td.done),
         createdAt: typeof td.createdAt === 'number' ? td.createdAt : 0,
         updatedAt: typeof td.updatedAt === 'number' ? td.updatedAt : 0,
+        ...(td.source === 'auto' ? { auto: true } : {}),
+        ...(td.doneBy === 'auto' && td.done ? { autoDone: true } : {}),
+        ...(td.sessionId ? { sessionId: safeOverlayId(td.sessionId, 120) } : {}),
+        ...(liveActivityByTarget.has(`todo:${td.id}`) ? { activity: activityView(liveActivityByTarget.get(`todo:${td.id}`)) } : {}),
       }))
       .filter((td) => td.text);
 
@@ -1422,6 +1564,37 @@ export function createEngineEndpoints(engine) {
       }
     }
 
+    // 0.3.2 ① 带着进度开新对话: context pressure of the current chat (Strata only) and the pack
+    // this chat was started with.
+    const strataOn = Boolean(
+      (trioContracts?.strataBudget?.state && trioContracts.strataBudget.state !== 'off')
+      || (trioContracts?.strataArchive?.state && trioContracts.strataArchive.state !== 'off')
+    );
+    const curRec = currentSessionId && activeRec && activeRec.id === currentSessionId ? activeRec : null;
+    const curRatio = curRec?.ratio?.ratio;
+    const contextHigh = Boolean(
+      strataOn && curRec?.live && typeof curRatio === 'number' && curRatio >= ratioThresholds(curRec.ratio).showMin
+    );
+    const incomingPack = currentSessionId ? engine.relayPacks?.get?.(currentSessionId) || null : null;
+    const relay = {
+      strataOn,
+      canStart: Boolean(curRec && typeof engine.dispatch?.triggerRelaySession === 'function'),
+      contextHigh,
+      turns: Number(curRec?.turn) || 0,
+      incoming: incomingPack && incomingPack.projectId === projectId
+        ? {
+            fromSessionId: incomingPack.fromSessionId,
+            fromTitle: cleanOverlayText(incomingPack.fromTitle, 60, privateNames),
+            at: incomingPack.at,
+            stageKind: incomingPack.stageKind,
+            stageText: cleanOverlayText(incomingPack.stageText, 300, privateNames),
+            memories: incomingPack.memories.map((m) => cleanOverlayText(m, 150, allRulePrivateList)).filter(Boolean),
+            todos: incomingPack.todos.map((m) => cleanOverlayText(m, 120, privateNames)).filter(Boolean),
+            delivered: Boolean(incomingPack.delivered),
+          }
+        : null,
+    };
+
     const trioActive = Boolean(
       (trioContracts?.strataBudget?.state && trioContracts.strataBudget.state !== 'off')
       || (trioContracts?.strataArchive?.state && trioContracts.strataArchive.state !== 'off')
@@ -1455,66 +1628,25 @@ export function createEngineEndpoints(engine) {
       todos,
       strataFolds,
       pendingSession,
-      briefEnabled: state?.meta?.briefEnabled === true,
       trioActive,
+      autoLedger: {
+        enabled: engine.managedStore?.getPrefsSync?.().autoLedger !== false,
+        seq: Number(state?.meta?.ledgerSeq) || 0,
+        latest: activityView([...activityList].reverse().find((a) => a && !a.undone) || null),
+      },
+      relay,
+      crossSync: (() => {
+        const v = currentSessionId ? engine.crossSyncLog?.recent?.(currentSessionId) : null;
+        if (!v || v.projectId !== projectId) return null;
+        return {
+          fromSessionId: safeOverlayId(v.fromSessionId, 120),
+          fromTitle: cleanOverlayText(v.fromTitle, 60, privateNames),
+          count: Number(v.count) || 0,
+          at: v.at || 0,
+        };
+      })(),
       summaryPlainText: summaryLines.join('\n').trim(),
     };
-  }
-
-  function formatReadOnlyBriefMarkdown({ projectName, ledger, updatedIso }) {
-    const lines = [
-      `# ${projectName || 'Slate Project Brief'}`,
-      '',
-      `> Read-only snapshot exported by DSH-Slate (${updatedIso}).`,
-      '',
-      '## Progress Recap',
-      ledger?.progressRecap?.now ? `- ${ledger.progressRecap.now}` : '- Ready to continue.',
-      ...(ledger?.progressRecap?.next ? [`- Next: ${ledger.progressRecap.next}`] : []),
-      '',
-      '## Project Memory',
-      ...(ledger?.memories?.length
-        ? ledger.memories.map((m) => `- ${m.veto ? '[Constraint] ' : ''}${m.text}${m.global ? ' (synced to Mem0)' : ''}`)
-        : ['- None recorded yet.']),
-      '',
-      '## Todos',
-      ...(ledger?.todos?.length
-        ? ledger.todos.map((td) => `- [${td.done ? 'x' : ' '}] ${td.text}`)
-        : ['- None']),
-      '',
-    ];
-    return lines.join('\n');
-  }
-
-  async function syncBriefForProject(projectId, opts = {}) {
-    if (!engine.managedStore || typeof engine.managedStore.syncBriefIfEnabled !== 'function') return;
-    const state = await engine.managedStore.readProject(projectId);
-    if (!state?.meta?.briefEnabled) return;
-    const snap = engine.managedStore.getSnapshot(projectId);
-    const cwdsByPid = buildVisibleCwdsByPid();
-    const repoRoot = resolveProjectRepoRoot(projectId, state, snap, { cwdsByPid });
-    if (!repoRoot) return;
-    const { privateNames, allRulePrivateList } = await collectRulePrivacyContext(projectId, state.meta, { cwdsByPid });
-    const display = await resolveProjectDisplayEntries([projectId], { getCwdsByPid: () => cwdsByPid });
-    const projectName = display[0]?.name || projectId;
-    const ledger = buildV3Ledger({
-      projectId,
-      projectName,
-      state,
-      snap,
-      effectiveDoc: snap?.docsDetected && snap?.doc ? snap.doc : state.doc,
-      effectiveRules: snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : state.rules,
-      promotedMap: state.meta?.promotedMem0Rules || {},
-      privateNames,
-      allRulePrivateList,
-      trioContracts: safeTrioContracts(),
-      currentSessionId: opts.currentSessionId || '',
-    });
-    const md = formatReadOnlyBriefMarkdown({
-      projectName,
-      ledger,
-      updatedIso: new Date(now()).toISOString(),
-    });
-    await engine.managedStore.syncBriefIfEnabled(projectId, md, repoRoot).catch(() => {});
   }
 
   async function getOverlayStateHandler(payload) {
@@ -2045,93 +2177,36 @@ export function createEngineEndpoints(engine) {
       throw rpcError('slate/unavailable', 'Saving to memory is not available yet');
     },
 
-    /** §5.2 (new direction): the reminder log of a project, newest first, paged by `before`. */
-    getReminderLog(payload) {
-      if (payload.projectId !== 'unassigned') requireProject(payload.projectId);
-      if (!engine.reminders) return { entries: [], more: false };
-      if (payload.before !== undefined && (typeof payload.before !== 'string' || !Number.isFinite(Date.parse(payload.before)))) {
-        throw rpcError('slate/invalid-params', 'before must be an ISO time');
-      }
-      if (payload.limit !== undefined && (!Number.isInteger(payload.limit) || payload.limit < 1 || payload.limit > 200)) {
-        throw rpcError('slate/invalid-params', 'limit must be 1–200');
-      }
-      return engine.reminders.pageLog(payload.projectId, { before: payload.before, limit: payload.limit ?? 50 });
-    },
-
-    /**
-     * §2.11.5 "start a new session to take over": only for a session live in this process
-     * whose cause escalated, or when the setting is `spawn`. The brief is built on the Host;
-     * the client passes ids only.
-     */
-    async spawnTakeover(payload) {
-      const rec = requireSession(payload.sessionId);
-      if (typeof payload.causeId !== 'string' || !/^c[0-9a-f]{16}$/.test(payload.causeId)) {
-        throw rpcError('slate/invalid-params', 'causeId is invalid');
-      }
-      if (!engine.reminders) throw rpcError('slate/unavailable', 'Reminders are not available');
-      if (!getLiveSession(engine.ctx, rec.id) && !engine.ctx.get?.('agents')?.get?.(rec.id)) {
-        throw rpcError('slate/session-not-live', 'Only a session open in this window can be handed over');
-      }
-      // One hand-over per session and cause at a time: a second click gets the same new session.
-      const result = await takeoverFlight.run(`${rec.id}|${payload.causeId}`, () => engine.reminders.spawnTakeover(rec, payload.causeId));
-      engine.hub.markDirty();
-      engine.hub.flushNow?.();
-      return result;
-    },
-
     /**
      * 0.2.2 「在原会话修复」 (user 2026-12-05, E6; SPEC §5.2): send a fix prompt into the
-     * session itself, as the user (queued prompt via dispatch.js). For an escalated
-     * `failing` reminder (`causeId`), or without `causeId` for a session in `error` or in a
-     * `failing` that came straight to the user (Slate could not remind it). Refused while the
-     * session runs (`slate/session-busy`) or runs in another DSH window. With a cause, the
-     * click is the user's answer: the cause closes as `replied`.
+     * session itself, as the user (queued prompt via dispatch.js), for a session in `error`
+     * or `failing`. Refused while the session runs (`slate/session-busy`) or runs in another
+     * DSH window.
      */
     async dispatchFixInPlace(payload) {
       // A second click while the first fix is on its way gets the first result (no second prompt).
       if (payload?.preview === true) return fixInPlace(payload);
-      const key = `${payload?.sessionId}|${payload?.causeId || ''}`;
-      return fixFlight.run(key, () => fixInPlace(payload));
+      return fixFlight.run(`${payload?.sessionId}`, () => fixInPlace(payload));
     },
 
     /**
      * 0.2.2 「知道了」 on a `failing` / `error` row of 需要确认 (user 2026-12-05, NOTES decisions
      * 1–4): the state reads `idle` until the session's next turn (a grey 「已处理」 row, not
-     * done), and every escalated cause of the session closes as `acknowledged` in the same
-     * click (one 知道了 for both). Also for an escalated `failing` whose state already moved on
-     * (only the causes close). Ids only. Nothing to close → `slate/cause-not-found`.
+     * done). Ids only. Nothing to acknowledge → `slate/nothing-to-acknowledge`.
      */
     acknowledgeState(payload) {
       const rec = requireSession(payload.sessionId);
-      const r = engine.reminders;
-      if (!r || typeof r.acknowledgeState !== 'function') throw rpcError('slate/unavailable', 'Reminders are not available');
+      const facts = engine.facts;
+      if (!facts || typeof facts.acknowledgeState !== 'function') throw rpcError('slate/unavailable', 'Acknowledging is not available');
       const before = (engine.rawState || engine.effectiveState)(rec);
-      const owned = before === 'failing' && r.failingOwned?.(rec) && !r.escalated?.(rec);
-      if (owned) throw rpcError('slate/cause-not-found', 'Slate is still handling this failure');
-      const result = r.acknowledgeState(rec, before);
-      if (!result.acknowledged) throw rpcError('slate/cause-not-found', 'Nothing to acknowledge in this session');
+      const result = facts.acknowledgeState(rec, before);
+      if (!result.acknowledged) throw rpcError('slate/nothing-to-acknowledge', 'Nothing to acknowledge in this session');
       engine.hub.markDirty();
       engine.hub.flushNow?.();
-      return { acknowledged: true, state: engine.effectiveState(rec), escalated: Boolean(result.escalated) };
+      return { acknowledged: true, state: engine.effectiveState(rec) };
     },
 
-    /**
-     * 0.2.1 「知道了」 (SPEC §2.11.2 rule 7, §5.2): the user closes one reminder problem of a
-     * session. Ids only; works whether or not the session is open in this window.
-     */
-    acknowledgeReminder(payload) {
-      const rec = requireSession(payload.sessionId);
-      if (typeof payload.causeId !== 'string' || !/^c[0-9a-f]{16}$/.test(payload.causeId)) {
-        throw rpcError('slate/invalid-params', 'causeId is invalid');
-      }
-      if (!engine.reminders) throw rpcError('slate/unavailable', 'Reminders are not available');
-      const result = engine.reminders.acknowledge(rec, payload.causeId);
-      engine.hub.markDirty();
-      engine.hub.flushNow?.();
-      return result;
-    },
-
-    // ---- 0.2.x endpoints (SPEC §3.2): project mode, feedback, rules, suggestions, learning ----
+    // ---- 0.2.x endpoints (SPEC §3.2): project mode and the declarative rules layer ----
 
     async setProjectMode(payload) {
       const meta = requireProject(payload.projectId);
@@ -2151,127 +2226,6 @@ export function createEngineEndpoints(engine) {
       return { projectId: payload.projectId, mode: saved.mode, detectedMode, effectiveMode };
     },
 
-    async reportWrongReminder(payload) {
-      const rec = requireSession(payload.sessionId);
-      if (typeof payload.causeId !== 'string' || !/^c[0-9a-f]{16}$/.test(payload.causeId)) {
-        throw rpcError('slate/invalid-params', 'causeId is invalid');
-      }
-      const projectId = typeof payload.projectId === 'string' && payload.projectId ? payload.projectId : rec.projectId;
-      if (projectId !== rec.projectId) {
-        throw rpcError('slate/session-workspace-mismatch', 'Session does not belong to this project');
-      }
-      const ALLOWED_REASONS = new Set(['not-code', 'is-check', 'expected-fail', 'not-same', 'wrong-mode', 'other']);
-      const reason = typeof payload.reason === 'string' && ALLOWED_REASONS.has(payload.reason) ? payload.reason : 'other';
-      const rawNote = typeof payload.note === 'string' ? payload.note.trim() : '';
-      const note = rawNote ? Array.from(engine.redact ? engine.redact(rawNote) : rawNote).slice(0, 200).join('') : '';
-
-      const rawLog = typeof engine.reminders?.rawProjectLog === 'function'
-        ? engine.reminders.rawProjectLog(projectId, 200)
-        : [];
-      let entry = null;
-      for (let i = rawLog.length - 1; i >= 0; i -= 1) {
-        if (rawLog[i].causeId === payload.causeId && rawLog[i].sessionId === rec.id) {
-          entry = rawLog[i];
-          break;
-        }
-      }
-
-      const ack = engine.reminders ? engine.reminders.acknowledge(rec, payload.causeId) : { acknowledged: false };
-      let feedbackId = '';
-      if (engine.learnStore) {
-        const saved = await engine.learnStore.appendFeedback({
-          projectId,
-          sessionId: rec.id,
-          causeId: payload.causeId,
-          kind: entry?.kind || '',
-          causeKey: entry?.causeKey || '',
-          reason,
-          note,
-          at: now(),
-        });
-        feedbackId = saved.id;
-      }
-
-      const lang = payload.locale === 'en' ? 'en' : (engine.reminders?.sessionLang?.(rec) || 'zh');
-      const quickRules = entry ? quickRulesForReminder(entry, lang) : [];
-
-      let appliedRule;
-      if (payload.quickRule && typeof payload.quickRule === 'object' && engine.rulesStore) {
-        const draft = payload.quickRule.rule && typeof payload.quickRule.rule === 'object'
-          ? payload.quickRule.rule
-          : payload.quickRule;
-        const candidateRule = {
-          ...draft,
-          enabled: draft.enabled !== false,
-          source: { ...(draft.source || {}), kind: 'user' },
-        };
-        if (!candidateRule.id) candidateRule.id = userRuleId(candidateRule);
-        const checked = validateRule(candidateRule, { scope: 'project' });
-        if (!checked.ok) throw rpcError('slate/invalid-rule', checked.error);
-        const written = await engine.rulesStore.writeRule('project', projectId, checked.rule, { by: 'user' });
-        if (checked.rule.type === 'projectMode' && typeof engine.onProjectModeRuleApplied === 'function') {
-          await engine.onProjectModeRuleApplied(projectId);
-        }
-        await engine.recompileRules?.(projectId);
-        await engine.learnRunner?.refreshCache?.();
-        appliedRule = written.rule;
-      }
-
-      engine.hub.markDirty();
-      engine.hub.flushNow?.();
-      return {
-        closed: Boolean(ack.acknowledged),
-        feedbackId,
-        ...(appliedRule ? { appliedRule } : {}),
-        quickRules,
-      };
-    },
-
-    getQuickRules(payload) {
-      if (payload.projectId !== undefined && payload.projectId !== 'unassigned') {
-        requireProject(payload.projectId);
-      }
-      if (typeof payload.kind !== 'string' || !payload.kind.trim()) {
-        throw rpcError('slate/invalid-params', 'kind is required');
-      }
-      const lang = payload.locale === 'en' ? 'en' : 'zh';
-      const quickRules = quickRulesForReminder(
-        {
-          kind: payload.kind,
-          causeKey: typeof payload.causeKey === 'string' ? payload.causeKey : '',
-          params: payload.params && typeof payload.params === 'object' ? payload.params : {},
-        },
-        lang
-      );
-      return { quickRules };
-    },
-
-    async applyQuickRule(payload) {
-      requireProject(payload.projectId);
-      if (!engine.rulesStore) throw rpcError('slate/unavailable', 'Rules store is not available');
-      const rawRule = payload.rule && typeof payload.rule === 'object'
-        ? (payload.rule.rule && typeof payload.rule.rule === 'object' ? payload.rule.rule : payload.rule)
-        : null;
-      if (!rawRule) throw rpcError('slate/invalid-params', 'rule is required');
-      const candidateRule = {
-        ...rawRule,
-        enabled: rawRule.enabled !== false,
-        source: { ...(rawRule.source || {}), kind: 'user' },
-      };
-      if (!candidateRule.id) candidateRule.id = userRuleId(candidateRule);
-      const checked = validateRule(candidateRule, { scope: 'project' });
-      if (!checked.ok) throw rpcError('slate/invalid-rule', checked.error);
-      const saved = await engine.rulesStore.writeRule('project', payload.projectId, checked.rule, { by: 'user' });
-      if (checked.rule.type === 'projectMode' && typeof engine.onProjectModeRuleApplied === 'function') {
-        await engine.onProjectModeRuleApplied(payload.projectId);
-      }
-      await engine.recompileRules?.(payload.projectId);
-      await engine.learnRunner?.refreshCache?.();
-      engine.hub.markDirty();
-      engine.hub.flushNow?.();
-      return { rule: saved.rule, version: saved.version, rulesVersion: saved.version };
-    },
-
     async getRules(payload) {
       if (!engine.rulesStore) throw rpcError('slate/unavailable', 'Rules store is not available');
       const projectNameOf = (pid) => {
@@ -2279,26 +2233,14 @@ export function createEngineEndpoints(engine) {
         const name = engine.projects.get(pid)?.name;
         return typeof name === 'string' && name.trim() ? name.trim() : null;
       };
-      const withCandidateScope = (cand, fallbackPid = null) => {
-        const isGlobal = cand?.scope === 'global';
-        const cpid = isGlobal ? null : (cand?.projectId || fallbackPid || null);
-        return {
-          ...cand,
-          scope: isGlobal ? 'global' : 'project',
-          projectId: cpid,
-          projectName: isGlobal ? null : projectNameOf(cpid),
-        };
-      };
       const hasPid = typeof payload.projectId === 'string' && payload.projectId.trim().length > 0;
       if (hasPid) {
         const pid = payload.projectId.trim();
         requireProject(pid);
-        const [projectDoc, globalDoc, candidates, history, allBugs] = await Promise.all([
+        const [projectDoc, globalDoc, history] = await Promise.all([
           engine.rulesStore.readProject(pid),
           engine.rulesStore.readGlobal(),
-          engine.learnStore ? engine.learnStore.readCandidates(pid) : [],
           engine.rulesStore.readHistory({ projectId: pid, limit: 100 }),
-          engine.learnStore ? engine.learnStore.readBugs(50) : [],
         ]);
         const query = engine.ruleCompiler?.queryFor?.(pid) || null;
         const pName = projectNameOf(pid);
@@ -2306,9 +2248,6 @@ export function createEngineEndpoints(engine) {
           ...(projectDoc.rules || []).map((r) => ({ ...r, scope: 'project', projectId: pid, projectName: pName })),
           ...(globalDoc.rules || []).map((r) => ({ ...r, scope: 'global', projectId: null, projectName: null })),
         ];
-        const suggestions = candidates.filter((c) => c.status === 'suggestion').map((c) => withCandidateScope(c, pid));
-        const watching = candidates.filter((c) => c.status === 'watching').map((c) => withCandidateScope(c, pid));
-        const bugs = allBugs.filter((b) => !b.projectId || b.projectId === pid);
         const version = projectDoc.version || 0;
         return {
           projectId: pid,
@@ -2316,18 +2255,13 @@ export function createEngineEndpoints(engine) {
           rulesVersion: version,
           fileError: Boolean(query?.fileError || projectDoc.fileError || globalDoc.fileError),
           rules,
-          suggestions,
-          watching,
           history,
-          bugs,
         };
       }
 
-      const [globalDoc, candidates, history, bugs] = await Promise.all([
+      const [globalDoc, history] = await Promise.all([
         engine.rulesStore.readGlobal(),
-        engine.learnStore ? engine.learnStore.readCandidates() : [],
         engine.rulesStore.readHistory({ limit: 100 }),
-        engine.learnStore ? engine.learnStore.readBugs(50) : [],
       ]);
       const rules = (globalDoc.rules || []).map((r) => ({ ...r, scope: 'global', projectId: null, projectName: null }));
       let fileError = Boolean(globalDoc.fileError);
@@ -2342,8 +2276,6 @@ export function createEngineEndpoints(engine) {
         const pName = projectNameOf(pid);
         for (const r of pDoc.rules || []) rules.push({ ...r, scope: 'project', projectId: pid, projectName: pName });
       }
-      const suggestions = candidates.filter((c) => c.status === 'suggestion').map((c) => withCandidateScope(c));
-      const watching = candidates.filter((c) => c.status === 'watching').map((c) => withCandidateScope(c));
       const version = globalDoc.version || 0;
       return {
         projectId: null,
@@ -2351,10 +2283,7 @@ export function createEngineEndpoints(engine) {
         rulesVersion: version,
         fileError,
         rules,
-        suggestions,
-        watching,
         history,
-        bugs,
       };
     },
 
@@ -2367,7 +2296,6 @@ export function createEngineEndpoints(engine) {
       if (!ruleId) throw rpcError('slate/invalid-params', 'ruleId is required');
       const res = await engine.rulesStore.disableRule(scope, scope === 'project' ? payload.projectId : null, ruleId, { by: 'user' });
       await engine.recompileRules?.(scope === 'project' ? payload.projectId : null);
-      await engine.learnRunner?.refreshCache?.();
       engine.hub.markDirty();
       engine.hub.flushNow?.();
       return { ok: true, version: res.version, rulesVersion: res.version };
@@ -2382,7 +2310,6 @@ export function createEngineEndpoints(engine) {
       if (!ruleId) throw rpcError('slate/invalid-params', 'ruleId is required');
       const res = await engine.rulesStore.enableRule(scope, scope === 'project' ? payload.projectId : null, ruleId, { by: 'user' });
       await engine.recompileRules?.(scope === 'project' ? payload.projectId : null);
-      await engine.learnRunner?.refreshCache?.();
       engine.hub.markDirty();
       engine.hub.flushNow?.();
       return { ok: true, version: res.version, rulesVersion: res.version };
@@ -2399,178 +2326,27 @@ export function createEngineEndpoints(engine) {
       }
       const res = await engine.rulesStore.revertTo(scope, scope === 'project' ? payload.projectId : null, targetVersion, { by: 'user' });
       await engine.recompileRules?.(scope === 'project' ? payload.projectId : null);
-      await engine.learnRunner?.refreshCache?.();
       engine.hub.markDirty();
       engine.hub.flushNow?.();
       return { ok: true, version: res.version, rulesVersion: res.version };
     },
 
-    async acceptSuggestion(payload) {
-      requireProject(payload.projectId);
-      if (!engine.learnStore || !engine.rulesStore) throw rpcError('slate/unavailable', 'Learning store is not available');
-      const candidateId = typeof payload.candidateId === 'string' ? payload.candidateId.trim() : '';
-      if (!candidateId) throw rpcError('slate/invalid-params', 'candidateId is required');
-      const list = await engine.learnStore.readCandidates(payload.projectId);
-      const idx = list.findIndex((c) => c.id === candidateId && (c.status === 'suggestion' || c.status === 'watching'));
-      if (idx < 0) throw rpcError('slate/candidate-not-found', 'Suggestion not found');
-      const cand = list[idx];
-      const scope = cand.scope === 'global' ? 'global' : 'project';
-      const baseRule = cand.rule && typeof cand.rule === 'object'
-        ? { ...cand.rule, enabled: true }
-        : {
-            enabled: true,
-            type: cand.type,
-            match: cand.match,
-            effect: cand.effect,
-            ...(cand.reason ? { note: cand.reason } : {}),
-          };
-      if (!baseRule.id) baseRule.id = learnedRuleId(baseRule);
-      baseRule.source = { ...(baseRule.source || {}), kind: 'user', by: 'user' };
-      const checked = validateRule(baseRule, { scope });
-      if (!checked.ok) throw rpcError('slate/invalid-rule', checked.error);
+    // ---- 0.3.2 settings page: 决策模型 (the model 边聊边记 uses) ----
 
-      const saved = await engine.rulesStore.writeRule(scope, scope === 'project' ? payload.projectId : null, checked.rule, { by: 'user' });
-      if (checked.rule.type === 'projectMode' && scope === 'project' && typeof engine.onProjectModeRuleApplied === 'function') {
-        await engine.onProjectModeRuleApplied(payload.projectId);
-      }
-      const nextList = list.slice();
-      nextList[idx] = { ...cand, status: 'accepted', updatedAt: now() };
-      await engine.learnStore.saveCandidates(payload.projectId, nextList);
-      await engine.recompileRules?.(scope === 'project' ? payload.projectId : null);
-      await engine.learnRunner?.refreshCache?.();
-      engine.hub.markDirty();
-      engine.hub.flushNow?.();
-      return { rule: saved.rule, version: saved.version, rulesVersion: saved.version };
-    },
-
-    async dismissSuggestion(payload) {
-      requireProject(payload.projectId);
-      if (!engine.learnStore) throw rpcError('slate/unavailable', 'Learning store is not available');
-      const candidateId = typeof payload.candidateId === 'string' ? payload.candidateId.trim() : '';
-      if (!candidateId) throw rpcError('slate/invalid-params', 'candidateId is required');
-      const list = await engine.learnStore.readCandidates(payload.projectId);
-      const idx = list.findIndex((c) => c.id === candidateId);
-      if (idx < 0) throw rpcError('slate/candidate-not-found', 'Suggestion not found');
-      const nextList = list.slice();
-      nextList[idx] = { ...list[idx], status: 'dismissed', updatedAt: now() };
-      await engine.learnStore.saveCandidates(payload.projectId, nextList);
-      await engine.learnRunner?.refreshCache?.();
-      engine.hub.markDirty();
-      engine.hub.flushNow?.();
-      return { ok: true };
-    },
-
-    async learnNow(payload) {
-      if (!engine.learnRunner) throw rpcError('slate/unavailable', 'Rule learning is not available');
-      let pid;
-      if (typeof payload.projectId === 'string' && payload.projectId.trim()) {
-        pid = payload.projectId.trim();
-        requireProject(pid);
-      }
-      const res = await engine.learnRunner.runNow({ projectId: pid, trigger: 'manual', force: true });
-      engine.hub.markDirty();
-      engine.hub.flushNow?.();
-      return {
-        runId: res.runId,
-        status: res.status,
-        ...(res.engine ? { engine: res.engine } : {}),
-        ...(Number.isFinite(Number(res.durationMs)) ? { durationMs: Number(res.durationMs) } : {}),
-        ...(Number.isFinite(Number(res.classifications)) ? { classifications: Number(res.classifications) } : {}),
-        ...(res.fallbackUsed === true ? { fallbackUsed: true } : {}),
-        ...(res.fallbackReason ? { fallbackReason: String(res.fallbackReason) } : {}),
-        applied: Number(res.applied) || 0,
-        suggestions: Number(res.suggestions) || 0,
-        watching: Number(res.watching) || 0,
-        inputTokens: Number(res.inputTokens) || 0,
-        outputTokens: Number(res.outputTokens) || 0,
-        batchesDone: Number(res.batchesDone) || 0,
-        ...(res.errorCode ? { errorCode: res.errorCode } : {}),
-        ...(res.error ? { error: res.error } : {}),
-      };
-    },
-
-    async getLearnState() {
-      if (!engine.learnRunner || !engine.learnStore) throw rpcError('slate/unavailable', 'Rule learning is not available');
-      await engine.learnRunner.refreshCache();
-      const [runs, bugs] = await Promise.all([
-        engine.learnStore.readRuns(50),
-        engine.learnStore.readBugs(50),
-      ]);
-      return {
-        summary: engine.learnRunner.getSummary(),
-        runs,
-        bugs,
-      };
-    },
-
-    async detectLearnModels() {
-      if (!engine.learnRunner) throw rpcError('slate/unavailable', 'Rule learning is not available');
-      const modelEnv = typeof engine.learnRunner.refreshModelEnv === 'function'
-        ? await engine.learnRunner.refreshModelEnv()
-        : (engine.learnRunner.getModelEnv?.() || null);
+    async detectDecisionModels() {
+      if (!engine.decisionModel) throw rpcError('slate/unavailable', 'Decision model is not available');
+      const modelEnv = await engine.decisionModel.refreshModelEnv();
       engine.hub.markDirty();
       engine.hub.flushNow?.();
       return { modelEnv };
     },
 
     async testDecisionModel(payload) {
-      if (!engine.learnRunner || typeof engine.learnRunner.testDecisionModel !== 'function') {
-        throw rpcError('slate/unavailable', 'Rule learning is not available');
-      }
-      return engine.learnRunner.testDecisionModel({
+      if (!engine.decisionModel) throw rpcError('slate/unavailable', 'Decision model is not available');
+      return engine.decisionModel.testDecisionModel({
         baseUrl: typeof payload.baseUrl === 'string' ? payload.baseUrl.trim() : '',
         model: typeof payload.model === 'string' ? payload.model.trim() : '',
         apiKey: typeof payload.apiKey === 'string' ? payload.apiKey.trim() : '',
-      });
-    },
-
-    async prepareDecisionAssist(payload) {
-      const lang = payload?.locale === 'en' ? 'en' : 'zh';
-      const { workspaces, defaultWorkspaceId } = typeof engine.dispatch?.listAssistWorkspaces === 'function'
-        ? engine.dispatch.listAssistWorkspaces(engine.ctx)
-        : listAssistWorkspaces(engine.ctx);
-      let models = null;
-      if (typeof engine.learnRunner?.listModelCatalog === 'function') {
-        try {
-          models = await engine.learnRunner.listModelCatalog();
-        } catch {
-          models = null;
-        }
-      }
-      const prompt = typeof engine.dispatch?.buildDecisionSetupPrompt === 'function'
-        ? engine.dispatch.buildDecisionSetupPrompt(lang)
-        : buildDecisionSetupPrompt(lang);
-      const canDispatch = Boolean(
-        typeof engine.dispatch?.triggerDecisionSetupSession === 'function'
-        && typeof engine.ctx?.get?.('typertGateway')?.invoke === 'function'
-      );
-      return {
-        canDispatch,
-        workspaces,
-        defaultWorkspaceId,
-        models,
-        prompt,
-        title: lang === 'en' ? 'Set up decision model' : '配置决策模型',
-      };
-    },
-
-    async assistDecisionModelSetup(payload) {
-      if (typeof engine.dispatch?.triggerDecisionSetupSession !== 'function') {
-        throw rpcError('slate/unavailable', 'Session dispatch is not available');
-      }
-      const lang = payload?.locale === 'en' ? 'en' : 'zh';
-      const workspaceId = typeof payload?.workspaceId === 'string' ? payload.workspaceId.trim() : '';
-      const workspacePath = typeof payload?.workspacePath === 'string' ? payload.workspacePath.trim() : '';
-      const rawModel = payload?.model && typeof payload.model === 'object' ? payload.model : null;
-      const model = rawModel && typeof rawModel.provider === 'string' && typeof rawModel.model === 'string'
-        && rawModel.provider.trim() && rawModel.model.trim()
-        ? { provider: rawModel.provider.trim(), model: rawModel.model.trim() }
-        : null;
-      return engine.dispatch.triggerDecisionSetupSession(engine.ctx, {
-        lang,
-        ...(workspaceId ? { workspaceId } : {}),
-        ...(workspacePath ? { workspacePath } : {}),
-        ...(model ? { model } : {}),
       });
     },
 
@@ -3054,7 +2830,7 @@ export function createEngineEndpoints(engine) {
       };
     },
 
-    // ---- 0.3.2 v3 Invisible Ledger + Recap + Strata Drawer + Export/MCP ----
+    // ---- 0.3.2 v3 Invisible Ledger + Recap + Strata fold detail ----
 
     async addLedgerMemory(payload) {
       if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
@@ -3078,7 +2854,6 @@ export function createEngineEndpoints(engine) {
         source: 'manual',
         ...(latestFold?.foldId ? { foldId: latestFold.foldId } : {}),
       });
-      await syncBriefForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) });
@@ -3132,7 +2907,6 @@ export function createEngineEndpoints(engine) {
           await engine.managedStore.recordTrioStat(projectId, 'supersededSyncedCount', 1).catch(() => {});
         }
       }
-      await syncBriefForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       const overlayState = await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) });
@@ -3177,7 +2951,6 @@ export function createEngineEndpoints(engine) {
           }).catch(() => {});
         }
       }
-      await syncBriefForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -3218,7 +2991,6 @@ export function createEngineEndpoints(engine) {
         expectedTextDigest,
         confirmedByUser: true,
       });
-      await syncBriefForProject(projectId);
       return {
         ...res,
         memoryId: rule.id,
@@ -3262,7 +3034,6 @@ export function createEngineEndpoints(engine) {
       if (typeof engine.managedStore.unmarkRulePromotedToMem0 === 'function') {
         await engine.managedStore.unmarkRulePromotedToMem0(projectId, memoryId);
       }
-      await syncBriefForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -3270,6 +3041,171 @@ export function createEngineEndpoints(engine) {
         mem0Superseded,
         overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
       };
+    },
+
+    /** 0.3.2 ① 带着进度开新对话: a clean new chat in the same workspace, progress staged for its first turn. */
+    async startRelaySession(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const rec = requireSession(body.sessionId);
+      const d = engine.dispatch;
+      if (!d || typeof d.triggerRelaySession !== 'function') throw rpcError('slate/dispatch-unavailable', 'Dispatch is not available');
+      if (!engine.relayPacks) throw rpcError('slate/unavailable', 'Relay is not available');
+      const projectId = rec.projectId;
+      if (!projectId || !isProjectId(projectId)) throw rpcError('slate/invalid-project', 'This chat has no project');
+      const workspacePath = rec.workspacePath || rec.cwd;
+      if (!workspacePath) throw rpcError('slate/invalid-workspace', 'Unknown workspace');
+      const ov = await getOverlayStateHandler({ projectId, sessionId: rec.id });
+      const ledger = ov?.v3Ledger || {};
+      const strataOn = Boolean(ledger.relay?.strataOn);
+      const folds = Array.isArray(ledger.strataFolds) ? ledger.strataFolds : [];
+      // Only this chat's own fold: another chat's fold would carry someone else's progress.
+      const fold = folds.find((f) => f.sessionId === rec.id) || null;
+      const fromTitle = cleanOverlayText(rec.eventTitle || rec.listTitle || rec.firstUserText || '', 40, [])
+        || (body.locale === 'en' ? 'previous chat' : '上一个对话');
+      const pack = buildRelayPack({
+        fromSessionId: rec.id,
+        fromTitle,
+        projectId,
+        at: now(),
+        strataOn,
+        fold,
+        recap: ledger.progressRecap || null,
+        memories: Array.isArray(ledger.memories) ? ledger.memories : [],
+        todos: Array.isArray(ledger.todos) ? ledger.todos : [],
+      });
+      const title = body.locale === 'en' ? `New chat · continuing "${fromTitle}"` : `新对话 · 接着「${fromTitle}」`;
+      const created = await d.triggerRelaySession(engine.ctx, { workspacePath, sessionId: rec.id, title });
+      engine.relayPacks.put(created.sessionId, pack);
+      engine.hub?.markDirty?.();
+      return {
+        ok: true,
+        sessionId: created.sessionId,
+        renamed: Boolean(created.renamed),
+        stageKind: pack.stageKind,
+        memoryCount: pack.memories.length,
+        todoCount: pack.todos.length,
+      };
+    },
+
+    async searchLedger(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const query = typeof body.query === 'string' ? body.query.slice(0, SEARCH_QUERY_MAX) : '';
+      const state = await engine.managedStore.readProject(projectId);
+      const snap = engine.managedStore.getSnapshot(projectId);
+      const { privateNames, allRulePrivateList } = await collectRulePrivacyContext(projectId, state.meta);
+      const contracts = safeTrioContracts();
+      const strataOn = Boolean(
+        (contracts.strataBudget?.state && contracts.strataBudget.state !== 'off')
+        || (contracts.strataArchive?.state && contracts.strataArchive.state !== 'off')
+      );
+      const mem0On = mem0AvailableNow();
+      const promoted = state.meta?.promotedMem0Rules || {};
+      const isPromoted = (rid) => Boolean(promoted[rid] && promoted[rid].promoteStatus !== 'queued' && promoted[rid].event !== 'QUEUED');
+      const titleOf = (sid) => (sid ? resolveFoldSessionTitle(sid, privateNames) : '');
+      const effectiveRules = snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : (state.rules || []);
+      const ruleById = new Map();
+      for (const r of [...(state.rules || []), ...effectiveRules]) if (r && r.id) ruleById.set(r.id, r);
+      const memories = [];
+      for (const r of ruleById.values()) {
+        const text = cleanOverlayText(r.text, 300, allRulePrivateList);
+        if (!text) continue;
+        const active = r.active !== false;
+        const sid = safeOverlayId(r.sessionId || '', 120) || '';
+        const replacedBy = r.replacedBy ? ruleById.get(r.replacedBy) : null;
+        const replaces = r.replaces ? ruleById.get(r.replaces) : null;
+        memories.push({
+          id: safeOverlayId(r.id, 80),
+          text,
+          active,
+          at: r.updatedAt || r.createdAt || 0,
+          createdAt: r.createdAt || 0,
+          ...(r.source === 'auto' ? { auto: true } : {}),
+          ...(sid ? { sessionId: sid, sessionTitle: titleOf(sid) } : {}),
+          ...(replacedBy?.text ? { replacedByText: cleanOverlayText(replacedBy.text, 300, allRulePrivateList) } : {}),
+          ...(replaces?.text ? { replacesText: cleanOverlayText(replaces.text, 300, allRulePrivateList) } : {}),
+          ...(active && mem0On && isPromoted(r.id) ? { global: true } : {}),
+          ...(!active && mem0On && isPromoted(r.id) ? { globalExpired: true } : {}),
+        });
+      }
+      const effectiveDoc = snap?.docsDetected && snap?.doc ? snap.doc : state.doc;
+      for (const sec of ['spec', 'decision', 'context']) {
+        for (const it of (Array.isArray(effectiveDoc?.[sec]) ? effectiveDoc[sec] : [])) {
+          if (!it) continue;
+          const text = cleanOverlayText(it.text, 300, privateNames);
+          if (!text) continue;
+          memories.push({ id: safeOverlayId(it.id, 80), text, active: it.status !== 'superseded', at: it.updatedAt || it.createdAt || 0, createdAt: it.createdAt || 0, docSection: sec });
+        }
+      }
+      const todos = (state.todos || []).filter(Boolean).map((td) => {
+        const sid = safeOverlayId(td.sessionId || '', 120) || '';
+        return {
+          id: safeOverlayId(td.id, 80),
+          text: cleanOverlayText(td.text, 240, privateNames),
+          done: Boolean(td.done),
+          at: td.updatedAt || td.createdAt || 0,
+          createdAt: td.createdAt || 0,
+          ...(td.source === 'auto' ? { auto: true } : {}),
+          ...(td.doneBy === 'auto' && td.done ? { autoDone: true } : {}),
+          ...(sid ? { sessionId: sid, sessionTitle: titleOf(sid) } : {}),
+        };
+      }).filter((td) => td.text);
+      const folds = strataOn
+        ? (state.folds || []).filter(Boolean).map((f) => {
+            const sid = safeOverlayId(f.sessionId, 120) || '';
+            return {
+              foldId: safeOverlayId(f.foldId, 80) || 'fold',
+              sessionId: sid,
+              sessionTitle: titleOf(sid),
+              topic: cleanOverlayText(f.topic || '', 120, privateNames),
+              summary: cleanOverlayText(f.summary || '', 500, privateNames),
+              bullets: Array.isArray(f.bullets) ? f.bullets.map((b) => cleanOverlayText(b, 200, privateNames)).filter(Boolean).slice(0, 6) : [],
+              archiveRef: typeof f.archiveRef === 'string' && parseArchiveRef(f.archiveRef) ? f.archiveRef : null,
+              at: typeof f.at === 'number' && Number.isFinite(f.at) ? f.at : 0,
+            };
+          })
+        : [];
+      const res = searchLedgerItems({ query, memories, todos, folds, includeFolds: strataOn });
+      return {
+        ok: true,
+        projectId,
+        query,
+        includeFolds: strataOn,
+        foldCount: folds.length,
+        total: res.total,
+        results: res.results,
+      };
+    },
+
+    async undoLedgerActivity(payload) {
+      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      const projectId = requireM1Project(body.projectId);
+      const activityId = requireNonEmptyString(body.activityId, 'activityId');
+      const res = await undoLedgerActivity({ managedStore: engine.managedStore, projectId, activityId, deps: autoLedgerDeps });
+      if (!res.ok) return { ok: false, reason: res.reason || 'undo-failed' };
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return {
+        ok: true,
+        kind: res.activity?.kind || '',
+        text: cleanOverlayText(res.activity?.text || '', 300, []),
+        ...(res.activity?.oldText ? { oldText: cleanOverlayText(res.activity.oldText, 300, []) } : {}),
+        mem0Restored: Boolean(res.mem0Restored),
+        overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
+      };
+    },
+
+    async setAutoLedger(payload) {
+      if (!engine.managedStore?.setPrefs) throw rpcError('slate/unavailable', 'Managed store is not available');
+      const body = requirePayloadObject(payload);
+      if (typeof body.enabled !== 'boolean') throw rpcError('slate/invalid-params', 'enabled must be boolean');
+      const prefs = await engine.managedStore.setPrefs({ autoLedger: body.enabled });
+      engine.hub?.markDirty?.();
+      engine.hub?.flushNow?.();
+      return { ok: true, enabled: prefs.autoLedger !== false };
     },
 
     async addLedgerTodo(payload) {
@@ -3284,7 +3220,6 @@ export function createEngineEndpoints(engine) {
       await engine.managedStore.ensureProject(projectId, pname ? { name: pname } : {});
       const res = await engine.managedStore.addTodoItem(projectId, { text: cleanText });
       if (!res.ok) return { ok: false, reason: res.reason || 'add-todo-failed' };
-      await syncBriefForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -3301,7 +3236,6 @@ export function createEngineEndpoints(engine) {
       const todoId = requireNonEmptyString(body.todoId, 'todoId');
       const res = await engine.managedStore.toggleTodoItem(projectId, todoId, body.done === true);
       if (!res.ok) return { ok: false, reason: res.reason || 'toggle-todo-failed' };
-      await syncBriefForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -3318,7 +3252,6 @@ export function createEngineEndpoints(engine) {
       const todoId = requireNonEmptyString(body.todoId, 'todoId');
       const res = await engine.managedStore.deleteTodoItem(projectId, todoId);
       if (!res.ok) return { ok: false, reason: res.reason || 'delete-todo-failed' };
-      await syncBriefForProject(projectId);
       engine.hub?.markDirty?.();
       engine.hub?.flushNow?.();
       return {
@@ -3351,6 +3284,17 @@ export function createEngineEndpoints(engine) {
       let rawArchive = null;
       if (includeRaw && resolvedRef) {
         rawArchive = await inspectStrataArchiveHandler({ projectId, archiveRef: resolvedRef });
+        // The original is shown to people: speaker-labelled messages only, no tool output,
+        // injected skill catalog or Mem0 results, no redaction markers.
+        if (rawArchive?.ok && typeof rawArchive.content === 'string') {
+          const en = body.locale === 'en';
+          rawArchive = {
+            ...rawArchive,
+            content: cleanArchiveText(rawArchive.content, en
+              ? { user: 'User', assistant: 'Assistant', topic: 'Topic' }
+              : { user: '用户', assistant: '助手', topic: '主题' }),
+          };
+        }
       }
       if (!fold && !rawArchive) {
         return { ok: true, found: false, fold: null, rawArchive: null };
@@ -3370,6 +3314,7 @@ export function createEngineEndpoints(engine) {
               tier: fold.tier || 1,
               topic: cleanOverlayText(fold.topic || '', 120, privateNames),
               summary: cleanOverlayText(fold.summary || '', 500, privateNames),
+              ...(fold.autoCount ? { autoCount: fold.autoCount } : {}),
               bullets,
               archiveRef: resolvedRef,
               createdAt: fold.createdAt || '',
@@ -3377,67 +3322,6 @@ export function createEngineEndpoints(engine) {
             }
           : null,
         rawArchive,
-      };
-    },
-
-    async setBriefSync(payload) {
-      if (!engine.managedStore) throw rpcError('slate/unavailable', 'Managed store is not available');
-      const body = requirePayloadObject(payload);
-      const projectId = requireM1Project(body.projectId);
-      const enabled = body.enabled === true;
-      const display = await resolveProjectDisplayEntries([projectId]);
-      const projectName = display[0]?.name || projectId;
-      await engine.managedStore.ensureProject(projectId, projectName ? { name: projectName } : {});
-      const state = await engine.managedStore.readProject(projectId);
-      const snap = engine.managedStore.getSnapshot(projectId);
-      const cwdsByPid = buildVisibleCwdsByPid();
-      const repoRoot = resolveProjectRepoRoot(projectId, state, snap, { cwdsByPid });
-      const { privateNames, allRulePrivateList } = await collectRulePrivacyContext(projectId, state.meta, { cwdsByPid });
-      const ledger = buildV3Ledger({
-        projectId,
-        projectName,
-        state,
-        snap,
-        effectiveDoc: snap?.docsDetected && snap?.doc ? snap.doc : state.doc,
-        effectiveRules: snap?.docsDetected && Array.isArray(snap?.rules) ? snap.rules : state.rules,
-        promotedMap: state.meta?.promotedMem0Rules || {},
-        privateNames,
-        allRulePrivateList,
-        trioContracts: safeTrioContracts(),
-      });
-      const markdownText = enabled
-        ? formatReadOnlyBriefMarkdown({ projectName, ledger, updatedIso: new Date(now()).toISOString() })
-        : '';
-      const res = await engine.managedStore.setBriefEnabled(projectId, enabled, { repoRoot, markdownText });
-      engine.hub?.markDirty?.();
-      engine.hub?.flushNow?.();
-      const safeSyncResult = res.syncResult
-        ? (({ absPath: _omit, ...rest }) => rest)(res.syncResult)
-        : null;
-      return {
-        ok: true,
-        briefEnabled: res.briefEnabled,
-        syncResult: safeSyncResult,
-        hasRepoRoot: Boolean(repoRoot),
-        overlayState: await getOverlayStateHandler({ projectId, ...(body.sessionId ? { sessionId: body.sessionId } : {}) }),
-      };
-    },
-
-    async getMcpSetup(payload) {
-      const body = requirePayloadObject(payload || {});
-      const projectId = body.projectId ? requireM1Project(body.projectId) : '';
-      const scriptPath = fileURLToPath(new URL('../bin/slate-mcp.js', import.meta.url));
-      let projectName = projectId;
-      if (projectId) {
-        const display = await resolveProjectDisplayEntries([projectId]);
-        projectName = display[0]?.name || projectId;
-      }
-      return {
-        ok: true,
-        command: 'node',
-        scriptPath,
-        projectId,
-        projectName,
       };
     },
   };

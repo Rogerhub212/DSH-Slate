@@ -13,6 +13,7 @@ const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
 // `src/dock.css` to CSS_SOURCES.
 const CLIENT_SOURCES = [
   { path: 'src/client.js' },
+  { path: 'src/plain-text.js', esm: true },
   { path: 'src/ui/overlay-model.js', esm: true },
   { path: 'src/ui/overlay.js' },
 ];
@@ -60,7 +61,7 @@ const i18nHelperBlock = [
 // exposes SLATE_M4 = { SlateGlyph, mountSlateDock, mountSlateSettings } to apply().
 const m4Css = await readFile(join(root, 'src', 'dock.css'), 'utf8');
 const m4Parts = await Promise.all(
-  ['settings.js', 'settings-remind.js', 'dock-model.js', 'dock.js', 'settings-page.js'].map((file) => readFile(join(root, 'src', file), 'utf8'))
+  ['settings.js', 'dock-model.js', 'dock.js', 'settings-page.js'].map((file) => readFile(join(root, 'src', file), 'utf8'))
 );
 const m4Block = [
   '    const SLATE_M4 = (() => {',

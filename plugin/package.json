@@ -1,25 +1,20 @@
 {
   "name": "@lightcheng/dsh-slate",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": false,
-  "description": "Session work status for DeepSeek Harness, grouped by project: what needs you, what is running, what just finished, the progress checklist, and one short reminder when a working session hits a problem.",
+  "description": "Session work status for DeepSeek Harness, grouped by project: what needs you, what is running, what just finished, and the progress checklist.",
   "type": "module",
   "icon": "./icon.png",
   "main": "./index.js",
-  "bin": {
-    "dsh-slate-mcp": "./bin/slate-mcp.js"
-  },
   "exports": {
     ".": "./index.js",
     "./client": "./lib/client.js",
-    "./mcp": "./bin/slate-mcp.js",
     "./icon": "./icon.png",
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "index.js",
-    "bin/",
     "icon.png",
     "icon.svg",
     "assets/",
@@ -51,7 +46,6 @@
     "dsh",
     "dsh-plugin",
     "session-status",
-    "reminders",
     "checklist",
     "sidebar",
     "workspace",

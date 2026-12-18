@@ -1,50 +1,25 @@
 /**
- * Reminder delivery (SPEC §2.4.1 hook table, §2.11.4, P21 – P23, P26).
+ * Step hooks (SPEC §2.4.1 hook table, P21, P26).
  *
- * This is the ONLY file that registers the reminder host hooks and calls the agent inbox
- * (gate X2): `agent/pre-step` (prepend: outermost, runs after every inner listener),
- * `tools/post-execute` (bookkeeping only: the host's file path; nothing is delivered there,
- * the next step's pre-step appends what is due), `agent/turn-stopping` (end-of-turn
- * gate: hold the turn open once for gap / stale / recon, every level but off) and
- * `agent/created` (re-inject after a restart, P23). It also listens to `agent/status` (a
- * finishing session's idle, when a waiting call is made) and `agent/disposed` /
- * `session/disposed` (waiting calls dropped).
- * Allowed inbox calls: queued `inject` and, on the active level within the wake budget,
- * `followup`. Waking with the other inbox call, and `send` with the next-turn target, are
- * never used (P22).
+ * This is the ONLY file that registers the step hooks and calls the agent inbox (gate X2):
+ * `agent/pre-step` (prepend: outermost, runs after every inner listener; it carries the
+ * first-turn handoff, cross-session sync, external-edit and project-rule notices) and
+ * `tools/post-execute` (bookkeeping only: the host's file path for the session facts).
+ * The only inbox call is a queued `inject` (`queue`, used to send a project rule again);
+ * waking an idle session and `send` with the next-turn target are never used (P22).
  *
  * Every hook is wrapped: an error inside Slate returns the inner result unchanged. Without a
- * trigger the hooks return exactly what `next()` returned (same object, AC-01).
+ * notice to add the hooks return exactly what `next()` returned (same object, AC-01).
  */
 
-import { tokenCounter } from './text.js';
-import { strataBudget } from '../interop.js';
+import { noticeOwner } from '../notice.js';
 
 function sessionIdOf(agentLike) {
   const id = agentLike?.session?.id ?? agentLike?.id;
   return typeof id === 'string' ? id : '';
 }
 
-/**
- * Fallback for a call that waits for `idle` (user 2026-12-03): after this long without an
- * `agent/status` idle the call is made anyway and the timeout is reported to the engine,
- * which writes it to the reminder log.
- */
-export const IDLE_WAIT_MS = 60000;
-
-/**
- * Host inbox access for the engine. `ctx.agents` is looked up at use time (late service).
- *
- * A call for a session whose turn is just ending waits for that session's `agent/status`
- * `idle` (registered in `mountReminderHooks`, which feeds `onStatus`). Live run (0.2.2-rc.5,
- * .scratch/status-idle-probe): an inject made while `turn/end` is dispatched never reaches
- * the next turn, while one made in the idle callback always does (20/20). `inject` runs in
- * the idle callback; `followup` runs on the next macrotask (`setTimeout(0)`), after checking
- * the session is still idle — never a microtask (5/5 lost wakes). Queued turns that run back
- * to back send no idle between them: delivery waits for the whole run (expected).
- * @param {object} ctx
- * @param {{ setTimer?: typeof setTimeout, clearTimer?: typeof clearTimeout }} [opts]
- */
+/** Characters Slate's notices may add to one user turn. */
 export const TURN_NOTICE_MAX_CHARS = 800;
 
 function noticeTextChars(notice) {
@@ -80,10 +55,8 @@ function userTurnCountOf(messages = []) {
   return Math.max(1, count);
 }
 
-export function createDeliverer(ctx, { setTimer = setTimeout, clearTimer = clearTimeout } = {}) {
-  const stats = { inject: 0, followup: 0, failed: 0, idleTimeouts: 0 };
-  /** sessionId → calls waiting for its idle. */
-  const waiting = new Map();
+export function createDeliverer(ctx) {
+  const stats = { inject: 0, failed: 0 };
   /** sessionId → { turnIndex, turnChars, sentIds } shared across handoff & manual reinject. */
   const turnNotices = new Map();
   function getTurnState(sessionId) {
@@ -192,169 +165,79 @@ export function createDeliverer(ctx, { setTimer = setTimeout, clearTimer = clear
       return false;
     }
   }
-  const isIdle = (a) => a && (a.status === undefined || a.status === 'idle');
-  function finish(item, ok, info) {
-    if (item.settled) return;
-    item.settled = true;
-    if (item.timer) clearTimer(item.timer);
-    item.timer = null;
-    try {
-      item.done?.(ok, info);
-    } catch {
-      // the engine's bookkeeping never breaks delivery
-    }
-  }
-  function unwait(sessionId, item) {
-    const list = waiting.get(sessionId);
-    if (!list) return;
-    const i = list.indexOf(item);
-    if (i >= 0) list.splice(i, 1);
-    if (!list.length) waiting.delete(sessionId);
-  }
-  function wait(sessionId, item) {
-    let list = waiting.get(sessionId);
-    if (!list) waiting.set(sessionId, (list = []));
-    list.push(item);
-  }
-  /** `followup` on the next macrotask, if the session is still idle; else it waits again. */
-  function followupSoon(sessionId, item) {
-    const t = setTimer(() => {
-      if (item.settled) return;
-      const a = agentOf(sessionId);
-      if (!a) return finish(item, false, { reason: 'gone', method: 'followup' });
-      if (!isIdle(a)) return wait(sessionId, item);
-      finish(item, attempt(sessionId, 'followup', item.notice), { reason: 'idle', method: 'followup' });
-    }, 0);
-    t?.unref?.();
-  }
-  function runIdle(sessionId, item) {
-    if (item.method === 'followup') followupSoon(sessionId, item);
-    else finish(item, attempt(sessionId, item.method, item.notice), { reason: 'idle', method: item.method });
-  }
-  /** The fallback: no idle came in time. A running session takes the reminder as a queued step. */
-  function onTimeout(sessionId, item) {
-    if (item.settled) return;
-    item.timer = null;
-    unwait(sessionId, item);
-    stats.idleTimeouts += 1;
-    const a = agentOf(sessionId);
-    if (!a) return finish(item, false, { reason: 'idle-timeout', method: item.method });
-    // A followup while the session runs does not wake it and waits for the user's next
-    // message (live run): the running session gets it with its next step instead.
-    const method = item.method === 'followup' && !isIdle(a) ? 'inject' : item.method;
-    finish(item, attempt(sessionId, method, item.notice), { reason: 'idle-timeout', method });
-  }
-
-  /**
-   * Run an inbox call now, or — `whenIdle` — once the session reports `idle`.
-   * `done(ok, { reason, method })` reports the outcome: reason `now` / `idle` /
-   * `idle-timeout` / `gone`; method is what was finally called.
-   */
-  function call(sessionId, method, notice, { whenIdle = false, done } = {}) {
-    if (!whenIdle) {
-      const ok = attempt(sessionId, method, notice);
-      try {
-        done?.(ok, { reason: 'now', method });
-      } catch {
-        // ignore
-      }
-      return ok;
-    }
-    const a = agentOf(sessionId);
-    if (!a) {
-      done?.(false, { reason: 'gone', method });
-      return false;
-    }
-    const item = { method, notice, done, timer: null, settled: false };
-    // Already idle (or a host without a status): still not on the spot, another
-    // session/event may be dispatching — the next macrotask, after checking again.
-    if (isIdle(a)) {
-      const t = setTimer(() => {
-        if (item.settled) return;
-        const again = agentOf(sessionId);
-        if (!again) return finish(item, false, { reason: 'gone', method });
-        if (!isIdle(again)) return wait(sessionId, item);
-        finish(item, attempt(sessionId, method, notice), { reason: 'idle', method });
-      }, 0);
-      t?.unref?.();
-    } else {
-      wait(sessionId, item);
-    }
-    item.timer = setTimer(() => onTimeout(sessionId, item), IDLE_WAIT_MS);
-    item.timer?.unref?.();
-    return true;
-  }
-
-  /** `agent/status` for any agent (global): only the waiting session's own idle counts. */
-  function onStatus(agent, status) {
-    if (status !== 'idle') return;
-    const sid = sessionIdOf(agent);
-    const list = sid ? waiting.get(sid) : null;
-    if (!list) return;
-    // A sub-agent carries its own session id; `agents.get(sid)` must be this very agent.
-    const own = agentOf(sid);
-    if (own && own !== agent) return;
-    waiting.delete(sid);
-    for (const item of list) if (!item.settled) runIdle(sid, item);
-  }
-
-  /** The agent or its session is gone: its waiting calls end unsent. */
-  function onGone(sessionId) {
-    const list = waiting.get(sessionId);
-    if (!list) return;
-    waiting.delete(sessionId);
-    for (const item of list) finish(item, false, { reason: 'gone', method: item.method });
-  }
-
-  function dispose() {
-    for (const sid of [...waiting.keys()]) onGone(sid);
-  }
 
   return {
     stats,
     agentOf,
-    onStatus,
-    onGone,
-    dispose,
     reserveTurnNotice,
     notePreStep,
     markNoticeSent,
-    /** Calls waiting for an idle (tests). */
-    waitingCount: () => [...waiting.values()].reduce((n, list) => n + list.length, 0),
     /** Queue for the session's next step; never wakes an idle session (P22). */
-    queue: (sessionId, notice, opts) => call(sessionId, 'inject', notice, opts),
-    /** Wake an idle session with the reminder (active level only, budgeted by the engine). */
-    wake: (sessionId, notice, opts) => call(sessionId, 'followup', notice, opts),
-    get countTokens() {
-      let count = null;
-      try {
-        const svc = strataBudget(ctx);
-        if (svc && typeof svc.countTokens === 'function') count = (t) => svc.countTokens(t);
-      } catch {
-        count = null;
-      }
-      return tokenCounter(count);
-    },
+    queue: (sessionId, notice) => attempt(sessionId, 'inject', notice),
   };
 }
 
 /**
- * Register the reminder hooks on a context that has `connection`, plus the `agent/status`,
- * `agent/disposed` and `session/disposed` listeners the deliverer waits on.
+ * Slate's own notices already in this step's messages (after the last real assistant / user
+ * message): a copy of the same notice id shows once; when another plugin's notice speaks in
+ * this step, Slate's step aside to the next step (rule 9); otherwise at most one stays and
+ * the rest move to the next step. Handoff notices are left alone. Returns
+ * `{ messages, reinject }`: `messages` is null when the list stays as it is.
+ * @param {object[]} messages the decision's messages (already including claimed inbox items)
+ */
+export function planSlateNotices(messages) {
+  const given = Array.isArray(messages) ? messages : [];
+  const seenIds = new Set();
+  const list = given.filter((m) => {
+    if (noticeOwner(m) !== 'slate' || typeof m.id !== 'string') return true;
+    if (seenIds.has(m.id)) return false;
+    seenIds.add(m.id);
+    return true;
+  });
+  let out = list.length !== given.length ? list : null;
+  let lastStepBoundary = -1;
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const m = list[i];
+    const isNotice = m?.source && typeof m.source === 'object' && m.source.form === 'notice';
+    if (m && !isNotice && (m.role === 'assistant' || m.role === 'user')) {
+      lastStepBoundary = i;
+      break;
+    }
+  }
+  const mine = [];
+  let other = false;
+  for (const m of list.slice(lastStepBoundary + 1)) {
+    const owner = noticeOwner(m);
+    if (owner === 'slate') {
+      if (m?.source?.purpose !== 'handoff') mine.push(m);
+    } else if (owner === 'other') {
+      other = true;
+    }
+  }
+  const reinject = other ? mine : mine.slice(1);
+  if (reinject.length) {
+    const drop = new Set(reinject);
+    out = list.filter((m) => !drop.has(m));
+  }
+  return { messages: out, reinject };
+}
+
+/**
+ * Register the step hooks on a context that has `connection`.
  * @param {object} ctx
- * @param {ReturnType<import('./engine.js').createReminderEngine>} engine
+ * @param {ReturnType<import('./engine.js').createSessionFacts>} facts
  * @param {ReturnType<typeof createDeliverer>} [deliverer]
  * @param {{ handoffPlanner?: (sid: string, session: object | null, messages: object[]) => object | null }} [opts]
  * @returns {() => void} dispose
  */
-export function mountReminderHooks(ctx, engine, deliverer, opts = {}) {
+export function mountStepHooks(ctx, facts, deliverer, opts = {}) {
   const offs = [];
   const on = (name, fn, prepend) => {
     try {
       const off = prepend === undefined ? ctx.on(name, fn) : ctx.on(name, fn, prepend);
       if (typeof off === 'function') offs.push(off);
     } catch {
-      // the hook is optional; reminders degrade for this timing only
+      // the hook is optional; Slate's notices degrade for this timing only
     }
   };
 
@@ -365,7 +248,7 @@ export function mountReminderHooks(ctx, engine, deliverer, opts = {}) {
       const agent = payload?.agent;
       const sid = sessionIdOf(agent);
       if (!sid) return decision;
-      const plan = engine.planStep(sid, agent?.session || null, decision.messages);
+      const plan = planSlateNotices(decision.messages);
       for (const notice of plan.reinject) {
         try {
           agent.inject(notice);
@@ -406,6 +289,13 @@ export function mountReminderHooks(ctx, engine, deliverer, opts = {}) {
           hasSlateNotice,
         });
       }
+      if (!slateCandidate && typeof opts?.crossSyncPlanner === 'function') {
+        slateCandidate = opts.crossSyncPlanner(sid, agent?.session || null, activeList, {
+          maxChars: remainingChars,
+          hasOtherNotice,
+          hasSlateNotice,
+        });
+      }
       if (!slateCandidate && typeof opts?.externalEditPlanner === 'function') {
         slateCandidate = opts.externalEditPlanner(sid, agent?.session || null, activeList, {
           maxChars: remainingChars,
@@ -439,67 +329,14 @@ export function mountReminderHooks(ctx, engine, deliverer, opts = {}) {
     try {
       const sid = sessionIdOf(exec?.agent);
       if (!sid) return out;
-      engine.onToolExecuted(sid, exec, out && typeof out === 'object' && 'value' in out ? out : result);
+      facts.onToolExecuted(sid, exec, out && typeof out === 'object' && 'value' in out ? out : result);
       return out;
     } catch {
       return out;
     }
   });
-
-  on('agent/turn-stopping', (payload) => {
-    try {
-      const agent = payload?.agent;
-      const sid = sessionIdOf(agent);
-      if (!sid || typeof agent?.inject !== 'function') return;
-      const notice = engine.onTurnStopping(sid);
-      if (notice) agent.inject(notice);
-    } catch {
-      // never block the turn from ending
-    }
-  });
-
-  on('agent/created', (payload) => {
-    try {
-      const agent = payload?.agent && typeof payload.agent === 'object' ? payload.agent : payload;
-      const sid = sessionIdOf(agent);
-      if (!sid || typeof agent?.inject !== 'function') return;
-      for (const notice of engine.onAgentCreated(sid)) agent.inject(notice);
-    } catch {
-      // the reminder stays on the board
-    }
-  });
-
-  if (deliverer) {
-    on('agent/status', (payload) => {
-      try {
-        deliverer.onStatus(payload?.agent, payload?.status);
-      } catch {
-        // a missed idle falls back to the timeout
-      }
-    }, { global: true });
-    on('agent/disposed', (payload) => {
-      try {
-        const sid = sessionIdOf(payload?.agent);
-        if (sid) deliverer.onGone(sid);
-      } catch {
-        // ignore
-      }
-    }, { global: true });
-    on('session/disposed', (session) => {
-      try {
-        if (typeof session?.id === 'string') deliverer.onGone(session.id);
-      } catch {
-        // ignore
-      }
-    }, { global: true });
-  }
 
   return () => {
-    try {
-      deliverer?.dispose();
-    } catch {
-      // ignore
-    }
     for (const off of offs.splice(0)) {
       try {
         off();
