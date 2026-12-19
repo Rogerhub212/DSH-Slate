@@ -39,8 +39,6 @@ export const zh = {
   'dock.card.summary': '运行中 {running} · 近期完成 {done}',
   'dock.card.openPanel': '打开面板',
   'dock.card.settings': '设置',
-  'dock.short.m1Pending': '{n} 待确认',
-  'dock.full.m1Pending': 'Slate · 有 {n} 项文档或交接需要确认',
 
   // ---- M4: settings page (SPEC §4.9) ----
   'settings.title': 'Slate',

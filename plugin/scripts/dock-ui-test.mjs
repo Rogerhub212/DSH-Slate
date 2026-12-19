@@ -657,23 +657,23 @@ async function main() {
       await emit(snapshotWith());
       await page.locator('.slate-dock').waitFor();
 
-      // Clicking dock opens 4-tab overlay; Escape closes it; zero right-sidebar tab registered; M1 attention lights red dot.
+      // Clicking dock opens 4-tab overlay; Escape closes it; zero right-sidebar tab registered.
       assert.equal(await page.locator('[data-sidebar-right-guide-entry="dsh-slate"]').count(), 0, 'right sidebar tab retired');
       await emit(snapshotWith((s) => {
         const clean = noRed(s);
         for (const sess of clean.sessions) {
           if (['approval', 'question', 'interrupted'].includes(sess.state)) sess.state = 'idle';
         }
-        return { ...clean, m1Attention: { pendingEdits: 2, conflicts: 0, unsyncedBackfills: 0, total: 2 } };
+        return clean;
       }));
-      await page.locator('.slate-glyph.is-error').waitFor({ timeout: 3000 });
-      assert.equal(await page.locator('.slate-dock-text').innerText(), '2 pending');
+      await page.waitForFunction(() => document.querySelector('.slate-dock-text')?.textContent === 'Ready');
+      assert.equal(await page.locator('.slate-glyph.is-error').count(), 0, 'ready dock stays in foreground tone');
       await dock.click();
       await page.locator('[data-slate-overlay]').waitFor({ state: 'visible', timeout: 5000 });
       assert.equal(await page.locator('[data-slate-v3-sec]').count(), 3, 'overlay has 3 v3 ledger sections');
       await page.keyboard.press('Escape');
       await page.locator('[data-slate-overlay]').waitFor({ state: 'detached', timeout: 5000 });
-      note('v3 overlay smoke: m1Attention red dot, dock click opens 3-section ledger, Escape closes, no right sidebar tab');
+      note('v3 overlay smoke: ready dock stays neutral, click opens 3-section ledger, Escape closes, no right sidebar tab');
 
       // Two failed fetches → unavailable.
       await page.route('**/api/dsh-slate/rpc', (route) => route.fulfill({ status: 500, body: 'down' }));

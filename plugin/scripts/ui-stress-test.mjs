@@ -281,7 +281,6 @@ function buildOverlayFixture(locale, currentId, now = Date.now()) {
         verified: true,
       },
     ],
-    m1Attention: { pendingEdits: 0, conflicts: 0, unsyncedBackfills: 0, total: 0 },
   };
 
   const memories = [

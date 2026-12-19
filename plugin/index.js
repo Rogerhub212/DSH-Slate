@@ -30,7 +30,7 @@ import { createChecklistEndpoints } from './src/checklist-rpc.js';
 import { createUserMessageCache } from './src/docs/user-messages.js';
 import { createManagedDocStore } from './src/docs/managed-store.js';
 import { mountWriteTools } from './src/docs/write-tools.js';
-import { createExternalEditNoticePlanner, createHandoffPlanner, createRelayHandoffStager, createRuleNoticePlanner, detectParallelFileConflicts, isConflictDismissed } from './src/handoff/brief.js';
+import { createExternalEditNoticePlanner, createHandoffPlanner, createRelayHandoffStager, createRuleNoticePlanner } from './src/handoff/brief.js';
 import { parseTestCounts } from './src/evidence.js';
 import { createSlateContext, SLATE_CONTEXT_SERVICE } from './src/slate-context.js';
 
@@ -668,15 +668,6 @@ export function createSlateEngine(ctx, options = {}) {
         ? recallCaps.excludesSlate
         : (interop.family?.mem0?.state && interop.family.mem0.state !== 'absent' ? false : null);
       const tNow = now();
-      const m1StoreAttn = managedStore.getM1AttentionSummary();
-      const conflictPids = new Set([...projects.keys(), ...liveMountedProjects(), ...m1StoreAttn.byProject.keys()]);
-      conflictPids.delete(UNASSIGNED_ID);
-      let m1Conflicts = 0;
-      for (const pid of conflictPids) {
-        const dismissals = managedStore.getSnapshot(pid)?.meta?.conflictDismissals || [];
-        const active = detectParallelFileConflicts(pid, index, tNow).filter((c) => !isConflictDismissed(c, dismissals));
-        m1Conflicts += active.length;
-      }
       let snapshotGrouped = null;
       return buildSnapshotBody({
         records: index.values(),
@@ -722,12 +713,6 @@ export function createSlateEngine(ctx, options = {}) {
         extraProjectIds: liveMountedProjects(),
         checklistFor,
         latestHandoff,
-        m1Attention: {
-          pendingEdits: m1StoreAttn.pendingEdits,
-          conflicts: m1Conflicts,
-          unsyncedBackfills: m1StoreAttn.unsyncedBackfills,
-          externalEdits: m1StoreAttn.externalEdits || 0,
-        },
       });
     },
   });

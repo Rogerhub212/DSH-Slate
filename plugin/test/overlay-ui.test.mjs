@@ -29,8 +29,6 @@ import {
   ovSortedInjections,
   ovUnsyncedBackfills,
 } from '../src/ui/overlay-model.js';
-import { dockAppearance, dockM1AttentionCount, dockView } from '../src/dock-model.js';
-import { createTranslator } from '../src/i18n/index.js';
 import { buildSnapshotBody } from '../src/snapshot.js';
 import { DEFAULT_SETTINGS } from '../src/settings.js';
 import zh from '../src/i18n/zh.js';
@@ -186,7 +184,7 @@ test('overlay-model: handoff toast detection, safe error mapping & action failur
   assert.equal(ovActionFailureSpec({ reason: 'conflict' }).refresh, true);
 });
 
-test('snapshot.js attaches latestHandoff only when provided', () => {
+test('snapshot.js omits retired m1Attention while preserving latestHandoff', () => {
   const now = 1_700_000_000_000;
   const base = buildSnapshotBody({
     records: [],
@@ -208,7 +206,7 @@ test('snapshot.js attaches latestHandoff only when provided', () => {
     reconciledAt: now,
     eventAt: now,
     latestHandoff: { id: 'ho_abc', projectId: 'p_sample_123456', sessionId: 's1', at: now, backfilled: true },
-    m1Attention: { pendingEdits: 2, conflicts: 1, unsyncedBackfills: 1 },
+    m1Attention: { pendingEdits: 2, conflicts: 3, unsyncedBackfills: 1, externalEdits: 4 },
   });
   assert.deepEqual(withHandoff.latestHandoff, {
     id: 'ho_abc',
@@ -232,8 +230,7 @@ test('snapshot.js attaches latestHandoff only when provided', () => {
   assert.equal(withRealName.latestHandoff.projectLabel, 'web');
   assert.equal(withRealName.projects.find((p) => p.projectId === 'p_win_987654')?.name, 'win-repo');
 
-  assert.deepEqual(withHandoff.m1Attention, { pendingEdits: 2, conflicts: 1, unsyncedBackfills: 1, total: 4 });
-  assert.equal(dockM1AttentionCount(withHandoff), 4);
+  assert.equal('m1Attention' in withHandoff, false);
   const withExternal = buildSnapshotBody({
     records: [],
     projects: new Map(),
@@ -244,13 +241,8 @@ test('snapshot.js attaches latestHandoff only when provided', () => {
     eventAt: now,
     m1Attention: { pendingEdits: 0, conflicts: 0, unsyncedBackfills: 0, externalEdits: 2 },
   });
-  assert.deepEqual(withExternal.m1Attention, { pendingEdits: 0, conflicts: 0, unsyncedBackfills: 0, externalEdits: 2, total: 2 });
+  assert.equal('m1Attention' in withExternal, false);
   assert.equal(ovAttentionCount({ externalEdits: [{ relPath: 'docs/SPEC.md' }] }), 1);
-  assert.equal(dockAppearance({ counts: {}, m1Attention: 4 }).tone, 'error');
-  const dv = dockView(createTranslator('en'), { snapshot: withHandoff, now });
-  assert.equal(dv.tone, 'error');
-  assert.equal(dv.state, 'm1Pending');
-  assert.equal(dv.label, '4 pending');
   assert.deepEqual(ovActionFailureSpec({ reason: 'evidence-mismatch', expectedPassCount: 3, observedPassed: 5 }), {
     key: 'overlay.notice.evidenceMismatch',
     params: { expected: 3, observed: 5 },

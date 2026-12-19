@@ -47,6 +47,27 @@ test('short line: priority table zh / en, number first, plural, ready, unavailab
   assert.equal(M.dockShort(te, { counts: countsOf({ error: 3 }), unavailable: true }).text, 'Unavailable');
 });
 
+test('retired m1Attention does not affect dock state or appearance', () => {
+  const snapshot = snap([], { dockDetails: false });
+  snapshot.m1Attention = { total: 1 };
+  const zhView = M.dockView(tz, { snapshot, now: T0 });
+  const enView = M.dockView(te, { snapshot, now: T0 });
+  assert.equal(zhView.state, 'ready');
+  assert.equal(zhView.label, '待命');
+  assert.equal(zhView.tone, 'fg');
+  assert.equal(enView.state, 'ready');
+  assert.equal(enView.label, 'Ready');
+  assert.equal(enView.tone, 'fg');
+
+  const runningSnapshot = snap([ses('running', 'running')]);
+  runningSnapshot.m1Attention = { total: 1 };
+  const runningView = M.dockView(te, { snapshot: runningSnapshot, now: T0 });
+  assert.equal(runningView.state, 'running');
+  assert.equal(runningView.label, '1 running');
+  assert.equal(runningView.running, true);
+  assert.equal(runningView.tone, 'fg');
+});
+
 test('short line limits (X10): zh ≤ 12 CJK and ≤ 12 mixed width, en ≤ 16 chars, never names the product', () => {
   const shortKeys = Object.keys(zh).filter((key) => key.startsWith('dock.short.'));
   assert.ok(shortKeys.length >= 9);

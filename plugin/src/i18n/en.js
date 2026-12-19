@@ -39,8 +39,6 @@ export const en = {
   'dock.card.summary': 'Running {running} · Recently done {done}',
   'dock.card.openPanel': 'Open panel',
   'dock.card.settings': 'Settings',
-  'dock.short.m1Pending': '{n} pending',
-  'dock.full.m1Pending': 'Slate · {n} doc or handoff items need a look',
 
   // ---- M4: settings page (SPEC §4.9) ----
   'settings.title': 'Slate',

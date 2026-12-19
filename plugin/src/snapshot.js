@@ -279,22 +279,6 @@ export function buildSnapshotBody(input) {
       backfilled: Boolean(input.latestHandoff.backfilled),
     };
   }
-  if (input.m1Attention && typeof input.m1Attention === 'object') {
-    const pendingEdits = Math.max(0, Number(input.m1Attention.pendingEdits) || 0);
-    const conflicts = Math.max(0, Number(input.m1Attention.conflicts) || 0);
-    const unsyncedBackfills = Math.max(0, Number(input.m1Attention.unsyncedBackfills) || 0);
-    const externalEdits = Math.max(0, Number(input.m1Attention.externalEdits) || 0);
-    const total = pendingEdits + conflicts + unsyncedBackfills + externalEdits;
-    if (total > 0) {
-      body.m1Attention = {
-        pendingEdits,
-        conflicts,
-        unsyncedBackfills,
-        ...(externalEdits > 0 ? { externalEdits } : {}),
-        total,
-      };
-    }
-  }
   return trimSnapshot(body);
 }
 
