@@ -48,6 +48,10 @@ export const SAFE_ARCHIVE_STATUSES = Object.freeze(['available', 'rotated', 'mis
 const SAFE_ARCHIVE_STATUS_SET = new Set(SAFE_ARCHIVE_STATUSES);
 export const SAFE_PROMOTE_REASONS = Object.freeze(['unavailable', 'invalid-request', 'unconfirmed', 'invalid-rule-id', 'invalid-timestamp', 'empty-or-unsafe', 'error']);
 const SAFE_PROMOTE_REASON_SET = new Set(SAFE_PROMOTE_REASONS);
+/** `mem0Sync.recordDecision` failure reasons (0.3.3 contract, final): anything else counts as `error`. */
+export const SAFE_RECORD_DECISION_REASONS = Object.freeze(['unavailable', 'invalid-id', 'invalid-request', 'empty-or-unsafe', 'error']);
+const SAFE_RECORD_DECISION_REASON_SET = new Set(SAFE_RECORD_DECISION_REASONS);
+const SAFE_SYNC_EVENTS = new Set(['ADD', 'DEDUP', 'QUEUED']);
 
 /**
  * Slate's contract table (family spec §1.3 ① ②). `checkContract` tells why a contract does not
@@ -418,6 +422,68 @@ export async function promoteRuleToMem0(ctx, { ruleId, text, sourceProjects, con
     return {
       ok: false,
       reason: safeReason,
+    };
+  } catch {
+    return { ok: false, reason: 'error' };
+  }
+}
+
+/**
+ * Whether the linked `mem0Sync` offers `recordDecision` (0.3.3, additive: compat stays 1 and it is
+ * not part of `shapeOk`, so an older Mem0 still links and simply gets no decisions).
+ */
+export function mem0CanRecordDecision(ctx) {
+  const check = mem0SyncCheck(ctx);
+  if (!check.ok) return false;
+  try {
+    return typeof check.svc.recordDecision === 'function';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Copy one newly recorded project decision to Mem0 via `mem0Sync.recordDecision` (0.3.3).
+ * Fail-open: never throws; returns `{ ok: true, event, id?, eventId? }` or `{ ok: false, reason }` with
+ * `reason` limited to SAFE_RECORD_DECISION_REASONS. Text is sanitized (secrets, local paths) to 500 chars.
+ */
+export async function recordDecisionToMem0(ctx, { decisionId, projectId, text, at = Date.now(), kind } = {}) {
+  const cleanDecisionId = typeof decisionId === 'string' ? decisionId.trim() : '';
+  const cleanProjectId = typeof projectId === 'string' ? projectId.trim() : '';
+  if (!SAFE_SYNC_ID_RE.test(cleanDecisionId) || !SAFE_SYNC_ID_RE.test(cleanProjectId)) {
+    return { ok: false, reason: 'invalid-id' };
+  }
+  if (kind !== undefined && kind !== 'decision') {
+    return { ok: false, reason: 'invalid-request' };
+  }
+  const cleanText = sanitizeExportText(text ?? '', 500);
+  if (!cleanText) {
+    return { ok: false, reason: 'empty-or-unsafe' };
+  }
+  const check = mem0SyncCheck(ctx);
+  if (!check.ok) return { ok: false, reason: 'unavailable' };
+  try {
+    if (typeof check.svc.recordDecision !== 'function') return { ok: false, reason: 'unavailable' };
+    const res = await Promise.resolve(check.svc.recordDecision({
+      decisionId: cleanDecisionId,
+      projectId: cleanProjectId,
+      text: cleanText,
+      at: toIsoTimestamp(at),
+      ...(kind === 'decision' ? { kind } : {}),
+    }));
+    if (!res || typeof res !== 'object') return { ok: false, reason: 'error' };
+    if (res.ok === true) {
+      if (!SAFE_SYNC_EVENTS.has(res.event)) return { ok: false, reason: 'error' };
+      return {
+        ok: true,
+        event: res.event,
+        ...(typeof res.id === 'string' && SAFE_SYNC_ID_RE.test(res.id) ? { id: res.id } : {}),
+        ...(typeof res.eventId === 'string' && SAFE_SYNC_ID_RE.test(res.eventId) ? { eventId: res.eventId } : {}),
+      };
+    }
+    return {
+      ok: false,
+      reason: typeof res.reason === 'string' && SAFE_RECORD_DECISION_REASON_SET.has(res.reason) ? res.reason : 'error',
     };
   } catch {
     return { ok: false, reason: 'error' };

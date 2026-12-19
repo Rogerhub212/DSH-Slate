@@ -47,7 +47,7 @@ async function withTwoRepos(fn) {
     return await fn({ engine, host, rpc, home });
   } finally {
     engine.dispose();
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

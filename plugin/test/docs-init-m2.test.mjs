@@ -33,7 +33,7 @@ async function withTempDirs(fn) {
   try {
     await fn({ base, dshHome, repo, outside });
   } finally {
-    await rm(base, { recursive: true, force: true });
+    await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

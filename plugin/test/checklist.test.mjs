@@ -150,7 +150,7 @@ test('find: manual → MAINTENANCE → PROGRESS → SPEC; root before docs/; dee
     await rm(join(root, 'empty.md'));
     assert.equal((await find({ file: 'empty.md' })).status, 'nofile', 'a vanished manual file does not fall back');
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -180,7 +180,7 @@ test('find: the main worktree root first, then a linked worktree; results cache 
     assert.equal(reads, before + 1);
     assert.equal(checklistWindow(r.items).done, 3);
   } finally {
-    await rm(base, { recursive: true, force: true });
+    await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -219,7 +219,7 @@ test('refresh: stamp fast path — unchanged stamps re-read nothing; edits, new 
     assert.equal(await svc.refresh('p1', { roots: [root], manual: { file: 'docs/old.md' } }), true, 'a new manual source is a new lookup');
     assert.equal(svc.get('p1').file, 'docs/old.md');
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -242,7 +242,7 @@ test('manual path validation (AC-09): .., absolute, symlink escape, non-.md, mis
       await assert.rejects(() => resolveManualFile(root, bad), { code: 'slate/invalid-file' }, bad);
     }
   } finally {
-    await rm(base, { recursive: true, force: true });
+    await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -291,7 +291,7 @@ test('store: checklist source survives a restart; ≥ 50 concurrent writers lose
     const files = await readdir(join(home, 'storages', 'dsh-slate', 'v3', 'state', 'projects'));
     assert.deepEqual(files.filter((f) => f.endsWith('.tmp') || f.endsWith('.lock')), [], 'no temp or lock files left');
   } finally {
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -312,7 +312,7 @@ test('store: hints shown / off per kind, reset; M1 files without the new fields 
     assert.deepEqual([old.checklist, old.hintsOff, old.hintsShown, old.revision], [null, [], [], 4]);
     assert.deepEqual(await s.listProjectIds(), [PID, 'pffffffffffffffff']);
   } finally {
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -329,7 +329,7 @@ test('retired goal (§2.9.6): kept in the v3 file, never shown or exported; setG
     assert.equal((await rpc('clearGoal', { projectId: PID })).error.code, 'slate/unknown-endpoint');
     assert.equal((await s.readProject(PID)).goal.text.startsWith('Ship it'), true, 'the goal itself is never deleted');
   } finally {
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -361,7 +361,7 @@ async function withProject(fn, { settings = {} } = {}) {
     return await fn({ engine, host, rpc, repo, home, pid, project, a, b, settings: current });
   } finally {
     engine.dispose();
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 

@@ -98,7 +98,7 @@ async function setup(prefix) {
     await writeFile(file, typeof body === 'string' ? body : `${JSON.stringify(body, null, 2)}\n`);
     return { key, file };
   };
-  return { root, store, writeLegacy, cleanup: () => rm(root, { recursive: true, force: true }) };
+  return { root, store, writeLegacy, cleanup: () => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) };
 }
 
 test('retained helpers moved verbatim: shortHash, sessionLabel, normalizeAcceptanceCriteria, compactCommandTitle', () => {

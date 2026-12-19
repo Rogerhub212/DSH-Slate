@@ -124,7 +124,7 @@ test('AC-40: report workspace auto-detects as general; setProjectMode persists &
       await h.close({ keep: true });
     }
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 

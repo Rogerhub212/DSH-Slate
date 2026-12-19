@@ -18,6 +18,7 @@ export const SLATE_CONTEXT_SERVICE = 'slateContext';
 export const SLATE_CONTEXT_VERSION = 1;
 export const SLATE_CONTEXT_COMPAT = 1;
 export const DECISION_SUPERSEDED_EVENT = 'slate/decision-superseded';
+const SAFE_EVENT_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/;
 export const PROMPT_TERMS_DEFAULT_MAX_CHARS = 800;
 export const PROMPT_TERMS_MAX_CHARS_CAP = 2400;
 
@@ -101,6 +102,10 @@ export function formatDecisionSupersededEvent(payload = {}, nowMs = Date.now()) 
       .slice(0, 8);
     if (kws.length > 0) out.keywords = [...new Set(kws)];
   }
+  // 0.3.3 optional fields: `kind` says whether a project decision or a project rule was retired;
+  // `ruleId` only for rules and always equal to `decisionId` (Mem0 matches `slate_rule_id` first).
+  if (payload.kind === 'decision' || payload.kind === 'rule') out.kind = payload.kind;
+  if (out.kind === 'rule' && SAFE_EVENT_ID_RE.test(decisionId)) out.ruleId = decisionId;
   return out;
 }
 

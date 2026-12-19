@@ -24,7 +24,7 @@ async function withStore(fn) {
   try {
     return await fn(createSlateStore({ dshHome: root }), root);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
@@ -208,7 +208,7 @@ async function withEngine(fn) {
     return await fn({ engine, host, a, b, repo, home, dispatched, rpc: createRpcDispatcher({ store: engine.store, getSnapshot: () => engine.hub.current(), extraEndpoints: engine.endpoints }) });
   } finally {
     engine.dispose();
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 }
 
@@ -261,7 +261,7 @@ test('cold output: the tool/result is read back from the session log by call id'
     assert.equal(out.content, big);
     engine.dispose();
   } finally {
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -316,7 +316,7 @@ test('host temp path: cold output read back from the session log carries the pla
     assert.equal(out.content, `${'x'.repeat(500)}\n${KEPT_NOTICE(14512)}\n[exit code: 2]`);
     engine.dispose();
   } finally {
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -359,7 +359,7 @@ test('host temp path: a v1 sessions cache (summaries from before 0.2.3) is disca
     assert.ok(rebuilt.includes(KEPT_NOTICE(42)), rebuilt);
     assert.equal(JSON.parse(await readFile(cachePath, 'utf8')).cacheVersion, 2, 'rewritten at the new version');
   } finally {
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -448,7 +448,7 @@ test('M13 / AC-37: getEvidenceOutput reads an earlier turn\'s output from the lo
       engine.dispose();
     }
   } finally {
-    await rm(home, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -649,7 +649,7 @@ test('Issue #62: getOverlayState projectsList resolves real names, root basename
     assert.equal(JSON.stringify(ov.projects).includes('/workspace/'), false, 'never leak full OS paths in overlay projects');
     engine.dispose();
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 
@@ -1230,7 +1230,7 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
 
       mem0Engine.dispose();
     } finally {
-      rmSync(mem0Dir, { recursive: true, force: true });
+      rmSync(mem0Dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
 
     // R6 P1-2: interleaved alias sessions A1(t=3, no docs) -> B1(t=2, has docs/.slate.json) -> A2(t=1, has docs/.slate.json) must pick B1, not A2
@@ -1265,7 +1265,7 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       assert.equal(prevAlias.scan.detectedFiles.includes('AGENTS.md'), true, 'previewRepoDocsInit must preserve global activity order across aliases and select B1 over A2');
       aliasEngine.dispose();
     } finally {
-      rmSync(aliasWtDir, { recursive: true, force: true });
+      rmSync(aliasWtDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
 
     // R3 P1-1: visible session vs newer hidden session worktrees must agree across getOverlayState, previewRepoDocsInit, and commitRepoDocsInit
@@ -1311,7 +1311,7 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
       assert.equal(existsSync(join(hiddenWt, 'docs', '.slate.json')), false, 'commitRepoDocsInit must not write to hidden worktree');
       wtEngine.dispose();
     } finally {
-      rmSync(wtDir, { recursive: true, force: true });
+      rmSync(wtDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
 
     // Performance regression test (P1-7 / R2 P1-2): 50 distinct-named AND 50 same-named projects × 500 sessions
@@ -1358,12 +1358,12 @@ test('Issue #62 regressions: path scrubbing in explicit names, Windows docsPath,
         assert.ok(perfIndexCalls <= 5, `[${mode}] expected O(1) index.values() scans (<=5), got ${perfIndexCalls}`);
         perfEngine.dispose();
       } finally {
-        rmSync(perfDir, { recursive: true, force: true });
+        rmSync(perfDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       }
     }
 
     engine.dispose();
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

@@ -911,6 +911,19 @@ ctx.emit('slate/milestone-accepted', {
 - Slate 只在 `mem0Context.accepts().milestone === true` 时显示「存入记忆」，避免发出没人接收的事件。
 - 发出事件后，界面显示「已存入」2.5 秒。这只表示事件已发出；写入是否成功由 Mem0 的 Dock 和球体反馈。
 
+#### 3.3.3 决策同步 `mem0Sync.recordDecision` 与 `slate/decision-superseded` 的 `kind` / `ruleId`（0.3.3）
+
+**已定（用户 2026-12-18，契约为 Mem0 主控定稿版）**：「联动 Mem0」开着时，新记下的决策同步一份到 Mem0，带上决策 id。
+
+- 探测：`typeof mem0Sync.recordDecision === 'function'`。这是增量能力，`compat` 仍为 1，**不进** `shapeOk`。旧版 Mem0 照常联动，只是收不到决策。
+- 入参 `{ decisionId, projectId, text, at, kind? }`。decisionId 和 projectId 必填，各 ≤128 字，都要符合 `^[A-Za-z0-9._:-]{1,128}$`。projectId 和规则、superseded 事件里用的是同一个。text 和规则同步一样脱敏（私有名称、`sanitizeExportText`，≤500 字）。at 为 ISO-8601。kind 可选，只能是 `'decision'`。
+- 返回：成功为 `{ ok: true, event: 'ADD'|'DEDUP'|'QUEUED', id? }`，失败为 `{ ok: false, reason }`，reason 只有 `unavailable`、`invalid-id`、`invalid-request`、`empty-or-unsafe`、`error` 五种。Slate 按白名单清洗返回值：event 不在三种之内的按失败处理（记为 `error`）；id 不安全的丢掉；不认识的 reason 记为 `error`；调用抛出异常也记为 `error`。
+- **哪些决策会同步**：一是边聊边记新记下或替换后新增的条目（`add_memory` / `replace_memory`，含折叠摘要里的纠正）；二是托管文档里直接写入或经确认写入的 decision（新增，或改了措辞且仍有效）。旧数据不回填。规则「设为全局偏好」仍走 `promoteRule`，两者互不影响。
+- **什么时候同步**：异步发出，失败不影响记账。只有 `mem0Sync` 联动着（状态不是 `off`）且探测到 `recordDecision` 时才调用，否则什么都不做。
+- 返回的 id 存在本地快照 meta 里：`recordedMem0Decisions[decisionId] = { id, event, at }`，最多 500 条，不对外发出。
+- `slate/decision-superseded` v1 新增两个可选字段：`kind: 'decision'|'rule'`，以及 `ruleId`（只在 `kind === 'rule'` 时出现，值等于 `decisionId`，调用方不能另传）。规则场景：边聊边记替换或撤销、删除项目记忆、撤销推送。决策场景：`slate_propose` 作废、确认待定的作废、删除文档里的 decision。决策的 superseded 事件里，decisionId 和当初传给 recordDecision 的是同一个。原有字段不变。
+- 已同步到 Mem0 但没设为全局偏好的边聊边记条目，被替换、撤销或删除时同样会发 superseded 事件（`kind: 'rule'`）。Mem0 先拿 `ruleId` 匹配 `slate_rule_id`，再拿 `decisionId` 匹配 `slate_decision_id`。
+
 ### 3.4 静默降级矩阵
 
 | 环境 | 水位 | 阶段里程碑 | 项目背景 | 存入记忆 | 项目身份与显示名 |

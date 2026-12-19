@@ -11,6 +11,7 @@ import {
   createSlateStore,
   GOAL_CRITERIA_MAX,
   GOAL_TEXT_MAX,
+  LOCK_TIMEOUT_MS,
   renameWithRetry,
   SESSIONS_CACHE_MAX_BYTES,
   STATE_SCHEMA_VERSION,
@@ -143,8 +144,8 @@ test('AC-09: 64 concurrent writes across 8 processes plus 20 in-process writes l
     const workerFile = join(root, 'worker.mjs');
     await writeFile(workerFile, `
       import { createSlateStore } from ${JSON.stringify(storeUrl)};
-      const [dshHome, worker, count, projectId] = process.argv.slice(2);
-      const store = createSlateStore({ dshHome });
+      const [dshHome, worker, count, projectId, lockTimeoutMs] = process.argv.slice(2);
+      const store = createSlateStore({ dshHome, lockTimeoutMs: Number(lockTimeoutMs) });
       const jobs = [];
       for (let i = 0; i < Number(count); i++) {
         const id = 'p' + (Number(worker) * 1000 + i).toString(16).padStart(16, '0');
@@ -156,13 +157,17 @@ test('AC-09: 64 concurrent writes across 8 processes plus 20 in-process writes l
 
     const WORKERS = 8;
     const PER = 8;
-    const store = createSlateStore({ dshHome });
+    // 148 writers on one known-projects.lock: on a slow Windows runner the last waiter can sit past
+    // the product's 15 s lock wait (0.3.2 main CI: slate/lock-timeout at 15.6 s, nothing lost). The
+    // lock wait is widened for this test only; the "nothing lost" assertions below are unchanged.
+    const LOCK_WAIT_MS = 120_000;
+    const store = createSlateStore({ dshHome, lockTimeoutMs: LOCK_WAIT_MS });
     const local = Array.from({ length: 20 }, (_, i) => {
       const id = `p${(900000 + i).toString(16).padStart(16, '0')}`;
       return store.mutateKnownProjects((cur) => ({ ...cur, projects: { ...cur.projects, [id]: { name: `local-${i}`, kind: 'cwd', aliases: [] } } }));
     });
     await settleAll([
-      ...Array.from({ length: WORKERS }, (_, w) => runNode(workerFile, [dshHome, String(w + 1), String(PER), PID_A])),
+      ...Array.from({ length: WORKERS }, (_, w) => runNode(workerFile, [dshHome, String(w + 1), String(PER), PID_A, String(LOCK_WAIT_MS)])),
       ...local,
     ]);
 
@@ -173,6 +178,31 @@ test('AC-09: 64 concurrent writes across 8 processes plus 20 in-process writes l
     assert.equal(project.revision, WORKERS * PER, 'every locked project write landed exactly once');
     const leftovers = (await readdir(store.paths.stateDir)).filter((n) => n.endsWith('.tmp') || n.endsWith('.lock'));
     assert.deepEqual(leftovers, []);
+  });
+});
+
+test('AC-09 seam: lock wait is injectable (timeoutMs / lockTimeoutMs) and defaults to the product 15 s', async () => {
+  assert.equal(LOCK_TIMEOUT_MS, 15000, 'product lock wait unchanged');
+  await withTemp('dsh-slate-v3-lockwait-', async (root) => {
+    const lockPath = join(root, 'held.lock');
+    const release = await acquireFileLock(lockPath);
+    try {
+      let t0 = Date.now();
+      await assert.rejects(() => acquireFileLock(lockPath, { timeoutMs: 150 }), { code: 'slate/lock-timeout' });
+      assert.ok(Date.now() - t0 < 5000, 'acquireFileLock honours options.timeoutMs');
+
+      const store = createSlateStore({ dshHome: root, lockTimeoutMs: 150 });
+      const held = await acquireFileLock(store.paths.knownProjectsLockPath);
+      try {
+        t0 = Date.now();
+        await assert.rejects(() => store.mutateKnownProjects((cur) => cur), { code: 'slate/lock-timeout' });
+        assert.ok(Date.now() - t0 < 5000, 'createSlateStore passes lockTimeoutMs to its locks');
+      } finally {
+        await held();
+      }
+    } finally {
+      await release();
+    }
   });
 });
 

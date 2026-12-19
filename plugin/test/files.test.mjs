@@ -87,7 +87,7 @@ test('root resolver: walks up to the .git folder and loads the root .gitignore (
     assert.equal(roots.ignoredFor(dir)('build/x.js'), true);
     assert.equal(roots.ignoredFor(dir)('src/x.js'), false);
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 

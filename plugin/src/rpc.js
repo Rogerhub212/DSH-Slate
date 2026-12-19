@@ -24,7 +24,8 @@ import { isProjectId } from './store.js';
 import { detectVetoText, sanitizeExternalEdits } from './docs/managed-store.js';
 import { resolveWorkspaceRepoRoot } from './docs/repo-docs.js';
 import { emitDecisionSuperseded, sanitizeExportText } from './slate-context.js';
-import { interopContracts, parseArchiveRef, promoteRuleToMem0, readStrataArchive } from './interop.js';
+import { decisionsAddedByEdit } from './docs/undo.js';
+import { interopContracts, mem0CanRecordDecision, parseArchiveRef, promoteRuleToMem0, readStrataArchive, recordDecisionToMem0 } from './interop.js';
 import { redactSecrets } from './redact.js';
 import { ovDisambiguateProjectEntries, ovExtractFolderInfo, ovResolveSafeLabelParts, ovSanitizeProjectLabel, ovTextDigest } from './ui/overlay-model.js';
 import { detectParallelFileConflicts, isConflictDismissed } from './handoff/brief.js';
@@ -1217,14 +1218,57 @@ export function createEngineEndpoints(engine) {
     );
   }
 
+  /** 0.3.3: whether this decision / ledger entry was copied to Mem0 via `recordDecision`. */
+  function isDecisionRecorded(projectId, decisionId) {
+    try {
+      return Boolean(engine.managedStore?.getSnapshot(projectId)?.meta?.recordedMem0Decisions?.[decisionId]);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 0.3.3: copy one newly recorded decision to Mem0 (`mem0Sync.recordDecision`) and remember the
+   * returned id in the snapshot meta. Only while Mem0 is linked and offers recordDecision; never
+   * throws, never backfills, and callers never await it before answering.
+   */
+  async function recordDecisionNow(projectId, decisionId, text) {
+    try {
+      if (!engine.ctx || !mem0AvailableNow() || !mem0CanRecordDecision(engine.ctx)) return null;
+      if (!projectId || !decisionId || !text) return null;
+      let clean = String(text);
+      try {
+        const state = await engine.managedStore.readProject(projectId);
+        const { privateNames } = await collectRulePrivacyContext(projectId, state?.meta);
+        clean = cleanOverlayText(text, 500, privateNames);
+      } catch {
+        clean = sanitizeExportText(text, 500);
+      }
+      const res = await recordDecisionToMem0(engine.ctx, { decisionId, projectId, text: clean, at: now(), kind: 'decision' });
+      if (res?.ok && typeof engine.managedStore?.markDecisionRecordedToMem0 === 'function') {
+        await engine.managedStore.markDecisionRecordedToMem0(projectId, decisionId, res).catch(() => {});
+      }
+      return res;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Fire-and-forget wrapper so a decision write never waits on Mem0. Returns the promise for tests. */
+  function queueRecordDecision(projectId, decisionId, text) {
+    return recordDecisionNow(projectId, decisionId, text).catch(() => null);
+  }
+
   const autoLedgerDeps = {
     isPromoted: (projectId, ruleId) => {
       const rec = engine.managedStore?.getSnapshot(projectId)?.meta?.promotedMem0Rules?.[ruleId];
       return Boolean(rec && rec.promoteStatus !== 'queued' && rec.event !== 'QUEUED');
     },
+    isRecorded: (projectId, ruleId) => isDecisionRecorded(projectId, ruleId),
+    recordDecision: (projectId, ruleId, text) => queueRecordDecision(projectId, ruleId, text),
     emitSuperseded: (projectId, ruleId, oldText) => {
       if (!mem0AvailableNow() || !oldText) return false;
-      const ok = emitDecisionSuperseded(engine.ctx, { projectId, decisionId: ruleId, oldSummary: oldText, at: now() });
+      const ok = emitDecisionSuperseded(engine.ctx, { projectId, decisionId: ruleId, oldSummary: oldText, at: now(), kind: 'rule' });
       if (ok && typeof engine.managedStore?.recordTrioStat === 'function') {
         engine.managedStore.recordTrioStat(projectId, 'supersededSyncedCount', 1).catch(() => {});
       }
@@ -1362,6 +1406,7 @@ export function createEngineEndpoints(engine) {
     engine.ledgerHooks.onUserText = runAutoLedger;
     engine.ledgerHooks.onFoldSummary = runFoldCorrections;
     engine.ledgerHooks.onAutoDigest = runAutoDigest;
+    engine.ledgerHooks.onDecisionRecorded = queueRecordDecision;
   }
 
   function buildV3Ledger({
@@ -2382,10 +2427,13 @@ export function createEngineEndpoints(engine) {
       const editId = requireNonEmptyString(body.editId, 'editId');
       const res = await engine.managedStore.approvePendingEdit(projectId, editId);
       const privateNames = await readPrivateNames(projectId);
+      if (res.ok) {
+        for (const item of decisionsAddedByEdit(res.edit)) queueRecordDecision(projectId, item.id, item.text);
+      }
       if (res.ok && res.edit?.op === 'supersede:decision') {
         const eventAt = res.edit.supersededEvent?.at || res.edit.approvedAt || now();
         const evPayload = res.edit.supersededEvent?.decisionId && res.edit.supersededEvent?.oldSummary
-          ? { ...res.edit.supersededEvent, projectId, at: eventAt }
+          ? { ...res.edit.supersededEvent, projectId, at: eventAt, kind: 'decision' }
           : null;
         if (evPayload) {
           const emitted = emitDecisionSuperseded(engine.ctx, evPayload, eventAt);
@@ -2895,13 +2943,15 @@ export function createEngineEndpoints(engine) {
         || (contracts.mem0Context?.state && contracts.mem0Context.state !== 'off')
       );
       let mem0Superseded = false;
-      const shouldNotifyMem0 = wasPromoted || (sourceKind === 'doc' && docSection === 'decision');
+      const isDocDecision = sourceKind === 'doc' && docSection === 'decision';
+      const shouldNotifyMem0 = wasPromoted || isDocDecision || isDecisionRecorded(projectId, memoryId);
       if (mem0Available && oldSummary && shouldNotifyMem0) {
         mem0Superseded = emitDecisionSuperseded(engine.ctx, {
           projectId,
           decisionId: memoryId,
           oldSummary,
           at: now(),
+          kind: isDocDecision ? 'decision' : 'rule',
         });
         if (mem0Superseded && typeof engine.managedStore.recordTrioStat === 'function') {
           await engine.managedStore.recordTrioStat(projectId, 'supersededSyncedCount', 1).catch(() => {});
@@ -3029,6 +3079,7 @@ export function createEngineEndpoints(engine) {
           decisionId: memoryId,
           oldSummary: ruleObj.text,
           at: now(),
+          kind: 'rule',
         });
       }
       if (typeof engine.managedStore.unmarkRulePromotedToMem0 === 'function') {

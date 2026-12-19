@@ -212,3 +212,119 @@ test('slate/decision-superseded event formatted by Slate satisfies Mem0 normaliz
   assert.equal(sourceIndex.includes('slate/milestone-accepted'), false);
   assert.equal(sourceRpc.includes('slate/milestone-accepted'), false);
 });
+
+// 0.3.3: `mem0Sync.recordDecision` is additive (compat stays 1, not part of shapeOk). Both a Mem0
+// that has it and one that does not must keep linking; Slate only calls it when it is there.
+function realMem0Sync(createMem0Sync, added = [], { failAdd = false } = {}) {
+  // A writable local store (project partitions on, listPartition / addMetadata present), the
+  // configuration in which Mem0 #121 (742bf5e) writes decisions; anything else answers unavailable.
+  const rows = [];
+  return createMem0Sync({
+    config: { enabled: true, backend: 'oss', projectPartitions: true },
+    client: {
+      async search() { return { results: [] }; },
+      async listPartition({ projectId } = {}) { return { results: rows.filter((r) => r.projectId === projectId) }; },
+      async addMetadata(id, patch) {
+        const row = rows.find((r) => r.id === id);
+        if (!row) return { conflicts: ['missing'] };
+        const clash = Object.keys(patch).filter((k) => row.metadata[k] !== undefined && row.metadata[k] !== patch[k]);
+        if (clash.length) return { conflicts: clash };
+        Object.assign(row.metadata, patch);
+        return { conflicts: [] };
+      },
+      async add(messages, opts = {}) {
+        if (failAdd) throw new Error('disk full');
+        added.push([messages, opts]);
+        const row = { id: `mem_${rows.length + 1}`, memory: messages?.[0]?.content ?? '', projectId: opts.projectId, metadata: { ...(opts.metadata || {}) } };
+        rows.push(row);
+        return { results: [{ id: row.id, event: 'ADD' }] };
+      },
+      async update() {},
+    },
+  });
+}
+
+test('0.3.3 Mem0 without recordDecision: mem0Sync still links, Slate records nothing, superseded kind/ruleId still accepted', { skip }, async () => {
+  const t = await trio();
+  const { createMem0Sync, normalizeSupersededEvent } = await load(MEM0, 'lib/slate-sync.js');
+  const real = realMem0Sync(createMem0Sync);
+  const { recordDecision: _drop, ...withoutRecord } = real;
+  const mem0Sync = typeof real.recordDecision === 'function' ? withoutRecord : real;
+  const ctx = t.ctxOf({ mem0Sync });
+  assert.deepEqual(t.slate.interopContracts(ctx).mem0Sync, { state: 'linked', detail: 'v1' });
+  assert.equal(t.slate.mem0CanRecordDecision(ctx), false);
+  assert.deepEqual(
+    await t.slate.recordDecisionToMem0(ctx, { decisionId: 'dec_1', projectId: 'p1111222233334444', text: 'Use cursor pagination', kind: 'decision' }),
+    { ok: false, reason: 'unavailable' },
+  );
+
+  const { formatDecisionSupersededEvent } = await load(PLUGIN, 'src/slate-context.js');
+  for (const kind of ['decision', 'rule']) {
+    const formatted = formatDecisionSupersededEvent({ projectId: 'p1111222233334444', decisionId: 'u.abc123', oldSummary: 'Use npm', at: 1734300000000, kind });
+    assert.equal(formatted.kind, kind);
+    assert.equal(formatted.ruleId, kind === 'rule' ? 'u.abc123' : undefined);
+    const accepted = normalizeSupersededEvent(formatted);
+    assert.ok(accepted && accepted.decisionId === 'u.abc123', `Mem0 accepts a ${kind} superseded event`);
+  }
+});
+
+test('0.3.3 Mem0 with recordDecision: Slate calls it with the contract payload and keeps only whitelisted results', { skip }, async () => {
+  const t = await trio();
+  const { createMem0Sync } = await load(MEM0, 'lib/slate-sync.js');
+  const real = realMem0Sync(createMem0Sync);
+  const input = { decisionId: 'dec_1', projectId: 'p1111222233334444', text: 'Use cursor pagination in /Users/alice/app', at: 1734300000000, kind: 'decision' };
+  if (typeof real.recordDecision === 'function') {
+    // The real Mem0 (its 0.3.3 branch or later main).
+    const ctx = t.ctxOf({ mem0Sync: real });
+    assert.equal(t.slate.mem0CanRecordDecision(ctx), true);
+    const res = await t.slate.recordDecisionToMem0(ctx, input);
+    assert.equal(res.ok, true, `real recordDecision: ${JSON.stringify(res)}`);
+    assert.equal(res.event, 'ADD');
+    assert.match(res.id, /^mem_/);
+    const again = await t.slate.recordDecisionToMem0(ctx, input);
+    assert.deepEqual(again, { ok: true, event: 'DEDUP', id: res.id }, 'same decisionId → DEDUP to the same memory');
+    // Same text under another decision id: that memory already carries dec_1, so Mem0 stores a new one.
+    const other = await t.slate.recordDecisionToMem0(ctx, { ...input, decisionId: 'dec_2' });
+    assert.equal(other.ok, true);
+    assert.equal(other.event, 'ADD');
+    assert.notEqual(other.id, res.id);
+    // A failing write is { ok: false, reason: 'error' } and Slate keeps it so (no meta is written for it).
+    const failing = t.ctxOf({ mem0Sync: realMem0Sync(createMem0Sync, [], { failAdd: true }) });
+    assert.deepEqual(await t.slate.recordDecisionToMem0(failing, input), { ok: false, reason: 'error' });
+    assert.deepEqual(await t.slate.recordDecisionToMem0(ctx, { ...input, decisionId: 'bad id!' }), { ok: false, reason: 'invalid-id' });
+    // Mem0's own guards answer with the 5 final reasons only, and never throw.
+    const reasons = new Set(t.slate.SAFE_RECORD_DECISION_REASONS);
+    for (const bad of [{ ...input, decisionId: 'bad id!' }, { ...input, kind: 'rule' }, { ...input, at: 'yesterday' }, { ...input, text: '' }, null]) {
+      const r = await real.recordDecision(bad);
+      assert.equal(r.ok, false);
+      assert.ok(reasons.has(r.reason), `real reason ${r.reason}`);
+    }
+    assert.deepEqual(await real.recordDecision({ ...input, at: 'yesterday' }), { ok: false, reason: 'invalid-request' });
+    assert.deepEqual(await real.recordDecision({ ...input, kind: 'rule' }), { ok: false, reason: 'invalid-request' });
+    assert.deepEqual(await real.recordDecision({ ...input, projectId: '' }), { ok: false, reason: 'invalid-id' });
+  }
+  // Mem0 #121 review: with project partitions off (or the platform backend) Mem0 answers
+  // `unavailable` and writes nothing; Slate passes that through as a skip.
+  const added = [];
+  const noPartitions = createMem0Sync({
+    config: { enabled: true, backend: 'oss', projectPartitions: false },
+    client: { async search() { return { results: [] }; }, async add(...a) { added.push(a); return { results: [{ id: 'mem_x' }] }; }, async update() {} },
+  });
+  if (typeof noPartitions.recordDecision === 'function') {
+    const direct = await noPartitions.recordDecision({ ...input, at: new Date(input.at).toISOString() });
+    if (direct.ok === false && direct.reason === 'unavailable') {
+      const ctxOff = t.ctxOf({ mem0Sync: noPartitions });
+      assert.deepEqual(await t.slate.recordDecisionToMem0(ctxOff, input), { ok: false, reason: 'unavailable' });
+      assert.equal(added.length, 0, 'nothing written without project partitions');
+    }
+  }
+  // The real mem0Sync with a contract-shaped recordDecision added: the reader table still links it
+  // and Slate sends exactly { decisionId, projectId, text, at, kind? }.
+  const seen = [];
+  const ctx = t.ctxOf({ mem0Sync: { ...real, recordDecision: async (p) => { seen.push(p); return { ok: true, event: 'ADD', id: 'mem_1' }; } } });
+  assert.deepEqual(t.slate.interopContracts(ctx).mem0Sync, { state: 'linked', detail: 'v1' });
+  assert.deepEqual(await t.slate.recordDecisionToMem0(ctx, input), { ok: true, event: 'ADD', id: 'mem_1' });
+  assert.deepEqual(Object.keys(seen[0]).sort(), ['at', 'decisionId', 'kind', 'projectId', 'text']);
+  assert.equal(seen[0].at, new Date(1734300000000).toISOString());
+  assert.equal(seen[0].text.includes('/Users/alice'), false);
+});

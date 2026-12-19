@@ -60,6 +60,6 @@ test('host version: read from the nearest @deepseek-ai/dsh* manifest above the l
     assert.equal(findHostVersion([]), null);
     assert.equal(findHostVersion([undefined, '']), null);
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });

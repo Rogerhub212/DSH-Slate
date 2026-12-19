@@ -278,11 +278,13 @@ async function inspectLock(lockPath, doOpen) {
  * EPERM / EACCES / EBUSY. That means "still held", so it takes the normal wait path
  * (bounded by the 15 s timeout) instead of failing. Removal retries the same codes.
  * @param {string} lockPath
- * @param {{ platform?: string, fs?: { open?: typeof open, rm?: typeof rm } }} [options]
+ * `options.timeoutMs` overrides the 15 s wait (tests on slow runners); the product never passes it.
+ * @param {{ platform?: string, timeoutMs?: number, fs?: { open?: typeof open, rm?: typeof rm } }} [options]
  * @returns {Promise<() => Promise<void>>}
  */
 export async function acquireFileLock(lockPath, options = {}) {
   const platform = options.platform ?? process.platform;
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : LOCK_TIMEOUT_MS;
   const doOpen = options.fs?.open ?? open;
   const doRm = options.fs?.rm ?? rm;
   const isWinBusy = (error) => platform === 'win32' && RENAME_RETRY_CODES.has(error?.code);
@@ -291,7 +293,7 @@ export async function acquireFileLock(lockPath, options = {}) {
   await mkdir(dirname(lockPath), { recursive: true });
   const started = Date.now();
   const waitOrTimeout = async () => {
-    if (Date.now() - started > LOCK_TIMEOUT_MS) {
+    if (Date.now() - started > timeoutMs) {
       throw createStoreError('slate/lock-timeout', `Timed out waiting for lock: ${basename(lockPath)}`);
     }
     await sleep(8 + Math.floor(Math.random() * 24));
@@ -616,6 +618,8 @@ function unpackOutcome(outcome) {
  */
 export function createSlateStore(options = {}) {
   const inProcessTails = new Map();
+  // Test seam: a wider cross-process lock wait for heavily contended CI runners (AC-09).
+  const lockOptions = Number.isFinite(options.lockTimeoutMs) && options.lockTimeoutMs > 0 ? { timeoutMs: options.lockTimeoutMs } : {};
   const root = resolveStorageRoot(options.dshHome);
   const paths = {
     root,
@@ -654,7 +658,7 @@ export function createSlateStore(options = {}) {
   /** Serialized (in-process queue + cross-process lock) read-modify-write. */
   function mutate(queueKey, filePath, lockPath, read, updater) {
     return enqueueInProcess(queueKey, async () => {
-      const release = await acquireFileLock(lockPath);
+      const release = await acquireFileLock(lockPath, lockOptions);
       try {
         const current = await read();
         const now = new Date().toISOString();

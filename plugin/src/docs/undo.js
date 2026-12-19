@@ -325,3 +325,16 @@ export function refreshApprovedEdit(edit, finalDoc, approvedAt, extra = {}) {
     approvedAt,
   };
 }
+
+/**
+ * 0.3.3: active decisions an edit added or reworded (its `before` / `after` decision segments), so
+ * each can be copied to Mem0 via `mem0Sync.recordDecision`. Superseded items are never returned.
+ */
+export function decisionsAddedByEdit(edit) {
+  if (!edit || edit.targetPath !== 'decision') return [];
+  const before = Array.isArray(edit.before) ? edit.before : [];
+  const after = Array.isArray(edit.after) ? edit.after : [];
+  return after.filter((a) => a && typeof a.id === 'string' && a.id && typeof a.text === 'string' && a.text.trim()
+    && a.status !== 'superseded'
+    && !before.some((b) => b && b.id === a.id && b.text === a.text && b.status !== 'superseded'));
+}

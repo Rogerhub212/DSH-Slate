@@ -867,6 +867,9 @@ export function createSlateEngine(ctx, options = {}) {
         index,
         getSettings,
         onMutation: () => hub?.markDirty(),
+        recordDecision: (projectId, decisionId, text) => (typeof ledgerHooks.onDecisionRecorded === 'function'
+          ? ledgerHooks.onDecisionRecorded(projectId, decisionId, text)
+          : null),
         now,
       });
     },

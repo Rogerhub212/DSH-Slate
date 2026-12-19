@@ -118,6 +118,7 @@ test('write-tools: static 2 tools, SPEC quote enforcement, test-count guard, sup
       onUserMessage: (sid, entry) => userMessageCache.record(sid, entry),
     });
 
+    const recordedDecisions = [];
     const disposer = mountWriteTools(ctx, {
       managedStore,
       userMessageCache,
@@ -125,6 +126,11 @@ test('write-tools: static 2 tools, SPEC quote enforcement, test-count guard, sup
       index,
       getSettings: () => ({ ...DEFAULT_SETTINGS }),
       now: () => (clock += 100),
+      // 0.3.3: applied decision writes hand new decisions to the host (fire-and-forget).
+      recordDecision: (projectId, decisionId, text) => {
+        recordedDecisions.push({ projectId, decisionId, text });
+        return new Promise(() => {});
+      },
     });
 
     assert.deepEqual(registered.map((t) => t.name), SLATE_TOOL_NAMES);
@@ -206,6 +212,7 @@ test('write-tools: static 2 tools, SPEC quote enforcement, test-count guard, sup
     assert.equal(addedDec.ok, true);
     assert.notEqual(addedDec.itemId, 'dec-legacy-json', 'add generates host-controlled ID');
     const decLegacyId = addedDec.itemId;
+    assert.deepEqual(recordedDecisions.map((r) => [r.decisionId, r.text]), [[decLegacyId, 'Old JSON storage choice']], '0.3.3: applied decision add is recorded');
     // Unquoted supersede creating active replacement must be blocked (P1-3).
     const blockedSuper = JSON.parse(await propose.execute({
       section: 'decision',
@@ -235,6 +242,12 @@ test('write-tools: static 2 tools, SPEC quote enforcement, test-count guard, sup
     assert.equal(supEv?.payload?.oldSummary, 'Old JSON storage choice');
     assert.equal(supEv?.payload?.replacementSummary, 'Use PostgreSQL primary store');
     assert.equal(emitted.some((e) => e.name === 'slate/milestone-completed'), false);
+    // 0.3.3: kind decision (no ruleId); the replacement decision is recorded, the retired one is not.
+    assert.equal(supEv?.payload?.kind, 'decision');
+    assert.equal('ruleId' in (supEv?.payload || {}), false);
+    assert.equal(recordedDecisions.length, 2);
+    assert.equal(recordedDecisions[1].text, 'Use PostgreSQL primary store');
+    assert.notEqual(recordedDecisions[1].decisionId, decLegacyId);
 
     // 5. Confirm autonomy queues pending edit into edits.json without mutating doc.json until approved.
     await managedStore.setAutonomy(pid, 'confirm');

@@ -319,6 +319,20 @@ function freshMemoryId(rules, text) {
   return `${base}.${randomBytes(3).toString('hex')}`;
 }
 
+function fireRecordDecision(deps, projectId, id, text) {
+  if (typeof deps?.recordDecision !== 'function') return;
+  try {
+    const res = deps.recordDecision(projectId, id, text);
+    if (res && typeof res.catch === 'function') res.catch(() => {});
+  } catch {
+    // Fail-open: Mem0 never blocks the ledger.
+  }
+}
+
+function syncedToMem0(deps, projectId, id) {
+  return Boolean(deps.isPromoted?.(projectId, id)) || Boolean(deps.isRecorded?.(projectId, id));
+}
+
 function newActivityId() {
   return `la_${randomBytes(6).toString('hex')}`;
 }
@@ -327,7 +341,10 @@ function newActivityId() {
  * Apply validated ops. `deps`:
  * - managedStore
  * - isPromoted(projectId, ruleId) => boolean            rule saved to Mem0 (not queued)
- * - emitSuperseded(projectId, ruleId, oldText) => boolean  only called when promoted
+ * - emitSuperseded(projectId, ruleId, oldText) => boolean  only called when promoted or recorded
+ * - isRecorded(projectId, ruleId) => boolean           0.3.3: entry copied to Mem0 via recordDecision
+ * - recordDecision(projectId, ruleId, text) => void    0.3.3: copy a new entry to Mem0; fire-and-forget,
+ *                                                       never awaited, so it can never hold up the ledger
  * Returns the recorded activities.
  */
 export async function applyLedgerOps({ managedStore, projectId, sessionId = '', ops = [], deps = {} }) {
@@ -350,6 +367,7 @@ export async function applyLedgerOps({ managedStore, projectId, sessionId = '', 
         });
         const rec = await managedStore.recordLedgerActivity(projectId, { id: newActivityId(), kind: 'add_memory', targetId: id, text: op.text, sessionId });
         if (rec.ok) activities.push(rec.activity);
+        fireRecordDecision(deps, projectId, id, op.text);
       } else if (op.op === 'replace_memory') {
         const cur = await managedStore.readProject(projectId);
         const old = (cur.rules || []).find((r) => r && r.id === op.oldId && r.active !== false);
@@ -379,7 +397,8 @@ export async function applyLedgerOps({ managedStore, projectId, sessionId = '', 
         }
         await managedStore.patchRuleLinks(projectId, old.id, { replacedBy: id });
         const oldWasPromoted = Boolean(deps.isPromoted?.(projectId, old.id));
-        const mem0Superseded = oldWasPromoted && !op.fallback ? Boolean(deps.emitSuperseded?.(projectId, old.id, old.text)) : false;
+        const oldInMem0 = oldWasPromoted || Boolean(deps.isRecorded?.(projectId, old.id));
+        const mem0Superseded = oldInMem0 && !op.fallback ? Boolean(deps.emitSuperseded?.(projectId, old.id, old.text)) : false;
         const rec = await managedStore.recordLedgerActivity(projectId, {
           id: newActivityId(),
           kind: 'replace_memory',
@@ -392,6 +411,7 @@ export async function applyLedgerOps({ managedStore, projectId, sessionId = '', 
           mem0Superseded,
         });
         if (rec.ok) activities.push(rec.activity);
+        fireRecordDecision(deps, projectId, id, op.text);
       } else if (op.op === 'add_todo') {
         const res = await managedStore.addTodoItem(projectId, { text: op.text, source: 'auto', sessionId });
         if (!res.ok) continue;
@@ -422,14 +442,14 @@ export async function undoLedgerActivity({ managedStore, projectId, activityId, 
   let mem0Restored = false;
   if (act.kind === 'add_memory') {
     const rule = (state.rules || []).find((r) => r && r.id === act.targetId);
-    if (rule && deps.isPromoted?.(projectId, rule.id)) deps.emitSuperseded?.(projectId, rule.id, rule.text);
+    if (rule && syncedToMem0(deps, projectId, rule.id)) deps.emitSuperseded?.(projectId, rule.id, rule.text);
     if (rule) {
       const res = await managedStore.deleteRule(projectId, act.targetId);
       if (!res.ok) return { ok: false, reason: res.reason || 'undo-failed' };
     }
   } else if (act.kind === 'replace_memory') {
     const rule = (state.rules || []).find((r) => r && r.id === act.targetId);
-    if (rule && deps.isPromoted?.(projectId, rule.id)) deps.emitSuperseded?.(projectId, rule.id, rule.text);
+    if (rule && syncedToMem0(deps, projectId, rule.id)) deps.emitSuperseded?.(projectId, rule.id, rule.text);
     if (rule) {
       const res = await managedStore.deleteRule(projectId, act.targetId);
       if (!res.ok) return { ok: false, reason: res.reason || 'undo-failed' };

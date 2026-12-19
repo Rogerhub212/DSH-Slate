@@ -11,6 +11,7 @@
 
 import { createHash } from 'node:crypto';
 import { emitDecisionSuperseded, sanitizeExportText } from '../slate-context.js';
+import { decisionsAddedByEdit } from './undo.js';
 import { UNASSIGNED_ID } from '../identity.js';
 import { classifyCheckKind } from '../observer.js';
 import { resolveWorkspaceRepoRoot } from './repo-docs.js';
@@ -545,9 +546,20 @@ export function createWriteTools(deps) {
       });
     }
 
+    // 0.3.3: copy each new / reworded decision to Mem0 (fire-and-forget; the host decides whether
+    // Mem0 is linked and offers recordDecision, and a failure never touches this write).
+    if (typeof deps.recordDecision === 'function') {
+      for (const item of decisionsAddedByEdit(tx.edit)) {
+        try {
+          Promise.resolve(deps.recordDecision(projectId, item.id, item.text)).catch(() => {});
+        } catch {
+          // Fail-open.
+        }
+      }
+    }
     if (tx.edit?.supersededEvent) {
       const eventAt = tx.edit.at || now();
-      const emitted = emitDecisionSuperseded(ctx, { ...tx.edit.supersededEvent, at: eventAt }, eventAt);
+      const emitted = emitDecisionSuperseded(ctx, { ...tx.edit.supersededEvent, at: eventAt, kind: 'decision' }, eventAt);
       if (emitted === true && typeof managedStore.recordTrioStat === 'function') {
         await managedStore.recordTrioStat(projectId, 'supersededSyncedCount', 1);
       }

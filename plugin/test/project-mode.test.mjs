@@ -92,7 +92,7 @@ test('AC-40: detectProjectMode classifies report dirs as general and manifest di
     assert.equal(await detectProjectMode(''), 'general');
     assert.equal(await detectProjectMode(null), 'general');
   } finally {
-    await rm(base, { recursive: true, force: true });
+    await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   }
 });
 

@@ -429,6 +429,24 @@ function normalizePromotedMem0Rules(raw) {
   return out;
 }
 
+/** 0.3.3: decisions copied to Mem0 via `mem0Sync.recordDecision`, keyed by decision id (kept local, never exported). */
+const RECORDED_MEM0_DECISIONS_LIMIT = 500;
+function normalizeRecordedMem0Decisions(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [did, rec] of Object.entries(raw).slice(-RECORDED_MEM0_DECISIONS_LIMIT)) {
+    if (!did || !rec || typeof rec !== 'object') continue;
+    if (rec.event !== 'ADD' && rec.event !== 'DEDUP' && rec.event !== 'QUEUED') continue;
+    out[did] = {
+      event: rec.event,
+      ...(typeof rec.id === 'string' && rec.id ? { id: rec.id } : {}),
+      ...(typeof rec.eventId === 'string' && rec.eventId ? { eventId: rec.eventId } : {}),
+      at: typeof rec.at === 'number' && Number.isFinite(rec.at) ? rec.at : 0,
+    };
+  }
+  return out;
+}
+
 export function canonicalMuteKey({ key = '', ruleId = '', reason = '', summary = '', kind = 'reminder' } = {}) {
   const k = typeof key === 'string' ? key.trim() : '';
   if (k) return k;
@@ -493,6 +511,7 @@ function normalizeMeta(raw, projectId, nowMs) {
     mutedRules: (Array.isArray(src.mutedRules) ? src.mutedRules.map(normalizeMutedRuleEntry).filter(Boolean) : []).slice(-100),
     trioStats: normalizeTrioStats(src.trioStats),
     promotedMem0Rules: normalizePromotedMem0Rules(src.promotedMem0Rules),
+    recordedMem0Decisions: normalizeRecordedMem0Decisions(src.recordedMem0Decisions),
     ledgerActivity: (Array.isArray(src.ledgerActivity) ? src.ledgerActivity.map(normalizeLedgerActivity).filter(Boolean) : []).slice(-LEDGER_ACTIVITY_LIMIT),
     ledgerSeq: Number.isInteger(src.ledgerSeq) && src.ledgerSeq >= 0 ? src.ledgerSeq : 0,
     createdAt: typeof src.createdAt === 'number' && Number.isFinite(src.createdAt) ? src.createdAt : nowMs,
@@ -2460,6 +2479,32 @@ export function createManagedDocStore(options = {}) {
     });
   }
 
+  /** 0.3.3: remember the Mem0 copy of a decision (`recordedMem0Decisions[decisionId] = { id, event, at }`). */
+  async function markDecisionRecordedToMem0(projectId, decisionId, mem0Res = {}) {
+    const did = typeof decisionId === 'string' ? decisionId.trim() : '';
+    const ev = mem0Res?.event;
+    if (!did || (ev !== 'ADD' && ev !== 'DEDUP' && ev !== 'QUEUED')) return { ok: false, reason: 'invalid' };
+    return withProjectLock(projectId, async (pid, p) => {
+      const state = await readStateLocked(pid, p);
+      const t = now();
+      const prevMap = normalizeRecordedMem0Decisions(state.meta.recordedMem0Decisions);
+      const { [did]: _prev, ...rest } = prevMap;
+      const nextMap = normalizeRecordedMem0Decisions({
+        ...rest,
+        [did]: {
+          event: ev,
+          ...(typeof mem0Res.id === 'string' && mem0Res.id ? { id: mem0Res.id } : {}),
+          ...(typeof mem0Res.eventId === 'string' && mem0Res.eventId ? { eventId: mem0Res.eventId } : {}),
+          at: t,
+        },
+      });
+      const meta = { ...state.meta, recordedMem0Decisions: nextMap, updatedAt: t };
+      await writeAtomicJson(p.meta, meta);
+      indexEntry(pid, p.dirName, meta, state.doc, state.rules);
+      return { ok: true, recordedMem0Decisions: nextMap };
+    });
+  }
+
   function findSessionProject(sessionId, archiveRef = '', excludeProjectId = '') {
     const cleanSid = typeof sessionId === 'string' ? sessionId.trim() : '';
     const cleanRef = typeof archiveRef === 'string' ? archiveRef.trim() : '';
@@ -3622,6 +3667,7 @@ export function createManagedDocStore(options = {}) {
     patchRuleLinks,
     readPrefs,
     getPrefsSync,
+    markDecisionRecordedToMem0,
     setPrefs,
     setDocItemStatus,
     findRecurringRules,
