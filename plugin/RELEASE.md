@@ -8,6 +8,21 @@ A short version. The complete notes are in the repository root [RELEASE.md](http
 
 Creating a GitHub release in `light-cheng/DSH-Slate` publishes `plugin/` (`@lightcheng/dsh-slate`) to npm automatically via `.github/workflows/release.yml` (npm OIDC trusted publishing, no npm token). Tag the release `vX.Y.Z`, matching `version` in `package.json`.
 
+### v0.3.3 — 2026-12-19
+
+Copies the decisions Slate notes to DSH-Mem0 and lets Mem0 retire the exact old entry when you change your mind; steadier Windows tests (PR #68). No manual steps when upgrading from 0.3.2.
+
+#### What changes for you
+
+- **Decisions copied to Mem0.** With DSH-Mem0 linked (0.6.5 or later, project partitions on), each decision Slate records while you chat, or writes into project documents, is also saved to Mem0, so Mem0 keeps it with this project's memories; otherwise Mem0 does not store it and Slate simply skips it. A failed copy never affects Slate's own ledger.
+- **Changed decisions retired by id.** Replacing, undoing or deleting a copied decision tells Mem0 its id, so Mem0 marks that exact old entry as outdated.
+- **Steadier Windows tests.** Temporary-folder cleanup retries briefly and the busy file-lock test waits longer; product behavior is unchanged.
+- **Checked by** `npm run verify` (516 pass / 0 fail, 12 skipped across 59 suites, 470 i18n keys) and `TRIO_REQUIRED=1 npm run verify` (526 pass / 0 fail, 2 skipped).
+
+#### Included PRs
+
+#68 copy decisions to Mem0 via `recordDecision`, `kind` / `ruleId` on `slate/decision-superseded`, Windows test stability
+
 ### v0.3.2 — 2026-12-18
 
 Turns the overlay into a self-updating project ledger and removes older pieces to make room (PR #65, PR #66, PR #67). No manual steps when upgrading from 0.3.1.
@@ -298,6 +313,21 @@ A rewrite: Slate watches sessions from the host side. Nothing is added to any re
 ### 如何发布
 
 在 `light-cheng/DSH-Slate` 发布 GitHub Release 会通过 `.github/workflows/release.yml` 自动把 `plugin/`（`@lightcheng/dsh-slate`）发布到 npm（npm OIDC Trusted Publishing，不用 npm token）。Release tag 写成 `vX.Y.Z`，和 `package.json` 的 `version` 一致。
+
+### v0.3.3 — 2026-12-19
+
+把 Slate 记下的决策同步到 DSH-Mem0，改主意时 Mem0 按 id 把旧条标成过期；Windows 测试更稳（PR #68）。从 0.3.2 升级无需手动操作。
+
+#### 你能看到的变化
+
+- **决策同步到 Mem0。** 联动 DSH-Mem0（0.6.5 及以上，且开了项目分区）时，Slate 边聊边记下的、或写进项目文档的每条决策都会同步一份到 Mem0，Mem0 会把它记进这个项目的记忆；不满足时 Mem0 不写入，Slate 直接跳过。同步失败不影响 Slate 自己记账。
+- **改主意按 id 更新。** 替换、撤回或删除一条已同步的决策时，Slate 把它的 id 告诉 Mem0，Mem0 精确找到旧条并标成过期。
+- **Windows 测试更稳。** 清理临时目录时短暂重试，多写入抢文件锁的测试等得更久；产品行为不变。
+- **验证：** `npm run verify`（516 通过 / 0 失败，12 跳过，59 组测试，470 个 i18n 键）、`TRIO_REQUIRED=1 npm run verify`（526 通过 / 0 失败，2 跳过）。
+
+#### 包含的 PR
+
+#68 经 `recordDecision` 同步决策到 Mem0、`slate/decision-superseded` 增加 `kind` / `ruleId`、Windows 测试加固
 
 ### v0.3.2 — 2026-12-18
 

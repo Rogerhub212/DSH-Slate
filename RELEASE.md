@@ -8,6 +8,22 @@ English is the default; the Chinese version follows below ([简体中文](#zh)).
 
 Creating a GitHub release publishes `plugin/` (`@lightcheng/dsh-slate`) to npm automatically (`.github/workflows/release.yml`, npm trusted publishing via OIDC, no npm token or secret). Tag the release `vX.Y.Z`, matching `plugin/package.json`'s `version`; a mismatch fails the workflow before anything is published. A release marked **pre-release** is published to the `next` dist-tag; a stable release goes to `latest`.
 
+### v0.3.3 — 2026-12-19
+
+When Slate works alongside DSH-Mem0, the decisions it notes while you chat now also land in Mem0, and a changed mind there is handled precisely. Windows test runs are steadier (PR #68). Upgrading from 0.3.2 needs no manual steps.
+
+#### What changes for you
+
+- **Decisions are copied to Mem0 (PR #68).** When Slate is linked to DSH-Mem0, each decision it records while you chat (and each decision written into the project documents) is also saved to Mem0, so Mem0 keeps it with this project's memories. This needs DSH-Mem0 0.6.5 or later with project partitions turned on; otherwise Mem0 does not store it and Slate simply skips it. If copying to Mem0 fails, Slate's own ledger is unaffected and nothing is shown as an error.
+- **Changing your mind updates Mem0 exactly (PR #68).** When you replace, undo or delete a decision that was copied to Mem0, Slate tells Mem0 which entry it was by its id, so Mem0 finds that exact old entry and marks it as outdated instead of guessing by text.
+- **Steadier tests on Windows (PR #68).** Two tests that sometimes failed on Windows (temporary-folder cleanup and many writers waiting on one file lock) now retry briefly and wait longer. Product behavior is unchanged.
+
+#### How it was checked
+
+- `cd plugin && npm run build && npm run verify`: `516/528` tests passed (`12` optional host/sibling checks skipped, 0 failed) across 59 suites and 470 i18n keys.
+- `TRIO_REQUIRED=1 npm run verify` with DSH-Strata and DSH-Mem0 (`main`, including Mem0 PR #121) checkouts: `526/528` passed (`2` skipped, 0 failed).
+- GitHub Actions CI (`ubuntu-latest`, `macos-latest`, `windows-latest`, `trio-contract`) passed.
+
 ### v0.3.2 — 2026-12-18
 
 Turns the overlay into a project ledger that keeps itself current while you chat: agreements, todos and "done" are noted from your own messages, everything is searchable in place, a new chat can start with the progress carried over, and parallel chats in one project pick up each other's new conclusions. To make room, several older pieces are removed: the read-only MCP server, the export modal and `brief.md` sync, guess-based reminders and their reminder-model settings, the old rule learning, and the unused sidebar (PR #65, PR #66, PR #67). Old stored settings for the removed features are ignored and dropped on the next save, so upgrading from 0.3.1 needs no manual steps.
@@ -431,6 +447,22 @@ A rewrite. Slate no longer asks the model to report progress; it watches session
 ### 如何发布
 
 发布 GitHub Release 会通过 `.github/workflows/release.yml` 自动把 [plugin/](plugin/)（包名 `@lightcheng/dsh-slate`）发布到 npm（采用 npm OIDC Trusted Publishing，无需长期 `NPM_TOKEN`）。Release tag 需为 `vX.Y.Z`，且与 `plugin/package.json` 的 `version` 一致；勾选 **pre-release** 会发布到 `next` 标签，正式 Release 发布到 `latest`。
+
+### v0.3.3 — 2026-12-19
+
+Slate 与 DSH-Mem0 联动时，边聊边记下的决策会同步一份到 Mem0，改主意时 Mem0 也能精确更新；Windows 上的测试更稳（PR #68）。从 0.3.2 升级无需手动操作。
+
+#### 你能看到的变化
+
+- **决策同步到 Mem0（PR #68）。** 联动 DSH-Mem0 时，Slate 边聊边记下的每条决策（以及写进项目文档的决策）会同步一份到 Mem0，Mem0 会把它记进这个项目的记忆。这需要 DSH-Mem0 0.6.5 及以上，并且 Mem0 开了项目分区；不满足时 Mem0 不写入，Slate 直接跳过。同步失败不影响 Slate 自己记账，也不会报错打扰你。
+- **改主意时 Mem0 精确更新（PR #68）。** 你替换、撤回或删除一条已同步的决策时，Slate 会把这条的 id 告诉 Mem0，Mem0 按 id 精确找到旧条并标成过期，不再靠文字去猜。
+- **Windows 上的测试更稳（PR #68）。** 两项在 Windows 上偶尔失败的测试（清理临时目录、大量写入同时等一把文件锁）改为短暂重试、等得更久。产品行为不变。
+
+#### 怎么验证的
+
+- `cd plugin && npm run build && npm run verify`：`528` 项测试中 `516` 项通过（`12` 项可选的宿主 / 兄弟插件检查跳过，0 失败），覆盖 59 组测试与 470 个 i18n 键。
+- 带 DSH-Strata 和 DSH-Mem0 检出（`main`，含 Mem0 PR #121）跑 `TRIO_REQUIRED=1 npm run verify`：`526/528` 通过（`2` 项跳过，0 失败）。
+- GitHub Actions CI（`ubuntu-latest`、`macos-latest`、`windows-latest`、`trio-contract`）通过。
 
 ### v0.3.2 — 2026-12-18
 

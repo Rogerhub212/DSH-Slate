@@ -1,6 +1,6 @@
 {
   "name": "@lightcheng/dsh-slate",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": false,
   "description": "Session work status for DeepSeek Harness, grouped by project: what needs you, what is running, what just finished, and the progress checklist.",
   "type": "module",

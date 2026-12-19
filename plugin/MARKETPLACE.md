@@ -3,7 +3,7 @@
 Package metadata for DSH Marketplace & npm publishing:
 
 - npm package name: `@lightcheng/dsh-slate` (<https://www.npmjs.com/package/@lightcheng/dsh-slate>)
-- Version: see [package.json](https://github.com/light-cheng/DSH-Slate/blob/main/plugin/package.json) (release target `0.3.2`; latest published `0.3.1`)
+- Version: see [package.json](https://github.com/light-cheng/DSH-Slate/blob/main/plugin/package.json) (release target `0.3.3`; latest published `0.3.2`)
 - Marketplace submission PR: <https://github.com/awesome-dsh-plugin/awesome-dsh-plugin/pull/21162> (entry `light-cheng/DSH-Slate`; updated `0.2.5` description in the repository root `MARKETPLACE.md`)
 - `private: false`, `license: "MIT"`, `publishConfig.access: "public"`
 - `dsh.bundle.patch`: `./cordis.patch.yml` (`name: '@lightcheng/dsh-slate'`)
@@ -12,6 +12,7 @@ Package metadata for DSH Marketplace & npm publishing:
 
 ## Recent versions
 
+- **0.3.3:** Copies the decisions Slate notes while you chat to DSH-Mem0 via `mem0Sync.recordDecision` (PR #68; needs DSH-Mem0 0.6.5+ with project partitions, a failed copy never affects Slate's ledger), lets Mem0 retire the exact old entry by id when a decision is replaced, undone or deleted (`slate/decision-superseded` gains `kind` / `ruleId`), and steadies two Windows tests.
 - **0.3.2:** Turns the overlay into a self-updating project ledger (PR #65, #66, #67): note as you chat (agreements, todos and "done" recorded after the reply, each with undo), in-place search over project memory, todos and fold summaries, new chat with progress (fold summary or two-line recap, memory and open todos), parallel-chat sync, and plain-text readable summaries. Removes the read-only MCP server, export modal, `brief.md` sync, guess-based reminders with their reminder-model settings, the old rule learning and the unused sidebar.
 - **0.3.1:** Fixes Issue #62 (PR #63): readable disambiguated project names across overlay, header, and handoff toasts (POSIX/Windows/UNC, zero full OS path leaks), bounded narrow-container settings layout alongside the Timeline sidebar, `document.body` portaled full-viewport modals with `Tab`/`Shift+Tab` focus trap, left-aligned Docs tab "Documents & Autonomy" card, and hardened credential redaction.
 - **0.3.0:** Pivots to project documents (`Spec`, `Context`, `Decision`, `Progress`) with quiet first-turn handoffs (`<= 800` chars) and 4-second status-bar toast, replaces the right-sidebar panel with the 4-tab status overlay (`Overview` / `Docs` / `Rules` / `Links`), adds optional repo `docs/` mode (`docs/.slate.json`, 5-step token-guarded `slate_init` wizard, external-edit conflict detection, handwritten-section preservation), two-source rule learning + persistent mute + rule deletion + Mem0 cross-project promotion, read-only Strata archive inspection & `strata/fold-landed` links, DSH `0.3.x` `pendingInteractions` inbox compatibility, and refreshed 0.3.0 overlay/toast/modal screenshots.
